@@ -1,0 +1,66 @@
+import pytest
+
+from jarvis.domain.intent import IntentSchema
+from jarvis.planning.planner import (
+    DeterministicPlanner,
+    PlanningError,
+)
+
+
+def create_intent(**overrides):
+    values = {
+        "request_id": "req-001",
+        "tenant_id": "tenant-001",
+        "user_id": "user-001",
+        "action": "deploy",
+        "service": "payment-service",
+        "environment": "staging",
+        "version": "2.4.1",
+        "replicas": 3,
+    }
+
+    values.update(overrides)
+
+    return IntentSchema(**values)
+
+
+def test_planner_creates_deployment_action():
+    planner = DeterministicPlanner()
+
+    actions = planner.create_plan(create_intent())
+
+    assert len(actions) == 1
+
+    action = actions[0]
+
+    assert action.service == "payment-service"
+    assert action.namespace == "staging"
+    assert action.image == "payment-service:2.4.1"
+    assert action.replicas == 3
+
+
+def test_planner_rejects_unsupported_action():
+    planner = DeterministicPlanner()
+
+    intent = create_intent(action="delete")
+
+    with pytest.raises(PlanningError):
+        planner.create_plan(intent)
+
+
+def test_planner_requires_version():
+    planner = DeterministicPlanner()
+
+    intent = create_intent(version=None)
+
+    with pytest.raises(PlanningError):
+        planner.create_plan(intent)
+
+
+def test_planner_rejects_production_in_m1():
+    planner = DeterministicPlanner()
+
+    intent = create_intent(environment="production")
+
+    with pytest.raises(PlanningError):
+        planner.create_plan(intent)
