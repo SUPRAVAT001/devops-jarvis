@@ -1,0 +1,234 @@
+from unittest.mock import MagicMock, patch
+
+from jarvis.domain.actions import DeploymentAction
+from jarvis.domain.execution import ExecutionStatus
+from jarvis.execution.kubernetes_executor import KubernetesExecutor
+from kubernetes.client.exceptions import ApiException
+
+def make_action() -> DeploymentAction:
+    return DeploymentAction(
+        action_id="action-001",
+        action_type="deployment",
+        tenant_id="tenant-001",
+        task_id="task-001",
+        cluster="minikube",
+        namespace="jarvis-test",
+        service="jarvis-demo",
+        image="nginx:stable",
+        replicas=1,
+    )
+
+
+@patch(
+    "jarvis.execution.kubernetes_executor.config.load_kube_config"
+)
+def test_executor_creates_deployment(mock_load_config):
+    executor = KubernetesExecutor()
+
+    executor._core_api = MagicMock()
+    executor._apps_api = MagicMock()
+
+    executor._apps_api.read_namespaced_deployment.side_effect = (
+    ApiException(status=404, reason="Not Found")
+)
+    executor._apps_api.read_namespaced_deployment.side_effect = [
+        ApiException(status=404, reason="Not Found"),
+        mock_ready_deployment(),
+    ]
+
+    result = executor.execute(make_action())
+
+    assert result.status == ExecutionStatus.SUCCEEDED
+    assert "created successfully" in result.message
+
+    executor._apps_api.create_namespaced_deployment.assert_called_once()
+
+
+@patch(
+    "jarvis.execution.kubernetes_executor.config.load_kube_config"
+)
+def test_executor_builds_expected_deployment(mock_load_config):
+    executor = KubernetesExecutor()
+
+    action = make_action()
+
+    deployment = executor._build_deployment(action)
+
+    assert deployment.metadata.name == "jarvis-demo"
+    assert deployment.spec.replicas == 1
+    assert (
+        deployment.spec.template.spec.containers[0].image
+        == "nginx:stable"
+    )
+    assert (
+        deployment.spec.template.spec.containers[0].name
+        == "jarvis-demo"
+    )
+@patch(
+    "jarvis.execution.kubernetes_executor.config.load_kube_config"
+)
+def test_executor_rejects_unsupported_cluster(mock_load_config):
+    executor = KubernetesExecutor()
+
+    action = make_action()
+    action.cluster = "production-cluster"
+
+    result = executor.execute(action)
+
+    assert result.status == ExecutionStatus.FAILED
+    assert "not allowed" in result.message
+@patch(
+    "jarvis.execution.kubernetes_executor.config.load_kube_config"
+)
+def test_executor_rejects_unsupported_namespace(mock_load_config):
+    executor = KubernetesExecutor()
+
+    action = make_action()
+    action.namespace = "kube-system"
+
+    result = executor.execute(action)
+
+    assert result.status == ExecutionStatus.FAILED
+    assert "not allowed" in result.message
+@patch(
+    "jarvis.execution.kubernetes_executor.config.load_kube_config"
+)
+def test_executor_rejects_excessive_replicas(mock_load_config):
+    executor = KubernetesExecutor()
+
+    action = make_action()
+    action.replicas = 6
+
+    result = executor.execute(action)
+
+    assert result.status == ExecutionStatus.FAILED
+    assert "exceeds" in result.message
+@patch(
+    "jarvis.execution.kubernetes_executor.config.load_kube_config"
+)
+def test_executor_accepts_maximum_allowed_replicas(mock_load_config):
+    
+    executor = KubernetesExecutor()
+
+    action = make_action()
+    action.replicas = 5
+
+    executor._core_api = MagicMock()
+    executor._apps_api = MagicMock()
+    executor._apps_api.read_namespaced_deployment.side_effect = [
+        mock_ready_deployment(replicas=5),
+        mock_ready_deployment(replicas=5),
+    ]
+    result = executor.execute(action)
+
+    assert result.status != ExecutionStatus.FAILED
+def mock_ready_deployment(replicas: int = 1) -> MagicMock:
+    deployment = MagicMock()
+    deployment.spec.replicas = replicas
+    deployment.status.ready_replicas = replicas
+    return deployment
+@patch(
+    "jarvis.execution.kubernetes_executor.config.load_kube_config"
+)
+def test_executor_patches_existing_deployment(mock_load_config):
+    
+    executor = KubernetesExecutor()
+
+    executor._core_api = MagicMock()
+    executor._apps_api = MagicMock()
+    executor._apps_api.read_namespaced_deployment.side_effect = [
+        mock_ready_deployment(),
+        mock_ready_deployment(),
+   ]
+    result = executor.execute(make_action())
+
+    assert result.status == ExecutionStatus.SUCCEEDED
+    assert "updated successfully" in result.message
+
+    executor._apps_api.patch_namespaced_deployment.assert_called_once()
+    executor._apps_api.create_namespaced_deployment.assert_not_called()
+@patch(
+    "jarvis.execution.kubernetes_executor.config.load_kube_config"
+)
+def test_executor_returns_failed_when_create_fails(mock_load_config):
+    executor = KubernetesExecutor()
+
+    executor._core_api = MagicMock()
+    executor._apps_api = MagicMock()
+
+    executor._apps_api.read_namespaced_deployment.side_effect = (
+        ApiException(status=404, reason="Not Found")
+    )
+    executor._apps_api.create_namespaced_deployment.side_effect = (
+        ApiException(status=500, reason="Internal Server Error")
+    )
+
+    result = executor.execute(make_action())
+
+    assert result.status == ExecutionStatus.FAILED
+    assert "Kubernetes API error" in result.message
+    assert "500" in result.message
+@patch(
+    "jarvis.execution.kubernetes_executor.config.load_kube_config"
+)
+def test_executor_returns_failed_when_patch_fails(mock_load_config):
+    executor = KubernetesExecutor()
+
+    executor._core_api = MagicMock()
+    executor._apps_api = MagicMock()
+
+    executor._apps_api.patch_namespaced_deployment.side_effect = (
+        ApiException(status=500, reason="Internal Server Error")
+    )
+
+    result = executor.execute(make_action())
+
+    assert result.status == ExecutionStatus.FAILED
+    assert "Kubernetes API error" in result.message
+    assert "500" in result.message
+@patch(
+    "jarvis.execution.kubernetes_executor.config.load_kube_config"
+)
+def test_executor_waits_until_deployment_is_ready(mock_load_config):
+    executor = KubernetesExecutor()
+
+    executor._apps_api = MagicMock()
+
+    deployment = MagicMock()
+    deployment.spec.replicas = 1
+    deployment.status.ready_replicas = 1
+
+    executor._apps_api.read_namespaced_deployment.return_value = deployment
+
+    executor._wait_for_readiness(
+        name="jarvis-demo",
+        namespace="jarvis-test",
+    )
+
+    executor._apps_api.read_namespaced_deployment.assert_called_once_with(
+        name="jarvis-demo",
+        namespace="jarvis-test",
+    )
+@patch(
+    "jarvis.execution.kubernetes_executor.config.load_kube_config"
+)
+def test_executor_readiness_times_out(mock_load_config):
+    executor = KubernetesExecutor()
+
+    executor.READINESS_TIMEOUT_SECONDS = 0
+    executor._apps_api = MagicMock()
+
+    deployment = MagicMock()
+    deployment.spec.replicas = 1
+    deployment.status.ready_replicas = 0
+
+    executor._apps_api.read_namespaced_deployment.return_value = deployment
+
+    try:
+        executor._wait_for_readiness(
+            name="jarvis-demo",
+            namespace="jarvis-test",
+        )
+        assert False, "Expected TimeoutError"
+    except TimeoutError as exc:
+        assert "did not become ready" in str(exc)

@@ -1,0 +1,54 @@
+from jarvis.approval.service import ApprovalService
+from jarvis.domain.execution import ExecutionStatus
+from jarvis.domain.intent import IntentSchema
+from jarvis.domain.policy import PolicyDecisionType
+from jarvis.execution.controller import ExecutionController
+from jarvis.execution.kubernetes_executor import KubernetesExecutor
+from jarvis.orchestration.service import M1OrchestrationService
+from jarvis.planning.planner import DeterministicPlanner
+from jarvis.policy.engine import PolicyEngine
+from jarvis.risk.engine import RiskEngine
+
+
+def make_service() -> M1OrchestrationService:
+    executor = KubernetesExecutor()
+
+    controller = ExecutionController(executor)
+
+    return M1OrchestrationService(
+        planner=DeterministicPlanner(),
+        risk_engine=RiskEngine(),
+        policy_engine=PolicyEngine(),
+        approval_service=ApprovalService(),
+        execution_controller=controller,
+    )
+
+
+def test_m1_deployment_pipeline_against_minikube():
+    intent = IntentSchema(
+        request_id="integration-001",
+        tenant_id="tenant-integration",
+        user_id="user-integration",
+        action="deploy",
+        service="nginx",
+        environment="development",
+        version="stable",
+        replicas=1,
+    )
+
+    service = make_service()
+
+    result = service.process(intent)
+
+    assert len(result.actions) == 1
+    assert result.actions[0].service == "nginx"
+
+    assert result.intent_risk.level.value == "low"
+    assert result.plan_risk.level.value == "low"
+    assert result.policy.decision == PolicyDecisionType.ALLOW
+
+    assert result.approval is None
+
+    assert result.execution is not None
+    assert result.execution.status == ExecutionStatus.SUCCEEDED
+    assert "ready" in result.execution.message.lower()

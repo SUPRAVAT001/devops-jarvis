@@ -1,0 +1,205 @@
+from kubernetes import client, config
+from kubernetes.client.exceptions import ApiException
+
+from jarvis.domain.actions import DeploymentAction
+from jarvis.domain.execution import ExecutionResult, ExecutionStatus
+
+
+class KubernetesExecutor:
+    ALLOWED_CLUSTER = "minikube"
+    ALLOWED_NAMESPACES = {"development", "staging", "jarvis-test"}
+    MAX_REPLICAS = 5
+    READINESS_TIMEOUT_SECONDS = 60
+    READINESS_POLL_SECONDS = 2
+    """
+    Executes validated DeploymentAction objects against Kubernetes.
+
+    This class does not perform authorization. The ExecutionController
+    must be the component that calls it.
+    """
+
+    def __init__(self) -> None:
+        config.load_kube_config()
+        self._apps_api = client.AppsV1Api()
+        self._core_api = client.CoreV1Api()
+
+    def execute(self, action: DeploymentAction) -> ExecutionResult:
+        """
+        Create or update a Kubernetes Deployment.
+        """
+        try:
+            self._validate_cluster(action)
+            self._validate_namespace(action)
+            self._validate_replicas(action)
+            self._ensure_namespace(action.namespace)
+
+            deployment = self._build_deployment(action)
+
+            try:
+                self._apps_api.read_namespaced_deployment(
+                    name=action.service,
+                    namespace=action.namespace,
+                )
+
+                self._apps_api.patch_namespaced_deployment(
+                    name=action.service,
+                    namespace=action.namespace,
+                    body=deployment,
+                )
+
+                message = (
+                    f"Deployment '{action.service}' updated successfully."
+                )
+
+            except ApiException as exc:
+                if exc.status != 404:
+                    raise
+
+                self._apps_api.create_namespaced_deployment(
+                    namespace=action.namespace,
+                    body=deployment,
+                )
+
+                message = (
+                    f"Deployment '{action.service}' created successfully."
+                )
+
+            self._wait_for_readiness(
+    name=action.service,
+    namespace=action.namespace,
+)
+
+            return ExecutionResult(
+                task_id=action.task_id,
+                action_id=action.action_id,
+                status=ExecutionStatus.SUCCEEDED,
+                message=f"{message} Deployment is ready.",
+                )
+            
+
+        except ApiException as exc:
+            return ExecutionResult(
+                task_id=action.task_id,
+                action_id=action.action_id,
+                status=ExecutionStatus.FAILED,
+                message=(
+                    f"Kubernetes API error "
+                    f"({exc.status}): {exc.reason}"
+                ),
+            )
+
+        except Exception as exc:
+            return ExecutionResult(
+                task_id=action.task_id,
+                action_id=action.action_id,
+                status=ExecutionStatus.FAILED,
+                message=f"Kubernetes execution failed: {exc}",
+            )
+    @classmethod
+    def _validate_cluster(cls, action: DeploymentAction) -> None:
+        if action.cluster != cls.ALLOWED_CLUSTER:
+            raise PermissionError(
+                f"Cluster '{action.cluster}' is not allowed by "
+                f"the Kubernetes executor."
+            )
+    @classmethod
+    def _validate_namespace(cls, action: DeploymentAction) -> None:
+        if action.namespace not in cls.ALLOWED_NAMESPACES:
+            raise PermissionError(
+                f"Namespace '{action.namespace}' is not allowed by "
+                f"the Kubernetes executor."
+            )
+    @classmethod
+    def _validate_replicas(cls, action: DeploymentAction) -> None:
+        if action.replicas > cls.MAX_REPLICAS:
+            raise PermissionError(
+                f"Replica count '{action.replicas}' exceeds the "
+                f"maximum allowed value of {cls.MAX_REPLICAS}."
+            )
+    def _wait_for_readiness(
+        self,
+        *,
+        name: str,
+        namespace: str,
+    ) -> None:
+        import time
+
+        deadline = time.monotonic() + self.READINESS_TIMEOUT_SECONDS
+
+        while time.monotonic() < deadline:
+            deployment = self._apps_api.read_namespaced_deployment(
+                name=name,
+                namespace=namespace,
+            )
+
+            status = deployment.status
+
+            if (
+                status is not None
+                and status.ready_replicas == deployment.spec.replicas
+            ):
+                return
+
+            time.sleep(self.READINESS_POLL_SECONDS)
+
+        raise TimeoutError(
+            f"Deployment '{name}' did not become ready within "
+            f"{self.READINESS_TIMEOUT_SECONDS} seconds."
+        )
+    def _ensure_namespace(self, namespace: str) -> None:
+        try:
+            self._core_api.read_namespace(name=namespace)
+        except ApiException as exc:
+            if exc.status != 404:
+                raise
+
+            namespace_body = client.V1Namespace(
+                metadata=client.V1ObjectMeta(
+                    name=namespace,
+                )
+            )
+
+            self._core_api.create_namespace(
+                body=namespace_body,
+            )
+
+    @staticmethod
+    def _build_deployment(
+        action: DeploymentAction,
+    ) -> client.V1Deployment:
+        container = client.V1Container(
+            name=action.service,
+            image=action.image,
+        )
+
+        pod_spec = client.V1PodSpec(
+            containers=[container],
+        )
+
+        pod_template = client.V1PodTemplateSpec(
+            metadata=client.V1ObjectMeta(
+                labels={
+                    "app": action.service,
+                }
+            ),
+            spec=pod_spec,
+        )
+
+        selector = client.V1LabelSelector(
+            match_labels={
+                "app": action.service,
+            }
+        )
+
+        deployment_spec = client.V1DeploymentSpec(
+            replicas=action.replicas,
+            selector=selector,
+            template=pod_template,
+        )
+
+        return client.V1Deployment(
+            metadata=client.V1ObjectMeta(
+                name=action.service,
+            ),
+            spec=deployment_spec,
+        )

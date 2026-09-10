@@ -1,0 +1,117 @@
+from unittest.mock import MagicMock
+
+from jarvis.approval.service import ApprovalService
+from jarvis.domain.approval import ApprovalStatus
+from jarvis.domain.execution import ExecutionResult, ExecutionStatus
+from jarvis.domain.intent import IntentSchema
+from jarvis.domain.policy import PolicyDecisionType
+from jarvis.execution.controller import ExecutionController
+from jarvis.orchestration.service import M1OrchestrationService
+from jarvis.planning.planner import DeterministicPlanner
+from jarvis.policy.engine import PolicyEngine
+from jarvis.risk.engine import RiskEngine
+import pytest
+from jarvis.planning.planner import PlanningError
+
+def make_intent(
+    *,
+    environment: str = "development",
+    replicas: int = 1,
+) -> IntentSchema:
+    return IntentSchema(
+        request_id="request-001",
+        tenant_id="tenant-001",
+        user_id="user-001",
+        action="deploy",
+        service="jarvis-demo",
+        environment=environment,
+        version="stable",
+        replicas=replicas,
+    )
+
+
+def make_service(fake_executor: MagicMock) -> M1OrchestrationService:
+    controller = ExecutionController(fake_executor)
+
+    return M1OrchestrationService(
+        planner=DeterministicPlanner(),
+        risk_engine=RiskEngine(),
+        policy_engine=PolicyEngine(),
+        approval_service=ApprovalService(),
+        execution_controller=controller,
+    )
+
+
+def make_success_result() -> ExecutionResult:
+    return ExecutionResult(
+        task_id="request-001",
+        action_id="request-001-deployment",
+        status=ExecutionStatus.SUCCEEDED,
+        message="Deployment is ready.",
+    )
+
+
+def test_low_risk_request_executes():
+    executor = MagicMock()
+    executor.execute.return_value = make_success_result()
+
+    service = make_service(executor)
+
+    result = service.process(make_intent(environment="development"))
+
+    assert result.policy.decision == PolicyDecisionType.ALLOW
+    assert result.approval is None
+    assert result.execution is not None
+    assert result.execution.status == ExecutionStatus.SUCCEEDED
+
+    executor.execute.assert_called_once()
+
+
+def test_staging_request_executes():
+    executor = MagicMock()
+    executor.execute.return_value = make_success_result()
+
+    service = make_service(executor)
+
+    result = service.process(make_intent(environment="staging"))
+
+    assert result.intent_risk.level.value == "medium"
+    assert result.plan_risk.level.value == "low"
+    assert result.policy.decision == PolicyDecisionType.ALLOW
+    assert result.approval is None
+    assert result.execution is not None
+    assert result.execution.status == ExecutionStatus.SUCCEEDED
+
+    executor.execute.assert_called_once()
+
+def test_production_request_is_rejected_by_m1_planner():
+    executor = MagicMock()
+
+    service = make_service(executor)
+
+    with pytest.raises(
+        PlanningError,
+        match="Production deployment planning is not enabled in M1",
+    ):
+        service.process(make_intent(environment="production"))
+
+    executor.execute.assert_not_called()
+
+'''def test_high_risk_plan_requires_approval():
+    executor = MagicMock()
+
+    service = make_service(executor)
+
+    result = service.process(
+        make_intent(
+            environment="development",
+            replicas=10,
+        )
+    )
+
+    assert result.plan_risk.level.value == "medium"
+    assert result.policy.decision == PolicyDecisionType.ALLOW
+    assert result.execution is not None
+
+    executor.execute.assert_not_called()
+'''
