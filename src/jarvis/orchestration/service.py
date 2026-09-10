@@ -11,10 +11,13 @@ from jarvis.execution.controller import ExecutionController
 from jarvis.planning.planner import DeterministicPlanner
 from jarvis.policy.engine import PolicyEngine
 from jarvis.risk.engine import RiskEngine
+from jarvis.domain.task import TaskState
+from jarvis.tasks.state_machine import TaskStateMachine
+from jarvis.domain.execution import ExecutionRequest, ExecutionResult, ExecutionStatus
 @dataclass
 class OrchestrationResult:
     intent: IntentSchema
-    actions: list[DeploymentAction]
+    actions: list
     intent_risk: RiskAssessment
     plan_risk: RiskAssessment
     policy: PolicyDecision
@@ -38,29 +41,78 @@ class M1OrchestrationService:
         policy_engine: PolicyEngine,
         approval_service: ApprovalService,
         execution_controller: ExecutionController,
+        task_state_machine: TaskStateMachine,
     ) -> None:
         self._planner = planner
         self._risk_engine = risk_engine
         self._policy_engine = policy_engine
         self._approval_service = approval_service
         self._execution_controller = execution_controller
-
+        self._task_state_machine = task_state_machine
     def process(
         self,
         intent: IntentSchema,
     ) -> OrchestrationResult:
+        task = self._task_state_machine.create_task(
+        task_id=intent.request_id,
+        tenant_id=intent.tenant_id,
+        user_id=intent.user_id,
+    )
+
+        self._task_state_machine.transition(
+            intent.request_id,
+            TaskState.PARSING_INTENT,
+        )
+        self._task_state_machine.transition(
+            intent.request_id,
+            TaskState.INTENT_PARSED,
+        )
+
+        self._task_state_machine.transition(
+            intent.request_id,
+            TaskState.ASSESSING_REQUEST_RISK,
+        )
         intent_risk = self._risk_engine.assess_intent(intent)
 
+        self._task_state_machine.transition(
+            intent.request_id,
+            TaskState.REQUEST_RISK_ASSESSED,
+        )
+
+        self._task_state_machine.transition(
+            intent.request_id,
+            TaskState.PLANNING,
+        )
         actions = self._planner.create_plan(intent)
 
+        self._task_state_machine.transition(
+            intent.request_id,
+            TaskState.PLAN_READY,
+        )
+
+        self._task_state_machine.transition(
+            intent.request_id,
+            TaskState.ASSESSING_PLAN_RISK,
+        )
         plan_risk = self._risk_engine.assess_plan(actions)
 
+        self._task_state_machine.transition(
+            intent.request_id,
+            TaskState.PLAN_RISK_ASSESSED,
+        )
+
+        self._task_state_machine.transition(
+            intent.request_id,
+            TaskState.CHECKING_POLICY,
+        )
         policy = self._policy_engine.evaluate(plan_risk)
 
-        approval = None
-        execution = None
-
         if policy.decision == PolicyDecisionType.REQUIRE_APPROVAL:
+            self._task_state_machine.transition(
+                intent.request_id,
+                TaskState.AWAITING_APPROVAL,
+            )
+
             approval = self._approval_service.create_request(
                 task_id=intent.request_id,
                 action_id=actions[0].action_id,
@@ -69,24 +121,58 @@ class M1OrchestrationService:
                 reason="; ".join(plan_risk.reasons),
             )
 
-        elif policy.decision == PolicyDecisionType.ALLOW:
-            execution_request = ExecutionRequest(
-                task_id=intent.request_id,
-                tenant_id=intent.tenant_id,
-                action=actions[0],
-                policy_decision=policy,
+            return OrchestrationResult(
+                intent=intent,
+                actions=actions,
+                intent_risk=intent_risk,
+                plan_risk=plan_risk,
+                policy=policy,
+                approval=approval,
+                execution=None,
             )
 
-            execution = self._execution_controller.execute(
-                execution_request
-            )
+        self._task_state_machine.transition(
+            intent.request_id,
+            TaskState.POLICY_PASSED,
+        )
 
+        self._task_state_machine.transition(
+            intent.request_id,
+            TaskState.EXECUTING,
+        )
+
+        execution_request = ExecutionRequest(
+            task_id=intent.request_id,
+            tenant_id=intent.tenant_id,
+            action=actions[0],
+            policy_decision=policy,
+        )
+
+        execution = self._execution_controller.execute(
+            execution_request
+        )
+
+        self._task_state_machine.transition(
+            intent.request_id,
+            TaskState.VERIFYING,
+        )
+
+        if execution.status == ExecutionStatus.SUCCEEDED:
+            self._task_state_machine.transition(
+                intent.request_id,
+                TaskState.SUCCESS,
+            )
+        else:
+            self._task_state_machine.transition(
+                intent.request_id,
+                TaskState.FAILED,
+            )
         return OrchestrationResult(
             intent=intent,
             actions=actions,
             intent_risk=intent_risk,
             plan_risk=plan_risk,
             policy=policy,
-            approval=approval,
+            approval=None,
             execution=execution,
         )

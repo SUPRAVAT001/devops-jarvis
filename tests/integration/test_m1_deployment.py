@@ -8,7 +8,7 @@ from jarvis.orchestration.service import M1OrchestrationService
 from jarvis.planning.planner import DeterministicPlanner
 from jarvis.policy.engine import PolicyEngine
 from jarvis.risk.engine import RiskEngine
-
+from jarvis.tasks.state_machine import TaskStateMachine
 
 def make_service() -> M1OrchestrationService:
     executor = KubernetesExecutor()
@@ -21,6 +21,7 @@ def make_service() -> M1OrchestrationService:
         policy_engine=PolicyEngine(),
         approval_service=ApprovalService(),
         execution_controller=controller,
+        task_state_machine=TaskStateMachine(),
     )
 
 

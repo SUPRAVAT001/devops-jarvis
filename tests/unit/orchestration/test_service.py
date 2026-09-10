@@ -12,6 +12,8 @@ from jarvis.policy.engine import PolicyEngine
 from jarvis.risk.engine import RiskEngine
 import pytest
 from jarvis.planning.planner import PlanningError
+from jarvis.domain.task import TaskState
+from jarvis.tasks.state_machine import TaskStateMachine
 
 def make_intent(
     *,
@@ -30,7 +32,10 @@ def make_intent(
     )
 
 
-def make_service(fake_executor: MagicMock) -> M1OrchestrationService:
+def make_service(
+    fake_executor: MagicMock,
+    task_state_machine: TaskStateMachine,
+) -> M1OrchestrationService:
     controller = ExecutionController(fake_executor)
 
     return M1OrchestrationService(
@@ -39,6 +44,7 @@ def make_service(fake_executor: MagicMock) -> M1OrchestrationService:
         policy_engine=PolicyEngine(),
         approval_service=ApprovalService(),
         execution_controller=controller,
+        task_state_machine=task_state_machine,
     )
 
 
@@ -55,7 +61,8 @@ def test_low_risk_request_executes():
     executor = MagicMock()
     executor.execute.return_value = make_success_result()
 
-    service = make_service(executor)
+    task_state_machine = TaskStateMachine()
+    service = make_service(executor, task_state_machine)
 
     result = service.process(make_intent(environment="development"))
 
@@ -71,7 +78,8 @@ def test_staging_request_executes():
     executor = MagicMock()
     executor.execute.return_value = make_success_result()
 
-    service = make_service(executor)
+    task_state_machine = TaskStateMachine()
+    service = make_service(executor, task_state_machine)
 
     result = service.process(make_intent(environment="staging"))
 
@@ -87,7 +95,8 @@ def test_staging_request_executes():
 def test_production_request_is_rejected_by_m1_planner():
     executor = MagicMock()
 
-    service = make_service(executor)
+    task_state_machine = TaskStateMachine()
+    service = make_service(executor, task_state_machine)
 
     with pytest.raises(
         PlanningError,
@@ -115,3 +124,17 @@ def test_production_request_is_rejected_by_m1_planner():
 
     executor.execute.assert_not_called()
 '''
+def test_successful_request_reaches_task_success_state():
+    executor = MagicMock()
+    executor.execute.return_value = make_success_result()
+
+    task_state_machine = TaskStateMachine()
+    service = make_service(executor, task_state_machine)
+
+    result = service.process(
+        make_intent(environment="development")
+    )
+
+    task = task_state_machine.get_task(result.intent.request_id)
+
+    assert task.state == TaskState.SUCCESS
