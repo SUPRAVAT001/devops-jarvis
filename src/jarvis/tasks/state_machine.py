@@ -1,7 +1,7 @@
-from jarvis.domain.task import (
-    InvalidTaskTransition,
-    Task,
-    TaskState,
+from jarvis.domain.task import Task, TaskState
+from jarvis.tasks.repository import (
+    InMemoryTaskRepository,
+    TaskRepository,
 )
 
 
@@ -13,12 +13,15 @@ class TaskStateMachine:
     """
     Manages task lifecycle transitions.
 
-    M1.6 uses in-memory storage intentionally. Durable persistence
-    will be introduced behind this boundary in a later step.
+    Storage is delegated to a TaskRepository so the state machine
+    remains independent of the persistence implementation.
     """
 
-    def __init__(self) -> None:
-        self._tasks: dict[str, Task] = {}
+    def __init__(
+        self,
+        repository: TaskRepository | None = None,
+    ) -> None:
+        self._repository = repository or InMemoryTaskRepository()
 
     def create_task(
         self,
@@ -27,21 +30,20 @@ class TaskStateMachine:
         tenant_id: str,
         user_id: str,
     ) -> Task:
-        if task_id in self._tasks:
-            raise ValueError(f"Task already exists: {task_id}")
-
         task = Task(
             task_id=task_id,
             tenant_id=tenant_id,
             user_id=user_id,
         )
 
-        self._tasks[task_id] = task
-        return task
+        try:
+            return self._repository.create(task)
+        except ValueError:
+            raise
 
     def get_task(self, task_id: str) -> Task:
         try:
-            return self._tasks[task_id]
+            return self._repository.get(task_id)
         except KeyError as exc:
             raise TaskNotFoundError(
                 f"Task not found: {task_id}"
