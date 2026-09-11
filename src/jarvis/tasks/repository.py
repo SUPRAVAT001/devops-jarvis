@@ -1,6 +1,6 @@
 from typing import Protocol
 
-from jarvis.domain.task import Task
+from jarvis.domain.task import Task,TaskState
 
 
 class TaskRepository(Protocol):
@@ -15,6 +15,14 @@ class TaskRepository(Protocol):
     def exists(self, task_id: str) -> bool:
         ...
 
+    def update(
+        self,
+        task: Task,
+        *,
+        previous_state: TaskState,
+        reason: str | None = None,
+    ) -> Task:
+        ...
 
 class InMemoryTaskRepository:
     """In-memory task repository used by M1 tests and local development."""
@@ -37,3 +45,17 @@ class InMemoryTaskRepository:
 
     def exists(self, task_id: str) -> bool:
         return task_id in self._tasks
+
+
+    def update(
+        self,
+        task: Task,
+        *,
+        previous_state: TaskState,
+        reason: str | None = None,
+    ) -> Task:
+        if not self.exists(task.task_id):
+            raise KeyError(f"Task not found: {task.task_id}")
+
+        self._tasks[task.task_id] = task
+        return task

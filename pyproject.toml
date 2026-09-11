@@ -13,6 +13,9 @@ dependencies = [
     "pydantic==2.13.5",
     "uvicorn==0.52.4",
     "kubernetes==36.0.3",
+    "sqlalchemy==2.0.44",
+    "alembic==1.17.2",
+    "psycopg[binary]==3.2.10",
 ]
 
 

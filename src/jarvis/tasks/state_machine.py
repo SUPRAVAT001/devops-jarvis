@@ -56,6 +56,12 @@ class TaskStateMachine:
     ) -> Task:
         task = self.get_task(task_id)
 
+        previous_state = task.state
+
         task.transition_to(new_state)
 
-        return task
+        return self._repository.update(
+            task,
+            previous_state=previous_state,
+    )
+    
