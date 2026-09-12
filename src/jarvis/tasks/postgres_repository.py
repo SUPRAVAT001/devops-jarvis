@@ -2,6 +2,7 @@ from datetime import datetime, timezone
 
 from sqlalchemy import select
 
+from jarvis.db import session
 from jarvis.db.models import TaskModel, TaskStateTransitionModel
 from jarvis.db.session import SessionLocal
 from jarvis.domain.task import Task, TaskState
@@ -14,10 +15,20 @@ class PostgresTaskRepository:
         now = datetime.now(timezone.utc)
 
         with SessionLocal() as session:
-            if session.get(TaskModel, task.task_id) is not None:
+            statement = select(TaskModel).where(
+                TaskModel.task_id == task.task_id,
+                
+                
+            )
+
+            model = session.execute(statement).scalar_one_or_none()
+
+            if model is not None:
                 raise ValueError(
                     f"Task already exists: {task.task_id}"
                 )
+
+          
 
             model = TaskModel(
                 task_id=task.task_id,
@@ -36,19 +47,25 @@ class PostgresTaskRepository:
 
         return task
 
-    def get(self, task_id: str) -> Task:
+    def get(self, task_id: str,*, tenant_id: str) -> Task:
         with SessionLocal() as session:
-            model = session.get(TaskModel, task_id)
+            statement = select(TaskModel).where(
+                TaskModel.task_id == task_id,
+                TaskModel.tenant_id == tenant_id,
+            )
+
+            model = session.execute(statement).scalar_one_or_none()
 
             if model is None:
-                raise KeyError(f"Task not found: {task_id}")
+                raise KeyError(f"Task not found: {task_id} for tenant: {tenant_id}")
 
             return self._to_domain(model)
 
-    def exists(self, task_id: str) -> bool:
+    def exists(self, task_id: str,*, tenant_id: str) -> bool:
         with SessionLocal() as session:
             statement = select(TaskModel.task_id).where(
-                TaskModel.task_id == task_id
+                TaskModel.task_id == task_id,
+                TaskModel.tenant_id == tenant_id
             )
 
             return session.execute(statement).scalar_one_or_none() is not None
@@ -63,11 +80,16 @@ class PostgresTaskRepository:
         now = datetime.now(timezone.utc)
 
         with SessionLocal() as session:
-            model = session.get(TaskModel, task.task_id)
+            statement = select(TaskModel).where(
+                TaskModel.task_id == task.task_id,
+                TaskModel.tenant_id == task.tenant_id,
+            )
+
+            model = session.execute(statement).scalar_one_or_none()
 
             if model is None:
                 raise KeyError(
-                    f"Task not found: {task.task_id}"
+                    f"Task not found: {task.task_id} for tenant: {task.tenant_id}"
                 )
 
             model.state = task.state.value

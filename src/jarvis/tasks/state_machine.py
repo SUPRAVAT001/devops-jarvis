@@ -41,9 +41,17 @@ class TaskStateMachine:
         except ValueError:
             raise
 
-    def get_task(self, task_id: str) -> Task:
+    def get_task(
+        self,
+        task_id: str,
+        *,
+        tenant_id: str,
+    ) -> Task:
         try:
-            return self._repository.get(task_id)
+            return self._repository.get(
+                task_id,
+                tenant_id=tenant_id,
+   )
         except KeyError as exc:
             raise TaskNotFoundError(
                 f"Task not found: {task_id}"
@@ -52,9 +60,11 @@ class TaskStateMachine:
     def transition(
         self,
         task_id: str,
-        new_state: TaskState,
+        new_state: TaskState,*,
+        tenant_id: str,
+        reason: str | None = None,
     ) -> Task:
-        task = self.get_task(task_id)
+        task = self.get_task(task_id, tenant_id=tenant_id)
 
         previous_state = task.state
 
@@ -63,5 +73,6 @@ class TaskStateMachine:
         return self._repository.update(
             task,
             previous_state=previous_state,
-    )
+            reason=reason,
+        )
     

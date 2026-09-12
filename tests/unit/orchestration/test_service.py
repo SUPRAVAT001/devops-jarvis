@@ -45,6 +45,7 @@ def make_service(
         approval_service=ApprovalService(),
         execution_controller=controller,
         task_state_machine=task_state_machine,
+
     )
 
 
@@ -52,6 +53,7 @@ def make_success_result() -> ExecutionResult:
     return ExecutionResult(
         task_id="request-001",
         action_id="request-001-deployment",
+        tenant_id="tenant-001",
         status=ExecutionStatus.SUCCEEDED,
         message="Deployment is ready.",
     )
@@ -135,6 +137,6 @@ def test_successful_request_reaches_task_success_state():
         make_intent(environment="development")
     )
 
-    task = task_state_machine.get_task(result.intent.request_id)
+    task = task_state_machine.get_task(result.intent.request_id, tenant_id=result.intent.tenant_id  )
 
     assert task.state == TaskState.SUCCESS

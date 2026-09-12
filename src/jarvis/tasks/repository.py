@@ -9,10 +9,10 @@ class TaskRepository(Protocol):
     def create(self, task: Task) -> Task:
         ...
 
-    def get(self, task_id: str) -> Task:
+    def get(self, task_id: str, *, tenant_id: str) -> Task:
         ...
 
-    def exists(self, task_id: str) -> bool:
+    def exists(self, task_id: str, *, tenant_id: str) -> bool:
         ...
 
     def update(
@@ -31,20 +31,27 @@ class InMemoryTaskRepository:
         self._tasks: dict[str, Task] = {}
 
     def create(self, task: Task) -> Task:
-        if self.exists(task.task_id):
+        if self.exists(
+            task.task_id,
+            tenant_id=task.tenant_id,
+        ):
             raise ValueError(f"Task already exists: {task.task_id}")
 
         self._tasks[task.task_id] = task
         return task
 
-    def get(self, task_id: str) -> Task:
+    def get(self, task_id: str, *, tenant_id: str) -> Task:
         try:
-            return self._tasks[task_id]
+            task = self._tasks[task_id]
+            if task.tenant_id == tenant_id:
+                return task
+            raise KeyError(f"Task not found: {task_id}")
         except KeyError as exc:
-            raise KeyError(f"Task not found: {task_id}") from exc
+            raise KeyError(f"Task not found: {task_id} for tenant: {tenant_id}") from exc
 
-    def exists(self, task_id: str) -> bool:
-        return task_id in self._tasks
+    def exists(self, task_id: str, *, tenant_id: str) -> bool:
+        task = self._tasks.get(task_id)
+        return task is not None and task.tenant_id == tenant_id
 
 
     def update(
@@ -54,8 +61,8 @@ class InMemoryTaskRepository:
         previous_state: TaskState,
         reason: str | None = None,
     ) -> Task:
-        if not self.exists(task.task_id):
-            raise KeyError(f"Task not found: {task.task_id}")
+        if not self.exists(task.task_id, tenant_id=task.tenant_id):           
+            raise KeyError(f"Task not found: {task.task_id} for tenant: {task.tenant_id}")
 
         self._tasks[task.task_id] = task
         return task

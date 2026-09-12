@@ -62,48 +62,58 @@ class M1OrchestrationService:
         self._task_state_machine.transition(
             intent.request_id,
             TaskState.PARSING_INTENT,
+            tenant_id=intent.tenant_id,
         )
         self._task_state_machine.transition(
             intent.request_id,
             TaskState.INTENT_PARSED,
+            tenant_id=intent.tenant_id,
         )
 
         self._task_state_machine.transition(
             intent.request_id,
             TaskState.ASSESSING_REQUEST_RISK,
+            tenant_id=intent.tenant_id,
+
         )
         intent_risk = self._risk_engine.assess_intent(intent)
 
         self._task_state_machine.transition(
             intent.request_id,
             TaskState.REQUEST_RISK_ASSESSED,
+            tenant_id=intent.tenant_id,
         )
 
         self._task_state_machine.transition(
             intent.request_id,
             TaskState.PLANNING,
+            tenant_id=intent.tenant_id,
         )
         actions = self._planner.create_plan(intent)
 
         self._task_state_machine.transition(
             intent.request_id,
             TaskState.PLAN_READY,
+            tenant_id=intent.tenant_id,
         )
 
         self._task_state_machine.transition(
             intent.request_id,
             TaskState.ASSESSING_PLAN_RISK,
+            tenant_id=intent.tenant_id,
         )
         plan_risk = self._risk_engine.assess_plan(actions)
 
         self._task_state_machine.transition(
             intent.request_id,
             TaskState.PLAN_RISK_ASSESSED,
+            tenant_id=intent.tenant_id,
         )
 
         self._task_state_machine.transition(
             intent.request_id,
             TaskState.CHECKING_POLICY,
+            tenant_id=intent.tenant_id,
         )
         policy = self._policy_engine.evaluate(plan_risk)
 
@@ -111,6 +121,7 @@ class M1OrchestrationService:
             self._task_state_machine.transition(
                 intent.request_id,
                 TaskState.AWAITING_APPROVAL,
+                tenant_id=intent.tenant_id,
             )
 
             approval = self._approval_service.create_request(
@@ -134,11 +145,13 @@ class M1OrchestrationService:
         self._task_state_machine.transition(
             intent.request_id,
             TaskState.POLICY_PASSED,
+            tenant_id=intent.tenant_id,
         )
 
         self._task_state_machine.transition(
             intent.request_id,
             TaskState.EXECUTING,
+            tenant_id=intent.tenant_id,
         )
 
         execution_request = ExecutionRequest(
@@ -155,17 +168,20 @@ class M1OrchestrationService:
         self._task_state_machine.transition(
             intent.request_id,
             TaskState.VERIFYING,
+            tenant_id=intent.tenant_id,
         )
 
         if execution.status == ExecutionStatus.SUCCEEDED:
             self._task_state_machine.transition(
                 intent.request_id,
                 TaskState.SUCCESS,
+                tenant_id=intent.tenant_id,
             )
         else:
             self._task_state_machine.transition(
                 intent.request_id,
                 TaskState.FAILED,
+                tenant_id=intent.tenant_id,
             )
         return OrchestrationResult(
             intent=intent,
