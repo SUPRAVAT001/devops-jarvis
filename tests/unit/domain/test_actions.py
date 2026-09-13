@@ -1,9 +1,11 @@
 import pytest
 from pydantic import ValidationError
+from jarvis.domain.actions import DeploymentAction, SecretRef
 
 from jarvis.domain.actions import (
     ActionType,
     DeploymentAction,
+    SecretRef,
 )
 
 
@@ -224,3 +226,28 @@ def test_deployment_action_rejects_long_env_value():
             image_tag="2.4.1",
             env_vars={"APP_NAME": "x" * 1025},
         )
+
+def test_deployment_action_accepts_secret_refs():
+    action = DeploymentAction(
+        action_id="action-010",
+        tenant_id="tenant-001",
+        task_id="task-001",
+        cluster="minikube",
+        namespace="staging",
+        workload_name="payment-service",
+        image_repository="payment-service",
+        image_tag="2.4.1",
+        replicas=1,
+        idempotency_key="task-001:action-010",
+        requested_by="550e8400-e29b-41d4-a716-446655440000",
+        secret_refs=[
+            SecretRef(
+                name="payment-secret",
+                key="DATABASE_PASSWORD",
+            ),
+        ],
+    )
+
+    assert action.secret_refs is not None
+    assert action.secret_refs[0].name == "payment-secret"
+    assert action.secret_refs[0].key == "DATABASE_PASSWORD"

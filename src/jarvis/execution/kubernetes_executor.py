@@ -184,17 +184,33 @@ class KubernetesExecutor:
             limits=limits or None,
         )
 
-        env = None
+        env = []
 
         if action.env_vars:
-            env = [
+            env.extend(
                 client.V1EnvVar(
                     name=name,
                     value=value,
                 )
-                
                 for name, value in action.env_vars.items()
-            ]
+            )
+
+        if action.secret_refs:
+            env.extend(
+                client.V1EnvVar(
+                    name=secret_ref.key,
+                    value_from=client.V1EnvVarSource(
+                        secret_key_ref=client.V1SecretKeySelector(
+                            name=secret_ref.name,
+                            key=secret_ref.key,
+                        )
+                    ),
+                )
+                for secret_ref in action.secret_refs
+            )
+
+        if not env:
+            env = None
 
         container = client.V1Container(
             name=action.workload_name,
@@ -202,7 +218,6 @@ class KubernetesExecutor:
             resources=resources,
             env=env,
         )
-        
 
         pod_spec = client.V1PodSpec(
             containers=[container],

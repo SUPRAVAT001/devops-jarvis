@@ -1,6 +1,6 @@
 from unittest.mock import MagicMock, patch
+from jarvis.domain.actions import DeploymentAction,SecretRef
 
-from jarvis.domain.actions import DeploymentAction
 from jarvis.domain.execution import ExecutionStatus
 from jarvis.execution.kubernetes_executor import KubernetesExecutor
 from kubernetes.client.exceptions import ApiException
@@ -276,3 +276,75 @@ def test_executor_propagates_environment_variables():
         "APP_ENV": "staging",
         "LOG_LEVEL": "info",
     }
+def test_executor_propagates_secret_references():
+    action = make_action()
+
+    action = action.model_copy(
+        update={
+            "secret_refs": [
+                SecretRef(
+                    name="payment-secret",
+                    key="DATABASE_PASSWORD",
+                )
+            ]
+        }
+    )
+
+    deployment = KubernetesExecutor._build_deployment(action)
+
+    container = deployment.spec.template.spec.containers[0]
+
+    assert container.env is not None
+
+    assert len(container.env) == 1
+
+    secret_env = container.env[0]
+
+    assert secret_env.name == "DATABASE_PASSWORD"
+    assert secret_env.value is None
+    assert secret_env.value_from is not None
+
+    assert secret_env.value_from.secret_key_ref is not None
+    assert secret_env.value_from.secret_key_ref.name == "payment-secret"
+    assert secret_env.value_from.secret_key_ref.key == "DATABASE_PASSWORD"
+def test_executor_propagates_environment_variables_and_secret_references():
+    action = make_action()
+
+    action = action.model_copy(
+        update={
+            "env_vars": {
+                "APP_ENV": "staging",
+            },
+            "secret_refs": [
+                SecretRef(
+                    name="payment-secret",
+                    key="DATABASE_PASSWORD",
+                )
+            ],
+        }
+    )
+
+    deployment = KubernetesExecutor._build_deployment(action)
+
+    container = deployment.spec.template.spec.containers[0]
+
+    assert container.env is not None
+    assert len(container.env) == 2
+
+    normal_env = next(
+        item for item in container.env
+        if item.name == "APP_ENV"
+    )
+    secret_env = next(
+        item for item in container.env
+        if item.name == "DATABASE_PASSWORD"
+    )
+
+    assert normal_env.value == "staging"
+    assert normal_env.value_from is None
+
+    assert secret_env.value is None
+    assert secret_env.value_from is not None
+    assert secret_env.value_from.secret_key_ref is not None
+    assert secret_env.value_from.secret_key_ref.name == "payment-secret"
+    assert secret_env.value_from.secret_key_ref.key == "DATABASE_PASSWORD"
