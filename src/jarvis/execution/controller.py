@@ -1,4 +1,6 @@
 from typing import Protocol
+import re
+
 
 from jarvis.domain.actions import ActionType, DeploymentAction
 from jarvis.domain.approval import ApprovalRequest, ApprovalStatus
@@ -26,6 +28,33 @@ class ExecutionController:
         ActionType.DEPLOY_WORKLOAD,
     }
 
+    ALLOWED_CLUSTERS = {
+        "minikube",
+    }
+
+    ALLOWED_NAMESPACES = {
+        "development",
+        "staging",
+        "jarvis-test",
+    }
+
+    ALLOWED_IMAGE_REPOSITORIES = {
+        "payment-service",
+        "nginx",
+    }
+
+    ALLOWED_IMAGE_REPOSITORIES = {
+    "payment-service",
+    "nginx",
+    "jarvis-demo",
+    }
+
+    MAX_REPLICAS = 5
+
+    IMAGE_TAG_PATTERN = re.compile(
+        r"^[A-Za-z0-9_][A-Za-z0-9_.-]{0,127}$"
+    )
+
     def __init__(
         self,
         executor: ActionExecutor,
@@ -43,7 +72,11 @@ class ExecutionController:
         self._validate_action_type(request)
         self._validate_tenant(request)
         self._validate_task(request)
+        self._validate_target(request)
+        self._validate_resources(request)
         self._validate_policy(request)
+        
+        
         self._validate_approval(request, approval)
         cached_result = self._idempotency_store.get(
             request.action.idempotency_key
@@ -60,7 +93,7 @@ class ExecutionController:
         )
 
         return result
-        return self._executor.execute(request.action)
+        
 
     @classmethod
     def _validate_action_type(cls, request: ExecutionRequest) -> None:
@@ -84,6 +117,44 @@ class ExecutionController:
                 "Execution request task does not match action task."
             )
 
+    @classmethod
+    def _validate_target(cls, request: ExecutionRequest) -> None:
+        action = request.action
+
+        if action.cluster not in cls.ALLOWED_CLUSTERS:
+            raise PermissionError(
+                f"Cluster '{action.cluster}' is not allowed "
+                "by the execution controller."
+            )
+
+        if action.namespace not in cls.ALLOWED_NAMESPACES:
+            raise PermissionError(
+                f"Namespace '{action.namespace}' is not allowed "
+                "by the execution controller."
+            )
+
+
+    @classmethod
+    def _validate_resources(cls, request: ExecutionRequest) -> None:
+        action = request.action
+
+        if action.image_repository not in cls.ALLOWED_IMAGE_REPOSITORIES:
+            raise PermissionError(
+                f"Image repository '{action.image_repository}' "
+                "is not allowed by the execution controller."
+            )
+
+        if not cls.IMAGE_TAG_PATTERN.fullmatch(action.image_tag):
+            raise ValueError(
+                f"Invalid image tag '{action.image_tag}'."
+            )
+
+        if action.replicas > cls.MAX_REPLICAS:
+            raise ValueError(
+                f"Requested replicas '{action.replicas}' exceed "
+                f"the maximum allowed value of {cls.MAX_REPLICAS}."
+            )
+    
     @staticmethod
     def _validate_policy(request: ExecutionRequest) -> None:
         if request.policy_decision.decision == PolicyDecisionType.DENY:

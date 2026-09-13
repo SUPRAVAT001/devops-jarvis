@@ -296,3 +296,68 @@ def test_failed_execution_result_is_cached():
     assert first_result.status == ExecutionStatus.FAILED
     assert second_result == first_result
     assert failing_executor.calls == 1
+
+
+def test_unsupported_cluster_is_rejected_before_execution():
+    executor = FakeExecutor()
+    controller = make_controller(executor)
+
+    request = make_request()
+    request.action.cluster = "unknown-cluster"
+
+    with pytest.raises(PermissionError, match="cluster"):
+        controller.execute(request)
+
+    assert executor.calls == 0
+
+
+def test_unsupported_namespace_is_rejected_before_execution():
+    executor = FakeExecutor()
+    controller = make_controller(executor)
+
+    request = make_request()
+    request.action.namespace = "unknown-namespace"
+
+    with pytest.raises(PermissionError, match="namespace"):
+        controller.execute(request)
+
+    assert executor.calls == 0
+
+
+def test_unsupported_image_repository_is_rejected_before_execution():
+    executor = FakeExecutor()
+    controller = make_controller(executor)
+
+    request = make_request()
+    request.action.image_repository = "untrusted-image"
+
+    with pytest.raises(PermissionError, match="Image repository"):
+        controller.execute(request)
+
+    assert executor.calls == 0
+
+
+def test_invalid_image_tag_is_rejected_before_execution():
+    executor = FakeExecutor()
+    controller = make_controller(executor)
+
+    request = make_request()
+    request.action.image_tag = "bad tag"
+
+    with pytest.raises(ValueError, match="image tag"):
+        controller.execute(request)
+
+    assert executor.calls == 0
+
+
+def test_excessive_replicas_are_rejected_before_execution():
+    executor = FakeExecutor()
+    controller = make_controller(executor)
+
+    request = make_request()
+    request.action.replicas = 6
+
+    with pytest.raises(ValueError, match="replicas"):
+        controller.execute(request)
+
+    assert executor.calls == 0
