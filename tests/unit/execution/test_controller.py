@@ -31,14 +31,18 @@ def make_action(
     task_id: str = "task-001",
 ) -> DeploymentAction:
     return DeploymentAction(
+        
         action_id="action-001",
-        action_type="deployment",
+        action_type="kubernetes.deploy_workload",
         tenant_id=tenant_id,
         task_id=task_id,
+        schema_version="1.0",
+        idempotency_key=f"{task_id}:action-001",
         cluster="minikube",
         namespace="development",
-        service="demo-service",
-        image="nginx:stable",
+        workload_name="payment-service",
+        image_repository="payment-service",
+        image_tag="1.0.0",
         replicas=1,
     )
 

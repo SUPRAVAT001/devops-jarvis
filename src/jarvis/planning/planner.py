@@ -30,14 +30,17 @@ class DeterministicPlanner:
             )
 
         action = DeploymentAction(
-            action_id=f"{intent.request_id}-deployment",
-            tenant_id=intent.tenant_id,
-            task_id=intent.request_id,
-            cluster="minikube",
-            namespace=intent.environment,
-            service=intent.service,
-            image=f"{intent.service}:{intent.version}",
-            replicas=intent.replicas or 1,
-        )
+        action_id=f"{intent.request_id}-deployment",
+        tenant_id=intent.tenant_id,
+        task_id=intent.request_id,
+        cluster="minikube",
+        namespace=intent.environment,
+        workload_name=intent.service,
+        image_repository=intent.service,
+        image_tag=intent.version,
+        replicas=intent.replicas or 1,
+        schema_version="1.0",
+        idempotency_key=f"{intent.request_id}:deployment",
+    )
 
         return [action]

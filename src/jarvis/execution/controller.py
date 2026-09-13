@@ -22,7 +22,7 @@ class ExecutionController:
     """
 
     ALLOWED_ACTION_TYPES = {
-        ActionType.DEPLOYMENT,
+        ActionType.DEPLOY_WORKLOAD,
     }
 
     def __init__(self, executor: ActionExecutor) -> None:

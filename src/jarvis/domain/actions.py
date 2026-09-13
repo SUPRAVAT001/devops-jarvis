@@ -6,7 +6,11 @@ from pydantic import BaseModel, Field
 class ActionType(StrEnum):
     """Actions that Jarvis is explicitly allowed to execute."""
 
-    DEPLOYMENT = "deployment"
+    DEPLOY_WORKLOAD = "kubernetes.deploy_workload"
+    SCALE_WORKLOAD = "kubernetes.scale_workload"
+    ROLLBACK_WORKLOAD = "kubernetes.rollback_workload"
+    GET_WORKLOAD_STATUS = "kubernetes.get_workload_status"
+    GET_POD_LOGS = "kubernetes.get_pod_logs"
 
 
 class ActionSchema(BaseModel):
@@ -16,7 +20,10 @@ class ActionSchema(BaseModel):
     Only explicitly defined ActionType values may reach
     the Execution Controller.
     """
-
+    schema_version: str = Field(
+    default="1.0",
+    description="Version of the action contract.",
+)
     action_id: str = Field(
         ...,
         description="Unique identifier for this action.",
@@ -36,7 +43,10 @@ class ActionSchema(BaseModel):
         ...,
         description="Task that produced this action.",
     )
-
+    idempotency_key: str = Field(
+    ...,
+    description="Unique key preventing duplicate execution of this action.",
+    )
 
 class DeploymentAction(ActionSchema):
     """
@@ -47,7 +57,7 @@ class DeploymentAction(ActionSchema):
     """
 
     action_type: ActionType = Field(
-        default=ActionType.DEPLOYMENT,
+        default=ActionType.DEPLOY_WORKLOAD,
         description="Deployment action type.",
     )
 
@@ -60,19 +70,25 @@ class DeploymentAction(ActionSchema):
         ...,
         description="Target Kubernetes namespace.",
     )
-
-    service: str = Field(
-        ...,
-        description="Application/service to deploy.",
-    )
-
-    image: str = Field(
-        ...,
-        description="Container image to deploy.",
-    )
+  
 
     replicas: int = Field(
         default=1,
         ge=1,
         description="Desired number of replicas.",
+    )
+
+    workload_name: str = Field(
+    ...,
+        description="Kubernetes workload name.",
+    )
+
+    image_repository: str = Field(
+    ...,
+        description="Container image repository.",
+    )
+
+    image_tag: str = Field(
+    ...,
+        description="Container image tag.",
     )

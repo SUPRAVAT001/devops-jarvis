@@ -37,18 +37,18 @@ class KubernetesExecutor:
 
             try:
                 self._apps_api.read_namespaced_deployment(
-                    name=action.service,
+                    name=action.workload_name,
                     namespace=action.namespace,
                 )
 
                 self._apps_api.patch_namespaced_deployment(
-                    name=action.service,
+                    name=action.workload_name,
                     namespace=action.namespace,
                     body=deployment,
                 )
 
                 message = (
-                    f"Deployment '{action.service}' updated successfully."
+                    f"Deployment '{action.workload_name}' updated successfully."
                 )
 
             except ApiException as exc:
@@ -61,11 +61,11 @@ class KubernetesExecutor:
                 )
 
                 message = (
-                    f"Deployment '{action.service}' created successfully."
+                    f"Deployment '{action.workload_name}' created successfully."
                 )
 
             self._wait_for_readiness(
-    name=action.service,
+    name=action.workload_name,
     namespace=action.namespace,
 )
 
@@ -168,8 +168,8 @@ class KubernetesExecutor:
         action: DeploymentAction,
     ) -> client.V1Deployment:
         container = client.V1Container(
-            name=action.service,
-            image=action.image,
+            name=action.workload_name,
+            image=f"{action.image_repository}:{action.image_tag}",
         )
 
         pod_spec = client.V1PodSpec(
@@ -179,7 +179,7 @@ class KubernetesExecutor:
         pod_template = client.V1PodTemplateSpec(
             metadata=client.V1ObjectMeta(
                 labels={
-                    "app": action.service,
+                    "app": action.workload_name,
                 }
             ),
             spec=pod_spec,
@@ -187,7 +187,7 @@ class KubernetesExecutor:
 
         selector = client.V1LabelSelector(
             match_labels={
-                "app": action.service,
+                "app": action.workload_name,
             }
         )
 
@@ -199,7 +199,7 @@ class KubernetesExecutor:
 
         return client.V1Deployment(
             metadata=client.V1ObjectMeta(
-                name=action.service,
+                name=action.workload_name,
             ),
             spec=deployment_spec,
         )

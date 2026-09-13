@@ -8,13 +8,16 @@ from kubernetes.client.exceptions import ApiException
 def make_action() -> DeploymentAction:
     return DeploymentAction(
         action_id="action-001",
-        action_type="deployment",
+        action_type="kubernetes.deploy_workload",
+        schema_version="1.0",
+        idempotency_key="task-001:action-001",
         tenant_id="tenant-001",
         task_id="task-001",
         cluster="minikube",
         namespace="jarvis-test",
-        service="jarvis-demo",
-        image="nginx:stable",
+        workload_name="jarvis-demo",
+        image_repository="nginx",
+        image_tag="stable",
         replicas=1,
     )
 

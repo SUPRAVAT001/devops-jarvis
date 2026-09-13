@@ -33,11 +33,13 @@ def test_planner_creates_deployment_action():
 
     action = actions[0]
 
-    assert action.service == "payment-service"
+   
     assert action.namespace == "staging"
-    assert action.image == "payment-service:2.4.1"
+    
     assert action.replicas == 3
-
+    assert action.workload_name == "payment-service"
+    assert action.image_repository == "payment-service"
+    assert action.image_tag == "2.4.1"
 
 def test_planner_rejects_unsupported_action():
     planner = DeterministicPlanner()

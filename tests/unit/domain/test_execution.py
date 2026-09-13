@@ -13,13 +13,16 @@ from jarvis.domain.policy import PolicyDecision, PolicyDecisionType
 def make_action() -> DeploymentAction:
     return DeploymentAction(
         action_id="action-001",
-        action_type="deployment",
+        schema_version="1.0",
+        action_type="kubernetes.deploy_workload",
+        idempotency_key="task-001:action-001",
         tenant_id="tenant-001",
         task_id="task-001",
         cluster="minikube",
         namespace="development",
-        service="demo-service",
-        image="nginx:stable",
+        workload_name="payment-service",
+        image_repository="payment-service",
+        image_tag="1.0.0",
         replicas=1,
     )
 
