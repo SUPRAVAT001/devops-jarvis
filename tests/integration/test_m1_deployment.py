@@ -42,7 +42,7 @@ def test_m1_deployment_pipeline_against_minikube():
     result = service.process(intent)
 
     assert len(result.actions) == 1
-    assert result.actions[0].service == "nginx"
+    assert result.actions[0].workload_name == "nginx"
 
     assert result.intent_risk.level.value == "low"
     assert result.plan_risk.level.value == "low"

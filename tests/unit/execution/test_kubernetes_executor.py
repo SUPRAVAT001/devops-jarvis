@@ -73,7 +73,7 @@ def test_executor_builds_expected_deployment(mock_load_config):
 
     assert deployment.metadata.name == "jarvis-demo"
     assert deployment.spec.replicas == 1
-    assert deployment.spec.strategy.type == "ROLLING"
+    assert deployment.spec.strategy.type == "RollingUpdate"
     assert deployment.spec.strategy.rolling_update.max_surge == 1
     assert deployment.spec.strategy.rolling_update.max_unavailable == 0
     assert (

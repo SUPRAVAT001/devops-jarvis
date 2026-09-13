@@ -85,6 +85,7 @@ class KubernetesExecutor:
                 message=(
                     f"Kubernetes API error "
                     f"({exc.status}): {exc.reason}"
+                    f"details: {exc.reason}"
                 ),
             )
 
@@ -243,9 +244,14 @@ class KubernetesExecutor:
             max_unavailable=action.max_unavailable,
         )
 
+        kubernetes_strategy_type = {
+            "ROLLING": "RollingUpdate",
+            "RECREATE": "Recreate",
+        }[action.strategy]
+
         strategy = client.V1DeploymentStrategy(
-            type=action.strategy,
-            rolling_update=rolling_update,
+            type=kubernetes_strategy_type,
+            rolling_update=rolling_update if action.strategy == "ROLLING" else None,
         )
 
         deployment_spec = client.V1DeploymentSpec(
