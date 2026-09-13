@@ -1,9 +1,9 @@
 # DevOps Jarvis — Project Status
 
-Last updated: 2026-09-10
+Last updated: 2026-09-13
 Current phase: Phase 1 — AI Deployment Assistant
 Current milestone: M1 — Natural-Language Kubernetes Deployment with Safety Controls
-Current status: IN PROGRESS — Core deterministic deployment pipeline implemented and verified; safety, persistence, API, simulation, rollback, audit, and observability work remain.
+Current status: IN PROGRESS — Core deterministic deployment pipeline implemented and verified; PostgreSQL task persistence and deployment action wiring are complete. M1 safety, reliability, API, simulation, rollback, audit, and observability work remain.
 
 ---
 
@@ -16,7 +16,7 @@ The first executable vertical slice is working:
 Natural-language IntentSchema
 → Risk Assessment
 → Deterministic Planner
-→ Plan Risk Assessment
+→ Plan Risk Assessment (current deterministic foundation; full LLD v1.1 contract deferred)
 → Policy Decision
 → Execution Controller
 → Kubernetes Executor
@@ -37,7 +37,7 @@ The current implementation uses deterministic test intents rather than the produ
 | OPA Policy Engine | IN PROGRESS | Policy engine foundation exists; OPA integration pending |
 | Human Approval Workflow | IMPLEMENTED — FOUNDATION | In-memory approval service; API/RBAC/timeout pending |
 | Deployment Agent (K8s) | IMPLEMENTED — FOUNDATION | Kubernetes executor verified against Minikube |
-| Task State Machine | IMPLEMENTED — FOUNDATION | Full M1 state model implemented; persistence pending |
+| Task State Machine | IMPLEMENTED | Full M1 state model implemented with repository abstraction and PostgreSQL persistence |
 | Execution Controller | IMPLEMENTED — FOUNDATION | Typed action gating implemented; full LLD 7-check validation pending |
 | Audit Logging | NOT STARTED | Required for M1 completion |
 | Monitoring Agent | NOT STARTED | Deferred from M1 |
@@ -72,18 +72,18 @@ The current implementation uses deterministic test intents rather than the produ
 |---|---|---|
 | Repository scaffold | COMPLETE | Project structure established |
 | FastAPI application | NOT STARTED | |
-| Database schema + migrations | NOT STARTED | PostgreSQL persistence planned next |
+| Database schema + migrations | IMPLEMENTED — FOUNDATION | PostgreSQL task persistence models and repository implemented; broader execution/audit schema remains |
 | Task state machine | IMPLEMENTED | State transitions and failure paths tested |
-| Task state persistence | NOT STARTED | Currently in-memory |
+| Task state persistence | IMPLEMENTED | PostgreSQL-backed repository with tenant-scoped task access; in-memory repository retained for tests |
 | Intent parser + LLM client | PARTIAL | IntentSchema exists; real provider integration pending |
 | Stage 1 risk assessment | IMPLEMENTED | Deterministic rules |
 | Planner | IMPLEMENTED | Deterministic deployment planner |
-| Stage 2 risk assessment | IMPLEMENTED | Deterministic plan-level rules |
+| Stage 2 risk assessment | PARTIAL — DEFERRED | Current deterministic risk engine exists; full LLD v1.1 PlanRiskAssessment, StepRisk, rollback-plan generation and plan-drift checks deferred |
 | OPA policy engine integration | NOT STARTED | Current policy engine is deterministic Python foundation |
 | Approval handler | IMPLEMENTED — FOUNDATION | In-memory service; API/timeout/RBAC pending |
 | Execution Controller | IMPLEMENTED — FOUNDATION | Typed DeploymentAction execution path |
 | DeploymentAction schema | IMPLEMENTED | Pydantic validation |
-| Kubernetes tool | IMPLEMENTED — FOUNDATION | Python Kubernetes client; Minikube verified |
+| Kubernetes tool | IMPLEMENTED | Python Kubernetes client; Minikube verified, including deployment parameters, env vars, secret refs and strategy translation |
 | Verification | IMPLEMENTED | Deployment readiness verification |
 | Rollback | NOT STARTED | Required before M1 completion |
 | Simulation / dry-run | NOT STARTED | Required before M1 completion |
@@ -98,7 +98,7 @@ The current implementation uses deterministic test intents rather than the produ
 
 Current verified test suite:
 
-**88 tests passing**
+**119 tests passing**
 
 Coverage currently includes:
 
@@ -174,7 +174,7 @@ Known M1 gaps:
 
 ## Technical Debt
 
-1. Task state is currently in-memory.
+1. PostgreSQL task persistence is implemented; broader durable execution/idempotency persistence remains.
 2. Current policy engine is a deterministic Python foundation; OPA integration is pending.
 3. Current approval service is in-memory.
 4. Real LLM integration is not yet wired into the pipeline.
@@ -204,13 +204,20 @@ Previously encountered and resolved:
 
 Nothing currently blocked.
 
+Explicitly deferred by design:
+
+- Full LLD v1.1 Stage 2 PlanRiskAssessment contract
+- StepRisk model and per-step risk assessment
+- Plan-drift validation against IntentSchema
+- Deterministic rollback-plan generation/storage as part of Stage 2
+
 Next implementation step:
 
-**Task State Persistence**
+**M1 Reliability & Safety Completion**
 
-Introduce a repository abstraction behind the TaskStateMachine, keeping the
-current in-memory implementation for tests and preparing for PostgreSQL
-persistence.
+Prioritize simulation/dry-run, rollback, audit logging, idempotency,
+timeout/retry enforcement, and the remaining LLD v1.1 Execution Controller
+validation requirements.
 
 ---
 
@@ -218,15 +225,25 @@ persistence.
 
 Session completed successfully.
 
-- Task State domain implemented
-- Task State Machine implemented
-- Task State Machine unit tests added
-- Orchestration integrated with task lifecycle
-- Orchestration tests: 4/4 passed
-- Full regression suite: 88 passed
-- Minikube integration test passed
+- PostgreSQL task persistence implemented
+- Task repository abstraction implemented
+- Tenant-scoped task access implemented
+- ActionSchema migrated to the LLD-aligned deployment structure
+- Deployment action parameters implemented and validated
+- Environment variables wired to Kubernetes
+- Secret references wired to Kubernetes
+- Kubernetes deployment strategy translation implemented
+- Minikube deployment integration verified
+- Full regression suite: 119 passed
 - Changes committed
 - Working tree clean
+
+Explicitly deferred by design:
+
+- Full LLD v1.1 Stage 2 PlanRiskAssessment contract
+- StepRisk model and per-step risk assessment
+- Plan-drift validation against IntentSchema
+- Deterministic rollback-plan generation/storage as part of Stage 2
 
 M1 remains **IN PROGRESS**.
 
