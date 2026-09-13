@@ -184,10 +184,23 @@ class KubernetesExecutor:
             limits=limits or None,
         )
 
+        env = None
+
+        if action.env_vars:
+            env = [
+                client.V1EnvVar(
+                    name=name,
+                    value=value,
+                )
+                
+                for name, value in action.env_vars.items()
+            ]
+
         container = client.V1Container(
             name=action.workload_name,
             image=f"{action.image_repository}:{action.image_tag}",
             resources=resources,
+            env=env,
         )
         
 

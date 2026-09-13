@@ -252,3 +252,27 @@ def test_executor_readiness_times_out(mock_load_config):
         assert False, "Expected TimeoutError"
     except TimeoutError as exc:
         assert "did not become ready" in str(exc)
+def test_executor_propagates_environment_variables():
+    action = make_action()
+
+    action = action.model_copy(
+        update={
+            "env_vars": {
+                "APP_ENV": "staging",
+                "LOG_LEVEL": "info",
+            }
+        }
+    )
+
+    deployment = KubernetesExecutor._build_deployment(action)
+
+    container = deployment.spec.template.spec.containers[0]
+
+    assert container.env is not None
+
+    env = {item.name: item.value for item in container.env}
+
+    assert env == {
+        "APP_ENV": "staging",
+        "LOG_LEVEL": "info",
+    }
