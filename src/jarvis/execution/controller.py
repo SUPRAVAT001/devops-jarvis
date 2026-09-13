@@ -4,6 +4,7 @@ from jarvis.domain.actions import ActionType, DeploymentAction
 from jarvis.domain.approval import ApprovalRequest, ApprovalStatus
 from jarvis.domain.execution import ExecutionRequest, ExecutionResult
 from jarvis.domain.policy import PolicyDecisionType
+from jarvis.execution.idempotency import IdempotencyStore
 
 
 class ActionExecutor(Protocol):
@@ -25,8 +26,13 @@ class ExecutionController:
         ActionType.DEPLOY_WORKLOAD,
     }
 
-    def __init__(self, executor: ActionExecutor) -> None:
+    def __init__(
+        self,
+        executor: ActionExecutor,
+        idempotency_store: IdempotencyStore,
+    ) -> None:
         self._executor = executor
+        self._idempotency_store = idempotency_store
 
     def execute(
         self,
@@ -39,7 +45,21 @@ class ExecutionController:
         self._validate_task(request)
         self._validate_policy(request)
         self._validate_approval(request, approval)
+        cached_result = self._idempotency_store.get(
+            request.action.idempotency_key
+        )
 
+        if cached_result is not None:
+            return cached_result
+
+        result = self._executor.execute(request.action)
+
+        self._idempotency_store.save(
+            request.action.idempotency_key,
+            result,
+        )
+
+        return result
         return self._executor.execute(request.action)
 
     @classmethod

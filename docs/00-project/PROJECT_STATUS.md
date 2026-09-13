@@ -164,7 +164,7 @@ Known M1 gaps:
 | State transition validation | IMPLEMENTED |
 | Task persistence | NOT STARTED |
 | Crash recovery | DESIGNED — NOT IMPLEMENTED |
-| Idempotency | DESIGNED — NOT IMPLEMENTED |
+| Idempotency | IMPLEMENTED — FOUNDATION | In-memory execution-result caching is integrated into the Execution Controller; durable persistence and concurrency semantics remain future work |
 | Step retries | PARTIAL |
 | Execution timeout | PARTIAL |
 | Rollback | NOT STARTED |

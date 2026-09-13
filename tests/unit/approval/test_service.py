@@ -1,4 +1,5 @@
 import pytest
+from jarvis.execution.idempotency import InMemoryIdempotencyStore
 
 from jarvis.approval.service import ApprovalService
 from jarvis.domain.approval import ApprovalStatus
@@ -6,6 +7,7 @@ from jarvis.domain.approval import ApprovalStatus
 
 def make_service() -> ApprovalService:
     return ApprovalService()
+
 
 
 def create_pending_approval(service: ApprovalService):

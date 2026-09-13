@@ -1,4 +1,5 @@
 import pytest
+from jarvis.execution.idempotency import InMemoryIdempotencyStore
 
 from jarvis.domain.actions import DeploymentAction
 from jarvis.domain.approval import ApprovalRequest, ApprovalStatus
@@ -31,7 +32,7 @@ def make_action(
     task_id: str = "task-001",
 ) -> DeploymentAction:
     return DeploymentAction(
-        
+
         action_id="action-001",
         action_type="kubernetes.deploy_workload",
         tenant_id=tenant_id,
@@ -47,6 +48,11 @@ def make_action(
         requested_by="550e8400-e29b-41d4-a716-446655440000",
     )
 
+def make_controller(executor: FakeExecutor) -> ExecutionController:
+    return ExecutionController(
+        executor,
+        idempotency_store=InMemoryIdempotencyStore(),
+    )
 
 def make_request(
     *,
@@ -71,7 +77,7 @@ def make_request(
 
 def test_allowed_request_reaches_executor():
     executor = FakeExecutor()
-    controller = ExecutionController(executor)
+    controller = make_controller(executor)
 
     result = controller.execute(make_request())
 
@@ -81,7 +87,7 @@ def test_allowed_request_reaches_executor():
 
 def test_wrong_tenant_is_rejected_before_execution():
     executor = FakeExecutor()
-    controller = ExecutionController(executor)
+    controller = make_controller(executor)
 
     request = make_request()
 
@@ -95,7 +101,7 @@ def test_wrong_tenant_is_rejected_before_execution():
 
 def test_wrong_task_is_rejected_before_execution():
     executor = FakeExecutor()
-    controller = ExecutionController(executor)
+    controller = make_controller(executor)
 
     request = make_request()
 
@@ -109,7 +115,7 @@ def test_wrong_task_is_rejected_before_execution():
 
 def test_denied_policy_is_rejected_before_execution():
     executor = FakeExecutor()
-    controller = ExecutionController(executor)
+    controller = make_controller(executor)
 
     request = make_request(policy=PolicyDecisionType.DENY)
 
@@ -121,7 +127,7 @@ def test_denied_policy_is_rejected_before_execution():
 
 def test_approval_required_without_approval_is_rejected():
     executor = FakeExecutor()
-    controller = ExecutionController(executor)
+    controller = make_controller(executor)
 
     request = make_request(
         policy=PolicyDecisionType.REQUIRE_APPROVAL,
@@ -135,7 +141,7 @@ def test_approval_required_without_approval_is_rejected():
 
 def test_approved_request_can_execute():
     executor = FakeExecutor()
-    controller = ExecutionController(executor)
+    controller = make_controller(executor)
 
     request = make_request(
         policy=PolicyDecisionType.REQUIRE_APPROVAL,
@@ -162,7 +168,7 @@ def test_approved_request_can_execute():
 
 def test_wrong_approval_task_is_rejected():
     executor = FakeExecutor()
-    controller = ExecutionController(executor)
+    controller = make_controller(executor)
 
     request = make_request(
         policy=PolicyDecisionType.REQUIRE_APPROVAL,
@@ -189,7 +195,7 @@ def test_wrong_approval_task_is_rejected():
 
 def test_wrong_approval_action_is_rejected():
     executor = FakeExecutor()
-    controller = ExecutionController(executor)
+    controller = make_controller(executor)
 
     request = make_request(
         policy=PolicyDecisionType.REQUIRE_APPROVAL,
@@ -214,7 +220,7 @@ def test_wrong_approval_action_is_rejected():
     assert executor.calls == 0
 def test_unsupported_action_type_is_rejected_before_execution():
     executor = FakeExecutor()
-    controller = ExecutionController(executor)
+    controller = make_controller(executor)
 
     request = make_request()
 
@@ -224,3 +230,69 @@ def test_unsupported_action_type_is_rejected_before_execution():
         controller.execute(request)
 
     assert executor.calls == 0
+
+def test_same_idempotency_key_returns_cached_result():
+    executor = FakeExecutor()
+    store = InMemoryIdempotencyStore()
+    controller = ExecutionController(
+        executor,
+        idempotency_store=store,
+    )
+
+    request = make_request()
+
+    first_result = controller.execute(request)
+    second_result = controller.execute(request)
+
+    assert first_result == second_result
+    assert executor.calls == 1
+
+
+def test_different_idempotency_keys_can_execute():
+    executor = FakeExecutor()
+    store = InMemoryIdempotencyStore()
+    controller = ExecutionController(
+        executor,
+        idempotency_store=store,
+    )
+
+    first_request = make_request(task_id="task-001")
+    second_request = make_request(task_id="task-002")
+
+    first_result = controller.execute(first_request)
+    second_result = controller.execute(second_request)
+
+    assert first_result.status == ExecutionStatus.SUCCEEDED
+    assert second_result.status == ExecutionStatus.SUCCEEDED
+    assert executor.calls == 2
+
+def test_failed_execution_result_is_cached():
+
+    class FailingExecutor:
+        def __init__(self) -> None:
+            self.calls = 0
+
+        def execute(self, action: DeploymentAction) -> ExecutionResult:
+            self.calls += 1
+            return ExecutionResult(
+                task_id=action.task_id,
+                action_id=action.action_id,
+                status=ExecutionStatus.FAILED,
+                message="Fake execution failed.",
+            )
+
+    failing_executor = FailingExecutor()
+    store = InMemoryIdempotencyStore()
+    controller = ExecutionController(
+        failing_executor,
+        idempotency_store=store,
+    )
+
+    request = make_request()
+
+    first_result = controller.execute(request)
+    second_result = controller.execute(request)
+
+    assert first_result.status == ExecutionStatus.FAILED
+    assert second_result == first_result
+    assert failing_executor.calls == 1

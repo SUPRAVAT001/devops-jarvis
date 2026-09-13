@@ -1,5 +1,6 @@
 from unittest.mock import MagicMock
-
+from jarvis.execution import controller
+from jarvis.execution.idempotency import InMemoryIdempotencyStore
 from jarvis.approval.service import ApprovalService
 from jarvis.domain.approval import ApprovalStatus
 from jarvis.domain.execution import ExecutionResult, ExecutionStatus
@@ -37,8 +38,10 @@ def make_service(
     fake_executor: MagicMock,
     task_state_machine: TaskStateMachine,
 ) -> M1OrchestrationService:
-    controller = ExecutionController(fake_executor)
-
+    controller = ExecutionController(
+        fake_executor,
+        idempotency_store=InMemoryIdempotencyStore(),
+    )
     return M1OrchestrationService(
         planner=DeterministicPlanner(),
         risk_engine=RiskEngine(),
@@ -159,7 +162,10 @@ def test_simulation_passes_before_execution():
         risk_engine=RiskEngine(),
         policy_engine=PolicyEngine(),
         approval_service=ApprovalService(),
-        execution_controller=ExecutionController(executor),
+        execution_controller=ExecutionController(
+            executor,
+            idempotency_store=InMemoryIdempotencyStore(),
+        ),
         task_state_machine=task_state_machine,
         simulation_service=simulation_service,
     )
@@ -181,6 +187,7 @@ def test_simulation_failure_prevents_execution():
     executor = MagicMock()
 
     simulation_service = MagicMock()
+
     simulation_service.simulate.return_value = MagicMock(
         passed=False,
         action_id="request-001-deployment",
@@ -193,9 +200,13 @@ def test_simulation_failure_prevents_execution():
         risk_engine=RiskEngine(),
         policy_engine=PolicyEngine(),
         approval_service=ApprovalService(),
-        execution_controller=ExecutionController(executor),
+
         task_state_machine=task_state_machine,
         simulation_service=simulation_service,
+        execution_controller=ExecutionController(
+            executor,
+            idempotency_store=InMemoryIdempotencyStore(),
+        ),
     )
 
     result = service.process(make_intent())

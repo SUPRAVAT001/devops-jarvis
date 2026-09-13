@@ -11,7 +11,7 @@ from jarvis.tasks.state_machine import TaskStateMachine
 
 def create_m1_service() -> M1OrchestrationService:
     executor = KubernetesExecutor()
-    controller = ExecutionController(executor)
+    controller = make_controller(executor)
 
     task_repository = PostgresTaskRepository()
     task_state_machine = TaskStateMachine(

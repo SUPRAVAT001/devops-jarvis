@@ -10,11 +10,18 @@ from jarvis.planning.planner import DeterministicPlanner
 from jarvis.policy.engine import PolicyEngine
 from jarvis.risk.engine import RiskEngine
 from jarvis.tasks.state_machine import TaskStateMachine
+from jarvis.execution.idempotency import InMemoryIdempotencyStore
+
+def make_controller(executor: KubernetesExecutor) -> ExecutionController:
+    return ExecutionController(
+        executor,
+        idempotency_store=InMemoryIdempotencyStore(),
+    )
 
 def make_service() -> M1OrchestrationService:
     executor = KubernetesExecutor()
 
-    controller = ExecutionController(executor)
+    controller = make_controller(executor)
 
     return M1OrchestrationService(
         planner=DeterministicPlanner(),
