@@ -86,7 +86,7 @@ The current implementation uses deterministic test intents rather than the produ
 | Kubernetes tool | IMPLEMENTED | Python Kubernetes client; Minikube verified, including deployment parameters, env vars, secret refs and strategy translation |
 | Verification | IMPLEMENTED | Deployment readiness verification |
 | Rollback | NOT STARTED | Required before M1 completion |
-| Simulation / dry-run | NOT STARTED | Required before M1 completion |
+| Simulation / dry-run | IMPLEMENTED — FOUNDATION | Deterministic pre-execution validation; Kubernetes is not contacted during simulation |
 | Idempotency | NOT STARTED | Required by LLD v1.1 |
 | Retry / timeout enforcement | PARTIAL | Kubernetes readiness timeout exists; full task/step enforcement pending |
 | Audit logger | NOT STARTED | |
@@ -179,7 +179,7 @@ Known M1 gaps:
 3. Current approval service is in-memory.
 4. Real LLM integration is not yet wired into the pipeline.
 5. Execution Controller still needs the complete LLD v1.1 seven-step validation contract.
-6. Simulation and rollback are not implemented.
+6. Simulation is implemented as a deterministic pre-execution validation foundation; rollback is not implemented.
 7. Audit persistence is not implemented.
 
 ---

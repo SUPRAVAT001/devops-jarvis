@@ -6,6 +6,7 @@ from jarvis.domain.execution import ExecutionResult, ExecutionStatus
 from jarvis.domain.intent import IntentSchema
 from jarvis.domain.policy import PolicyDecisionType
 from jarvis.execution.controller import ExecutionController
+from jarvis.execution.simulation import SimulationService
 from jarvis.orchestration.service import M1OrchestrationService
 from jarvis.planning.planner import DeterministicPlanner
 from jarvis.policy.engine import PolicyEngine
@@ -45,7 +46,7 @@ def make_service(
         approval_service=ApprovalService(),
         execution_controller=controller,
         task_state_machine=task_state_machine,
-
+        simulation_service=SimulationService(),
     )
 
 
@@ -140,3 +141,72 @@ def test_successful_request_reaches_task_success_state():
     task = task_state_machine.get_task(result.intent.request_id, tenant_id=result.intent.tenant_id  )
 
     assert task.state == TaskState.SUCCESS
+
+def test_simulation_passes_before_execution():
+    executor = MagicMock()
+    executor.execute.return_value = make_success_result()
+
+    simulation_service = MagicMock()
+    simulation_service.simulate.return_value = MagicMock(
+        passed=True,
+        action_id="request-001-deployment",
+        message="Simulation passed.",
+    )
+
+    task_state_machine = TaskStateMachine()
+    service = M1OrchestrationService(
+        planner=DeterministicPlanner(),
+        risk_engine=RiskEngine(),
+        policy_engine=PolicyEngine(),
+        approval_service=ApprovalService(),
+        execution_controller=ExecutionController(executor),
+        task_state_machine=task_state_machine,
+        simulation_service=simulation_service,
+    )
+
+    result = service.process(make_intent())
+
+    simulation_service.simulate.assert_called_once()
+    executor.execute.assert_called_once()
+
+    task = task_state_machine.get_task(
+        result.intent.request_id,
+        tenant_id=result.intent.tenant_id,
+    )
+
+    assert task.state == TaskState.SUCCESS
+
+
+def test_simulation_failure_prevents_execution():
+    executor = MagicMock()
+
+    simulation_service = MagicMock()
+    simulation_service.simulate.return_value = MagicMock(
+        passed=False,
+        action_id="request-001-deployment",
+        message="Simulation failed.",
+    )
+
+    task_state_machine = TaskStateMachine()
+    service = M1OrchestrationService(
+        planner=DeterministicPlanner(),
+        risk_engine=RiskEngine(),
+        policy_engine=PolicyEngine(),
+        approval_service=ApprovalService(),
+        execution_controller=ExecutionController(executor),
+        task_state_machine=task_state_machine,
+        simulation_service=simulation_service,
+    )
+
+    result = service.process(make_intent())
+
+    simulation_service.simulate.assert_called_once()
+    executor.execute.assert_not_called()
+
+    task = task_state_machine.get_task(
+        result.intent.request_id,
+        tenant_id=result.intent.tenant_id,
+    )
+
+    assert task.state == TaskState.SIMULATION_FAILED
+    assert result.execution is None

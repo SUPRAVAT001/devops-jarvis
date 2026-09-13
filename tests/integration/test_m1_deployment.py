@@ -4,6 +4,7 @@ from jarvis.domain.intent import IntentSchema
 from jarvis.domain.policy import PolicyDecisionType
 from jarvis.execution.controller import ExecutionController
 from jarvis.execution.kubernetes_executor import KubernetesExecutor
+from jarvis.execution.simulation import SimulationService
 from jarvis.orchestration.service import M1OrchestrationService
 from jarvis.planning.planner import DeterministicPlanner
 from jarvis.policy.engine import PolicyEngine
@@ -22,6 +23,7 @@ def make_service() -> M1OrchestrationService:
         approval_service=ApprovalService(),
         execution_controller=controller,
         task_state_machine=TaskStateMachine(),
+        simulation_service=SimulationService(),
     )
 
 
