@@ -19,6 +19,14 @@ def make_action() -> DeploymentAction:
         image_repository="nginx",
         image_tag="stable",
         replicas=1,
+        strategy="ROLLING",
+        max_surge=1,
+        max_unavailable=0,
+        cpu_request="500m",
+        cpu_limit="1",
+        memory_request="256Mi",
+        memory_limit="1Gi",
+        requested_by="550e8400-e29b-41d4-a716-446655440000",
     )
 
 
@@ -56,9 +64,18 @@ def test_executor_builds_expected_deployment(mock_load_config):
     action = make_action()
 
     deployment = executor._build_deployment(action)
+    resources = deployment.spec.template.spec.containers[0].resources
+
+    assert resources.requests["cpu"] == "500m"
+    assert resources.requests["memory"] == "256Mi"
+    assert resources.limits["cpu"] == "1"
+    assert resources.limits["memory"] == "1Gi"
 
     assert deployment.metadata.name == "jarvis-demo"
     assert deployment.spec.replicas == 1
+    assert deployment.spec.strategy.type == "ROLLING"
+    assert deployment.spec.strategy.rolling_update.max_surge == 1
+    assert deployment.spec.strategy.rolling_update.max_unavailable == 0
     assert (
         deployment.spec.template.spec.containers[0].image
         == "nginx:stable"

@@ -40,6 +40,7 @@ def make_action(
         image_repository="payment-service",
         image_tag="1.0.0",
         replicas=replicas,
+        requested_by="550e8400-e29b-41d4-a716-446655440000",
     )
 
 

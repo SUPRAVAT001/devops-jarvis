@@ -1,9 +1,13 @@
 from jarvis.domain.actions import DeploymentAction
 from jarvis.domain.intent import IntentSchema
-
+from uuid import NAMESPACE_URL, UUID, uuid5
 
 class PlanningError(ValueError):
     """Raised when an intent cannot be converted into a valid action."""
+
+def user_id_to_uuid(user_id: str) -> UUID:
+    """Map the M1 string user identity to a deterministic UUID."""
+    return uuid5(NAMESPACE_URL, f"jarvis:user:{user_id}")
 
 
 class DeterministicPlanner:
@@ -40,7 +44,12 @@ class DeterministicPlanner:
         image_tag=intent.version,
         replicas=intent.replicas or 1,
         schema_version="1.0",
+        max_surge=1,
+        max_unavailable=0,
+        strategy="ROLLING",
+        requested_by=user_id_to_uuid(intent.user_id),
         idempotency_key=f"{intent.request_id}:deployment",
     )
+        
 
         return [action]

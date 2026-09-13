@@ -65,9 +65,9 @@ class KubernetesExecutor:
                 )
 
             self._wait_for_readiness(
-    name=action.workload_name,
-    namespace=action.namespace,
-)
+                    name=action.workload_name,
+                    namespace=action.namespace,
+                )
 
             return ExecutionResult(
                 task_id=action.task_id,
@@ -167,10 +167,29 @@ class KubernetesExecutor:
     def _build_deployment(
         action: DeploymentAction,
     ) -> client.V1Deployment:
+        requests = {}
+        if action.cpu_request is not None:
+            requests["cpu"] = action.cpu_request
+        if action.memory_request is not None:
+            requests["memory"] = action.memory_request
+
+        limits = {}
+        if action.cpu_limit is not None:
+            limits["cpu"] = action.cpu_limit
+        if action.memory_limit is not None:
+            limits["memory"] = action.memory_limit
+
+        resources = client.V1ResourceRequirements(
+            requests=requests or None,
+            limits=limits or None,
+        )
+
         container = client.V1Container(
             name=action.workload_name,
             image=f"{action.image_repository}:{action.image_tag}",
+            resources=resources,
         )
+        
 
         pod_spec = client.V1PodSpec(
             containers=[container],
@@ -191,10 +210,21 @@ class KubernetesExecutor:
             }
         )
 
+        rolling_update = client.V1RollingUpdateDeployment(
+            max_surge=action.max_surge,
+            max_unavailable=action.max_unavailable,
+        )
+
+        strategy = client.V1DeploymentStrategy(
+            type=action.strategy,
+            rolling_update=rolling_update,
+        )
+
         deployment_spec = client.V1DeploymentSpec(
             replicas=action.replicas,
             selector=selector,
             template=pod_template,
+            strategy=strategy,
         )
 
         return client.V1Deployment(

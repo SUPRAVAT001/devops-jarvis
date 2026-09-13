@@ -1,6 +1,8 @@
 from enum import StrEnum
-
+from typing import Literal
 from pydantic import BaseModel, Field
+from pydantic import BaseModel, Field, field_validator
+from uuid import UUID
 
 
 class ActionType(StrEnum):
@@ -45,8 +47,13 @@ class ActionSchema(BaseModel):
     )
     idempotency_key: str = Field(
     ...,
-    description="Unique key preventing duplicate execution of this action.",
+    description="Unique key used to prevent duplicate action execution.",
     )
+
+class SecretRef(BaseModel):
+    name: str
+    key: str
+    
 
 class DeploymentAction(ActionSchema):
     """
@@ -70,8 +77,24 @@ class DeploymentAction(ActionSchema):
         ...,
         description="Target Kubernetes namespace.",
     )
-  
+    
+    strategy: Literal["ROLLING", "RECREATE"] = Field(
+        default="ROLLING",
+        description="Deployment strategy.",
+    )
 
+    max_surge: int = Field(
+        default=1,
+        ge=0,
+        description="Maximum number of additional pods during a rolling update.",
+    )
+
+    max_unavailable: int = Field(
+        default=0,
+        ge=0,
+        description="Maximum number of unavailable pods during a rolling update.",
+    )
+    
     replicas: int = Field(
         default=1,
         ge=1,
@@ -92,3 +115,65 @@ class DeploymentAction(ActionSchema):
     ...,
         description="Container image tag.",
     )
+
+    cpu_request: str | None = Field(
+    default=None,
+    pattern=r"^[0-9]+m?$",
+    description="CPU resource request.",
+    )
+
+    cpu_limit: str | None = Field(
+        default=None,
+        pattern=r"^[0-9]+m?$",
+        description="CPU resource limit.",
+    )
+
+    memory_request: str | None = Field(
+        default=None,
+        pattern=r"^[0-9]+(Mi|Gi)$",
+        description="Memory resource request.",
+    )
+
+    memory_limit: str | None = Field(
+        default=None,
+        pattern=r"^[0-9]+(Mi|Gi)$",
+        description="Memory resource limit.",
+    )
+    env_vars: dict[str, str] | None = Field(
+    default=None,
+    description="Non-secret environment variables.",
+    )
+
+    secret_refs: list[SecretRef] | None = Field(
+        default=None,
+        description="References to Kubernetes secrets.",
+    )
+
+    # Audit
+    requested_by: UUID
+    rollback_action_id: UUID | None = None
+
+    @field_validator("env_vars")
+    @classmethod
+    def validate_env_vars(
+        cls,
+        value: dict[str, str] | None,
+    ) -> dict[str, str] | None:
+        if value is None:
+            return None
+
+        if len(value) > 20:
+            raise ValueError("Maximum 20 environment variables are allowed.")
+
+        for key, env_value in value.items():
+            if not key.replace("_", "").isalnum():
+                raise ValueError(
+                    f"Invalid environment variable key: {key}"
+                )
+
+            if len(env_value) > 1024:
+                raise ValueError(
+                    f"Environment variable '{key}' exceeds 1024 characters."
+                )
+
+        return value

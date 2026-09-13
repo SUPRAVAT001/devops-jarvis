@@ -1,4 +1,7 @@
 import pytest
+from uuid import UUID
+
+
 
 from jarvis.domain.intent import IntentSchema
 from jarvis.planning.planner import (
@@ -40,6 +43,10 @@ def test_planner_creates_deployment_action():
     assert action.workload_name == "payment-service"
     assert action.image_repository == "payment-service"
     assert action.image_tag == "2.4.1"
+    assert action.strategy == "ROLLING"
+    assert action.max_surge == 1
+    assert action.max_unavailable == 0
+    assert isinstance(action.requested_by, UUID)
 
 def test_planner_rejects_unsupported_action():
     planner = DeterministicPlanner()
@@ -66,3 +73,22 @@ def test_planner_rejects_production_in_m1():
 
     with pytest.raises(PlanningError):
         planner.create_plan(intent)
+
+def test_planner_maps_user_id_to_deterministic_requested_by():
+    intent = IntentSchema(
+        request_id="req-001",
+        tenant_id="tenant-001",
+        user_id="user-001",
+        action="deploy",
+        service="payment-service",
+        environment="staging",
+        version="2.4.1",
+        replicas=3,
+    )
+
+    planner = DeterministicPlanner()
+
+    first = planner.create_plan(intent)[0]
+    second = planner.create_plan(intent)[0]
+
+    assert first.requested_by == second.requested_by
