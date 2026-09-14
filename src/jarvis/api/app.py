@@ -9,7 +9,12 @@ from jarvis.api.schemas import (
     TaskResponse,
 )
 from jarvis.tasks.state_machine import TaskNotFoundError, TaskStateMachine
-
+from jarvis.api.dependencies import (
+    get_audit_repository,
+    get_task_state_machine,
+)
+from jarvis.api.schemas import AuditEventResponse
+from jarvis.audit.repository import PostgresAuditRepository
 
 from jarvis.api.auth import (
     AuthenticatedContext,
@@ -64,6 +69,33 @@ def get_task(
         task_id=task.task_id,
         status=task.state.value,
     )
+
+@app.get(
+    "/api/v1/tasks/{task_id}/audit",
+    response_model=list[AuditEventResponse],
+)
+def get_task_audit(
+    task_id: str,
+    context: AuthenticatedContext = Depends(get_authenticated_context),
+    audit_repository: PostgresAuditRepository = Depends(
+        get_audit_repository
+    ),
+) -> list[AuditEventResponse]:
+    events = audit_repository.get_task_events(
+        task_id,
+        tenant_id=context.tenant_id,
+        actor=context.user_id,
+    )
+
+    return [
+        AuditEventResponse(
+            event_type=event.event_type,
+            actor=event.actor,
+            timestamp=event.timestamp.isoformat(),
+            payload=event.payload,
+        )
+        for event in events
+    ]
 
 
 @app.post(

@@ -19,3 +19,9 @@ class CreateTaskResponse(BaseModel):
 class TaskResponse(BaseModel):
     task_id: str
     status: str
+
+class AuditEventResponse(BaseModel):
+    event_type: str
+    actor: str
+    timestamp: str
+    payload: dict[str, str | None]
