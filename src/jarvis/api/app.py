@@ -1,5 +1,22 @@
-from fastapi import FastAPI
+from fastapi import FastAPI,Depends, HTTPException, status
+from uuid import uuid4
+from jarvis.api.dependencies import get_task_state_machine
+from jarvis.tasks.state_machine import TaskStateMachine
+from jarvis.api.dependencies import get_task_state_machine
+from jarvis.api.schemas import (
+    CreateTaskRequest,
+    CreateTaskResponse,
+    TaskResponse,
+)
+from jarvis.tasks.state_machine import TaskNotFoundError, TaskStateMachine
 
+
+from jarvis.api.auth import (
+    AuthenticatedContext,
+    get_authenticated_context,
+)
+from jarvis.api.schemas import CreateTaskRequest, CreateTaskResponse
+from jarvis.api.auth import get_authenticated_context, AuthenticatedContext
 app = FastAPI(
     title="DevOps Jarvis",
     version="0.1.0",
@@ -12,3 +29,62 @@ def health() -> dict[str, str]:
         "status": "ok",
         "version": "0.1.0",
     }
+
+@app.get("/api/v1/auth-check")
+def auth_check(
+    context: AuthenticatedContext = Depends(get_authenticated_context),
+) -> dict[str, str]:
+    return {
+        "user_id": context.user_id,
+        "tenant_id": context.tenant_id,
+    }
+
+
+@app.get(
+    "/api/v1/tasks/{task_id}",
+    response_model=TaskResponse,
+)
+def get_task(
+    task_id: str,
+    context: AuthenticatedContext = Depends(get_authenticated_context),
+    task_state_machine: TaskStateMachine = Depends(get_task_state_machine),
+) -> TaskResponse:
+    try:
+        task = task_state_machine.get_task(
+            task_id,
+            tenant_id=context.tenant_id,
+        )
+    except TaskNotFoundError as exc:
+        raise HTTPException(
+            status_code=404,
+            detail="Task not found.",
+        ) from exc
+
+    return TaskResponse(
+        task_id=task.task_id,
+        status=task.state.value,
+    )
+
+
+@app.post(
+    "/api/v1/tasks",
+    response_model=CreateTaskResponse,
+)
+def create_task(
+    request: CreateTaskRequest,
+    context: AuthenticatedContext = Depends(get_authenticated_context),
+    task_state_machine: TaskStateMachine = Depends(get_task_state_machine),
+) -> CreateTaskResponse:
+    task_id = str(uuid4())
+
+    task_state_machine.create_task(
+        task_id=task_id,
+        tenant_id=context.tenant_id,
+        user_id=context.user_id,
+    )
+
+    return CreateTaskResponse(
+        task_id=task_id,
+        status="RECEIVED",
+        correlation_id=task_id,
+    )

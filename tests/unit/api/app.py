@@ -1,5 +1,6 @@
 from fastapi import FastAPI
 
+
 app = FastAPI(
     title="DevOps Jarvis",
     version="0.1.0",

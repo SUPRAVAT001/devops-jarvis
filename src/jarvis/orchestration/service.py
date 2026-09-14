@@ -60,6 +60,11 @@ class M1OrchestrationService:
         self._task_state_machine = task_state_machine
         self._simulation_service = simulation_service
 
+    @property
+    def task_state_machine(self) -> TaskStateMachine:
+        return self._task_state_machine
+
+    
     def process(
         self,
         intent: IntentSchema,
