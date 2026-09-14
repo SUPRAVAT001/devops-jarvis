@@ -43,12 +43,7 @@ class ExecutionController:
     ALLOWED_IMAGE_REPOSITORIES = {
         "payment-service",
         "nginx",
-    }
-
-    ALLOWED_IMAGE_REPOSITORIES = {
-    "payment-service",
-    "nginx",
-    "jarvis-demo",
+        "jarvis-demo",
     }
 
     MAX_REPLICAS = 5
