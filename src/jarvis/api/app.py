@@ -26,6 +26,14 @@ app = FastAPI(
     title="DevOps Jarvis",
     version="0.1.0",
 )
+from jarvis.api.dependencies import (
+    get_audit_repository,
+    get_intent_provider,
+    get_m1_service,
+    get_task_state_machine,
+)
+from jarvis.llm.provider import IntentProvider
+from jarvis.orchestration.service import M1OrchestrationService
 
 
 @app.get("/health")
@@ -105,15 +113,19 @@ def get_task_audit(
 def create_task(
     request: CreateTaskRequest,
     context: AuthenticatedContext = Depends(get_authenticated_context),
-    task_state_machine: TaskStateMachine = Depends(get_task_state_machine),
+    intent_provider: IntentProvider = Depends(get_intent_provider),
+    orchestration_service: M1OrchestrationService = Depends(get_m1_service),
 ) -> CreateTaskResponse:
     task_id = str(uuid4())
 
-    task_state_machine.create_task(
-        task_id=task_id,
+    intent = intent_provider.parse(
+        prompt=request.prompt,
+        request_id=task_id,
         tenant_id=context.tenant_id,
         user_id=context.user_id,
     )
+
+    result = orchestration_service.process(intent)
 
     return CreateTaskResponse(
         task_id=task_id,
