@@ -1,23 +1,22 @@
+import asyncio
+
 import pytest
 
 from jarvis.domain.intent import IntentSchema
-from jarvis.llm.mock import IntentParsingError, MockIntentProvider
+from jarvis.llm.mock import IntentParsingError, MockLLMProvider
 
 
-def test_mock_provider_parses_deployment_prompt():
-    provider = MockIntentProvider()
+def test_mock_provider_returns_validated_intent():
+    provider = MockLLMProvider()
 
-    intent = provider.parse(
-        prompt="deploy jarvis-demo version stable to development with 3 replicas",
-        request_id="request-001",
-        tenant_id="tenant-001",
-        user_id="user-001",
+    intent = asyncio.run(
+        provider.complete(
+            "deploy jarvis-demo version stable to development with 3 replicas",
+            IntentSchema,
+        )
     )
 
     assert isinstance(intent, IntentSchema)
-    assert intent.request_id == "request-001"
-    assert intent.tenant_id == "tenant-001"
-    assert intent.user_id == "user-001"
     assert intent.action == "deploy"
     assert intent.service == "jarvis-demo"
     assert intent.environment == "development"
@@ -26,72 +25,72 @@ def test_mock_provider_parses_deployment_prompt():
 
 
 def test_mock_provider_rejects_empty_prompt():
-    provider = MockIntentProvider()
+    provider = MockLLMProvider()
 
     with pytest.raises(IntentParsingError, match="Prompt cannot be empty"):
-        provider.parse(
-            prompt="",
-            request_id="request-001",
-            tenant_id="tenant-001",
-            user_id="user-001",
+        asyncio.run(
+            provider.complete(
+                "",
+                IntentSchema,
+            )
         )
 
 
 def test_mock_provider_rejects_unsupported_action():
-    provider = MockIntentProvider()
+    provider = MockLLMProvider()
 
     with pytest.raises(
         IntentParsingError,
         match="only supports deployment requests",
     ):
-        provider.parse(
-            prompt="scale jarvis-demo to 3 replicas in development",
-            request_id="request-001",
-            tenant_id="tenant-001",
-            user_id="user-001",
+        asyncio.run(
+            provider.complete(
+                "scale jarvis-demo to 3 replicas in development",
+                IntentSchema,
+            )
         )
 
 
 def test_mock_provider_rejects_unknown_service():
-    provider = MockIntentProvider()
+    provider = MockLLMProvider()
 
     with pytest.raises(
         IntentParsingError,
         match="supported deployment service",
     ):
-        provider.parse(
-            prompt="deploy unknown-service version stable to development",
-            request_id="request-001",
-            tenant_id="tenant-001",
-            user_id="user-001",
+        asyncio.run(
+            provider.complete(
+                "deploy unknown-service version stable to development",
+                IntentSchema,
+            )
         )
 
 
 def test_mock_provider_rejects_unknown_environment():
-    provider = MockIntentProvider()
+    provider = MockLLMProvider()
 
     with pytest.raises(
         IntentParsingError,
         match="deployment environment",
     ):
-        provider.parse(
-            prompt="deploy jarvis-demo version stable to testing",
-            request_id="request-001",
-            tenant_id="tenant-001",
-            user_id="user-001",
+        asyncio.run(
+            provider.complete(
+                "deploy jarvis-demo version stable to testing",
+                IntentSchema,
+            )
         )
 
 
-def test_mock_provider_preserves_authenticated_context():
-    provider = MockIntentProvider()
+def test_mock_provider_rejects_unsupported_response_model():
+    provider = MockLLMProvider()
 
-    intent = provider.parse(
-        prompt="deploy nginx version 1.2.3 to staging",
-        request_id="request-123",
-        tenant_id="tenant-456",
-        user_id="user-789",
-    )
+    class UnsupportedModel:
+        pass
 
-    assert intent.request_id == "request-123"
-    assert intent.tenant_id == "tenant-456"
-    assert intent.user_id == "user-789"
+    with pytest.raises(ValueError, match="only supports IntentSchema"):
+        asyncio.run(
+            provider.complete(
+                "deploy nginx version stable to development",
+                UnsupportedModel,
+            )
+        )

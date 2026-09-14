@@ -3,7 +3,7 @@ import pytest
 import jwt
 from fastapi.testclient import TestClient
 from jarvis.api.app import app
-from unittest.mock import MagicMock
+from unittest.mock import AsyncMock, MagicMock
 
 from jarvis.api.app import app
 from jarvis.api.dependencies import get_intent_provider, get_m1_service
@@ -80,7 +80,8 @@ def test_create_task_parses_prompt_and_calls_orchestration(
     monkeypatch.setenv("JARVIS_JWT_SECRET", SECRET)
 
     intent_provider = MagicMock()
-    intent_provider.parse.return_value = IntentSchema(
+    intent_provider.complete = AsyncMock()
+    intent_provider.complete.return_value = IntentSchema(
         request_id="request-from-provider",
         tenant_id="tenant-456",
         user_id="user-123",
@@ -93,7 +94,7 @@ def test_create_task_parses_prompt_and_calls_orchestration(
 
     orchestration_service = MagicMock()
     orchestration_service.process.return_value = MagicMock(
-        intent=intent_provider.parse.return_value,
+        intent=intent_provider.complete.return_value,
     )
 
     app.dependency_overrides[get_intent_provider] = lambda: intent_provider
@@ -120,18 +121,22 @@ def test_create_task_parses_prompt_and_calls_orchestration(
         assert body["task_id"]
         assert body["correlation_id"] == body["task_id"]
 
-        intent_provider.parse.assert_called_once()
-        parsed_kwargs = intent_provider.parse.call_args.kwargs
-
-        assert parsed_kwargs["prompt"] == (
-            "Deploy nginx version stable to development"
+        intent_provider.complete.assert_awaited_once_with(
+            "Deploy nginx version stable to development",
+            IntentSchema,
         )
-        assert parsed_kwargs["tenant_id"] == "tenant-456"
-        assert parsed_kwargs["user_id"] == "user-123"
 
-        orchestration_service.process.assert_called_once_with(
-            intent_provider.parse.return_value
-        )
+        processed_intent = orchestration_service.process.call_args.args[0]
+
+        assert processed_intent.action == "deploy"
+        assert processed_intent.service == "nginx"
+        assert processed_intent.environment == "development"
+        assert processed_intent.version == "stable"
+        assert processed_intent.replicas == 1
+
+        assert processed_intent.tenant_id == "tenant-456"
+        assert processed_intent.user_id == "user-123"
+        assert processed_intent.request_id == body["task_id"]
     finally:
         app.dependency_overrides.clear()
 

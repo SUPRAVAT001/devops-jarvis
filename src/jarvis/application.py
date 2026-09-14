@@ -9,7 +9,6 @@ from jarvis.risk.engine import RiskEngine
 from jarvis.tasks.postgres_repository import PostgresTaskRepository
 from jarvis.tasks.state_machine import TaskStateMachine
 from jarvis.execution.simulation import SimulationService
-from jarvis.llm.mock import MockIntentProvider
 
 def create_m1_service() -> M1OrchestrationService:
     executor = KubernetesExecutor()

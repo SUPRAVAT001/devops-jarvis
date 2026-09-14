@@ -1,27 +1,29 @@
 from jarvis.domain.intent import IntentSchema
-from jarvis.llm.provider import IntentProvider
+from jarvis.llm.base import BaseLLMProvider
 
 
 class IntentParsingError(ValueError):
     """Raised when a prompt cannot be converted into a valid intent."""
 
 
-class MockIntentProvider(IntentProvider):
+class MockLLMProvider(BaseLLMProvider):
     """
-    Deterministic intent provider for local development and CI.
+    Deterministic LLM substitute for local development and CI.
 
-    This implementation intentionally supports only explicit deployment
-    requests. It does not create execution actions.
+    The provider only produces validated structured models. It never
+    creates execution actions or calls infrastructure.
     """
 
-    def parse(
+    async def complete(
         self,
-        *,
         prompt: str,
-        request_id: str,
-        tenant_id: str,
-        user_id: str,
+        response_model: type[IntentSchema],
     ) -> IntentSchema:
+        if response_model is not IntentSchema:
+            raise ValueError(
+                "MockLLMProvider only supports IntentSchema in M1."
+            )
+
         normalized = prompt.strip().lower()
 
         if not normalized:
@@ -32,31 +34,26 @@ class MockIntentProvider(IntentProvider):
                 "Mock provider only supports deployment requests."
             )
 
-        service = self._extract_service(normalized)
-        environment = self._extract_environment(normalized)
-        version = self._extract_version(normalized)
-        replicas = self._extract_replicas(normalized)
-
-        return IntentSchema(
-            request_id=request_id,
-            tenant_id=tenant_id,
-            user_id=user_id,
+        intent = IntentSchema(
+            request_id="mock-request",
+            tenant_id="mock-tenant",
+            user_id="mock-user",
             action="deploy",
-            service=service,
-            environment=environment,
-            version=version,
-            replicas=replicas,
+            service=self._extract_service(normalized),
+            environment=self._extract_environment(normalized),
+            version=self._extract_version(normalized),
+            replicas=self._extract_replicas(normalized),
         )
+
+        return response_model.model_validate(intent)
 
     @staticmethod
     def _extract_service(prompt: str) -> str:
-        supported_services = (
+        for service in (
             "payment-service",
             "nginx",
             "jarvis-demo",
-        )
-
-        for service in supported_services:
+        ):
             if service in prompt:
                 return service
 

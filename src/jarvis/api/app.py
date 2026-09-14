@@ -1,27 +1,31 @@
-from fastapi import FastAPI,Depends, HTTPException, status
 from uuid import uuid4
-from jarvis.api.dependencies import get_task_state_machine
-from jarvis.tasks.state_machine import TaskStateMachine
-from jarvis.api.dependencies import get_task_state_machine
-from jarvis.api.schemas import (
-    CreateTaskRequest,
-    CreateTaskResponse,
-    TaskResponse,
-)
-from jarvis.tasks.state_machine import TaskNotFoundError, TaskStateMachine
-from jarvis.api.dependencies import (
-    get_audit_repository,
-    get_task_state_machine,
-)
-from jarvis.api.schemas import AuditEventResponse
-from jarvis.audit.repository import PostgresAuditRepository
+
+from fastapi import Depends, FastAPI, HTTPException, status
 
 from jarvis.api.auth import (
     AuthenticatedContext,
     get_authenticated_context,
 )
-from jarvis.api.schemas import CreateTaskRequest, CreateTaskResponse
-from jarvis.api.auth import get_authenticated_context, AuthenticatedContext
+from jarvis.api.dependencies import (
+    get_audit_repository,
+    get_intent_provider,
+    get_m1_service,
+    get_task_state_machine,
+)
+from jarvis.api.schemas import (
+    AuditEventResponse,
+    CreateTaskRequest,
+    CreateTaskResponse,
+    TaskResponse,
+)
+from jarvis.audit.repository import PostgresAuditRepository
+from jarvis.domain import intent
+from jarvis.domain.intent import IntentSchema
+from jarvis.llm.base import BaseLLMProvider
+from jarvis.orchestration.service import M1OrchestrationService
+from jarvis.tasks.state_machine import TaskNotFoundError, TaskStateMachine
+
+
 app = FastAPI(
     title="DevOps Jarvis",
     version="0.1.0",
@@ -32,7 +36,6 @@ from jarvis.api.dependencies import (
     get_m1_service,
     get_task_state_machine,
 )
-from jarvis.llm.provider import IntentProvider
 from jarvis.orchestration.service import M1OrchestrationService
 
 
@@ -110,20 +113,27 @@ def get_task_audit(
     "/api/v1/tasks",
     response_model=CreateTaskResponse,
 )
-def create_task(
+async def create_task(
     request: CreateTaskRequest,
     context: AuthenticatedContext = Depends(get_authenticated_context),
-    intent_provider: IntentProvider = Depends(get_intent_provider),
+    intent_provider: BaseLLMProvider = Depends(get_intent_provider),
     orchestration_service: M1OrchestrationService = Depends(get_m1_service),
 ) -> CreateTaskResponse:
     task_id = str(uuid4())
 
-    intent = intent_provider.parse(
-        prompt=request.prompt,
-        request_id=task_id,
-        tenant_id=context.tenant_id,
-        user_id=context.user_id,
+    intent = await intent_provider.complete(
+    request.prompt,
+    IntentSchema,
+)
+
+    intent = intent.model_copy(
+        update={
+            "request_id": task_id,
+            "tenant_id": context.tenant_id,
+            "user_id": context.user_id,
+        }
     )
+
 
     result = orchestration_service.process(intent)
 
