@@ -11,17 +11,26 @@ from jarvis.policy.engine import PolicyEngine
 from jarvis.risk.engine import RiskEngine
 from jarvis.tasks.state_machine import TaskStateMachine
 from jarvis.execution.idempotency import InMemoryIdempotencyStore
-
-def make_controller(executor: KubernetesExecutor) -> ExecutionController:
+from jarvis.tasks.repository import InMemoryTaskRepository
+def make_controller(
+    executor: KubernetesExecutor,
+    repository: InMemoryTaskRepository,
+) -> ExecutionController:
     return ExecutionController(
         executor,
         idempotency_store=InMemoryIdempotencyStore(),
+        task_repository=repository,
     )
+
 
 def make_service() -> M1OrchestrationService:
     executor = KubernetesExecutor()
 
-    controller = make_controller(executor)
+    repository = InMemoryTaskRepository()
+    task_state_machine = TaskStateMachine(repository=repository)
+    simulation_service = SimulationService()
+
+    controller = make_controller(executor, repository)
 
     return M1OrchestrationService(
         planner=DeterministicPlanner(),
@@ -29,10 +38,9 @@ def make_service() -> M1OrchestrationService:
         policy_engine=PolicyEngine(),
         approval_service=ApprovalService(),
         execution_controller=controller,
-        task_state_machine=TaskStateMachine(),
-        simulation_service=SimulationService(),
+        task_state_machine=task_state_machine,
+        simulation_service=simulation_service,
     )
-
 
 def test_m1_deployment_pipeline_against_minikube():
     intent = IntentSchema(

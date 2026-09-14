@@ -1,6 +1,8 @@
 import pytest
 from jarvis.execution.idempotency import InMemoryIdempotencyStore
-
+from jarvis.domain.task import Task, TaskState
+from jarvis.tasks import repository
+from jarvis.tasks.repository import InMemoryTaskRepository
 from jarvis.domain.actions import DeploymentAction
 from jarvis.domain.approval import ApprovalRequest, ApprovalStatus
 from jarvis.domain.execution import (
@@ -27,6 +29,18 @@ class FakeExecutor:
         )
 
 
+class FailingExecutor(FakeExecutor):
+    def execute(self, action: DeploymentAction) -> ExecutionResult:
+        self.calls += 1
+
+        return ExecutionResult(
+            task_id=action.task_id,
+            action_id=action.action_id,
+            status=ExecutionStatus.FAILED,
+            message="Fake execution failed.",
+        )
+
+
 def make_action(
     tenant_id: str = "tenant-001",
     task_id: str = "task-001",
@@ -48,10 +62,29 @@ def make_action(
         requested_by="550e8400-e29b-41d4-a716-446655440000",
     )
 
-def make_controller(executor: FakeExecutor) -> ExecutionController:
+def make_controller(
+    executor: FakeExecutor,
+    task_repository: InMemoryTaskRepository | None = None,
+) -> ExecutionController:
+    repository = task_repository or InMemoryTaskRepository()
+
+    if not repository.exists(
+        "task-001",
+        tenant_id="tenant-001",
+    ):
+        repository.create(
+            Task(
+                task_id="task-001",
+                tenant_id="tenant-001",
+                user_id="user-001",
+                state=TaskState.EXECUTING,
+            )
+        )
+
     return ExecutionController(
         executor,
         idempotency_store=InMemoryIdempotencyStore(),
+        task_repository=repository,
     )
 
 def make_request(
@@ -230,13 +263,25 @@ def test_unsupported_action_type_is_rejected_before_execution():
         controller.execute(request)
 
     assert executor.calls == 0
-
 def test_same_idempotency_key_returns_cached_result():
     executor = FakeExecutor()
+
+    repository = InMemoryTaskRepository()
+    repository.create(
+        Task(
+            task_id="task-001",
+            tenant_id="tenant-001",
+            user_id="user-001",
+            state=TaskState.EXECUTING,
+        )
+    )
+
     store = InMemoryIdempotencyStore()
+
     controller = ExecutionController(
         executor,
         idempotency_store=store,
+        task_repository=repository,
     )
 
     request = make_request()
@@ -250,10 +295,33 @@ def test_same_idempotency_key_returns_cached_result():
 
 def test_different_idempotency_keys_can_execute():
     executor = FakeExecutor()
+
+    repository = InMemoryTaskRepository()
+
+    repository.create(
+        Task(
+            task_id="task-001",
+            tenant_id="tenant-001",
+            user_id="user-001",
+            state=TaskState.EXECUTING,
+        )
+    )
+
+    repository.create(
+        Task(
+            task_id="task-002",
+            tenant_id="tenant-001",
+            user_id="user-001",
+            state=TaskState.EXECUTING,
+        )
+    )
+
     store = InMemoryIdempotencyStore()
+
     controller = ExecutionController(
         executor,
         idempotency_store=store,
+        task_repository=repository,
     )
 
     first_request = make_request(task_id="task-001")
@@ -266,26 +334,26 @@ def test_different_idempotency_keys_can_execute():
     assert second_result.status == ExecutionStatus.SUCCEEDED
     assert executor.calls == 2
 
+
 def test_failed_execution_result_is_cached():
-
-    class FailingExecutor:
-        def __init__(self) -> None:
-            self.calls = 0
-
-        def execute(self, action: DeploymentAction) -> ExecutionResult:
-            self.calls += 1
-            return ExecutionResult(
-                task_id=action.task_id,
-                action_id=action.action_id,
-                status=ExecutionStatus.FAILED,
-                message="Fake execution failed.",
-            )
-
     failing_executor = FailingExecutor()
+
+    repository = InMemoryTaskRepository()
+    repository.create(
+        Task(
+            task_id="task-001",
+            tenant_id="tenant-001",
+            user_id="user-001",
+            state=TaskState.EXECUTING,
+        )
+    )
+
     store = InMemoryIdempotencyStore()
+
     controller = ExecutionController(
         failing_executor,
         idempotency_store=store,
+        task_repository=repository,
     )
 
     request = make_request()
@@ -296,7 +364,6 @@ def test_failed_execution_result_is_cached():
     assert first_result.status == ExecutionStatus.FAILED
     assert second_result == first_result
     assert failing_executor.calls == 1
-
 
 def test_unsupported_cluster_is_rejected_before_execution():
     executor = FakeExecutor()
@@ -361,3 +428,50 @@ def test_excessive_replicas_are_rejected_before_execution():
         controller.execute(request)
 
     assert executor.calls == 0
+
+def test_non_executable_task_state_is_rejected_before_execution():
+    executor = FakeExecutor()
+    repository = InMemoryTaskRepository()
+
+    repository.create(
+        Task(
+            task_id="task-001",
+            tenant_id="tenant-001",
+            user_id="user-001",
+            state=TaskState.CANCELLED,
+        )
+    )
+
+    controller = make_controller(
+        executor,
+        task_repository=repository,
+    )
+
+    with pytest.raises(PermissionError, match="state"):
+        controller.execute(make_request())
+
+    assert executor.calls == 0
+
+
+def test_executing_task_state_is_allowed():
+    executor = FakeExecutor()
+    repository = InMemoryTaskRepository()
+
+    repository.create(
+        Task(
+            task_id="task-001",
+            tenant_id="tenant-001",
+            user_id="user-001",
+            state=TaskState.EXECUTING,
+        )
+    )
+
+    controller = make_controller(
+        executor,
+        task_repository=repository,
+    )
+
+    result = controller.execute(make_request())
+
+    assert result.status == ExecutionStatus.SUCCEEDED
+    assert executor.calls == 1

@@ -1,5 +1,7 @@
 from typing import Protocol
 import re
+from jarvis.domain.task import TaskState
+from jarvis.tasks.repository import TaskRepository
 
 
 from jarvis.domain.actions import ActionType, DeploymentAction
@@ -59,9 +61,11 @@ class ExecutionController:
         self,
         executor: ActionExecutor,
         idempotency_store: IdempotencyStore,
+        task_repository: TaskRepository,
     ) -> None:
         self._executor = executor
         self._idempotency_store = idempotency_store
+        self._task_repository = task_repository
 
     def execute(
         self,
@@ -72,6 +76,7 @@ class ExecutionController:
         self._validate_action_type(request)
         self._validate_tenant(request)
         self._validate_task(request)
+        self._validate_task_state(request)
         self._validate_target(request)
         self._validate_resources(request)
         self._validate_policy(request)
@@ -115,6 +120,21 @@ class ExecutionController:
         if request.action.task_id != request.task_id:
             raise ValueError(
                 "Execution request task does not match action task."
+            )
+
+    def _validate_task_state(self, request: ExecutionRequest) -> None:
+        task = self._task_repository.get(
+            request.task_id,
+            tenant_id=request.tenant_id,
+        )
+
+        allowed_states = {
+            TaskState.EXECUTING,
+        }
+
+        if task.state not in allowed_states:
+            raise PermissionError(
+                f"Task '{request.task_id}' is not in an executable state."
             )
 
     @classmethod

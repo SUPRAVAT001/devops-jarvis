@@ -16,7 +16,7 @@ import pytest
 from jarvis.planning.planner import PlanningError
 from jarvis.domain.task import TaskState
 from jarvis.tasks.state_machine import TaskStateMachine
-
+from jarvis.tasks.repository import InMemoryTaskRepository
 def make_intent(
     *,
     environment: str = "development",
@@ -38,20 +38,21 @@ def make_service(
     fake_executor: MagicMock,
     task_state_machine: TaskStateMachine,
 ) -> M1OrchestrationService:
-    controller = ExecutionController(
+    execution_controller = ExecutionController(
         fake_executor,
         idempotency_store=InMemoryIdempotencyStore(),
+        task_repository=task_state_machine._repository,
     )
+
     return M1OrchestrationService(
         planner=DeterministicPlanner(),
         risk_engine=RiskEngine(),
         policy_engine=PolicyEngine(),
         approval_service=ApprovalService(),
-        execution_controller=controller,
+        execution_controller=execution_controller,
         task_state_machine=task_state_machine,
         simulation_service=SimulationService(),
     )
-
 
 def make_success_result() -> ExecutionResult:
     return ExecutionResult(
@@ -157,6 +158,8 @@ def test_simulation_passes_before_execution():
     )
 
     task_state_machine = TaskStateMachine()
+    repository = task_state_machine._repository
+
     service = M1OrchestrationService(
         planner=DeterministicPlanner(),
         risk_engine=RiskEngine(),
@@ -165,6 +168,7 @@ def test_simulation_passes_before_execution():
         execution_controller=ExecutionController(
             executor,
             idempotency_store=InMemoryIdempotencyStore(),
+            task_repository=repository,
         ),
         task_state_machine=task_state_machine,
         simulation_service=simulation_service,
@@ -195,18 +199,20 @@ def test_simulation_failure_prevents_execution():
     )
 
     task_state_machine = TaskStateMachine()
+    repository = task_state_machine._repository
+
     service = M1OrchestrationService(
         planner=DeterministicPlanner(),
         risk_engine=RiskEngine(),
         policy_engine=PolicyEngine(),
         approval_service=ApprovalService(),
-
-        task_state_machine=task_state_machine,
-        simulation_service=simulation_service,
         execution_controller=ExecutionController(
             executor,
             idempotency_store=InMemoryIdempotencyStore(),
+            task_repository=repository,
         ),
+        task_state_machine=task_state_machine,
+        simulation_service=simulation_service,
     )
 
     result = service.process(make_intent())
