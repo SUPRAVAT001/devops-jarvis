@@ -1,6 +1,6 @@
 # DevOps Jarvis — Project Status
 
-Last updated: 2026-09-13
+Last updated: 2026-09-14
 Current phase: Phase 1 — AI Deployment Assistant
 Current milestone: M1 — Natural-Language Kubernetes Deployment with Safety Controls
 Current status: IN PROGRESS — Core deterministic deployment pipeline implemented and verified; PostgreSQL task persistence and deployment action wiring are complete. M1 safety, reliability, API, simulation, rollback, audit, and observability work remain.
@@ -39,7 +39,7 @@ The current implementation uses deterministic test intents rather than the produ
 | Deployment Agent (K8s) | IMPLEMENTED — FOUNDATION | Kubernetes executor verified against Minikube |
 | Task State Machine | IMPLEMENTED | Full M1 state model implemented with repository abstraction and PostgreSQL persistence |
 | Execution Controller | IMPLEMENTED — FOUNDATION | Typed action gating implemented; full LLD 7-check validation pending |
-| Audit Logging | NOT STARTED | Required for M1 completion |
+| Audit Logging | IMPLEMENTED — FOUNDATION | Tenant-scoped task audit API backed by PostgreSQL state transitions |
 | Monitoring Agent | NOT STARTED | Deferred from M1 |
 | RCA Agent | NOT STARTED | Deferred from M1 |
 | Security Agent | NOT STARTED | Deferred from M1 |
@@ -71,11 +71,11 @@ The current implementation uses deterministic test intents rather than the produ
 | Component | Status | Notes |
 |---|---|---|
 | Repository scaffold | COMPLETE | Project structure established |
-| FastAPI application | NOT STARTED | |
+| FastAPI application | IMPLEMENTED — FOUNDATION | Authenticated task, task-status, audit, health, and metrics API foundations |
 | Database schema + migrations | IMPLEMENTED — FOUNDATION | PostgreSQL task persistence models and repository implemented; broader execution/audit schema remains |
 | Task state machine | IMPLEMENTED | State transitions and failure paths tested |
 | Task state persistence | IMPLEMENTED | PostgreSQL-backed repository with tenant-scoped task access; in-memory repository retained for tests |
-| Intent parser + LLM client | PARTIAL | IntentSchema exists; real provider integration pending |
+| Intent parser + LLM client | IMPLEMENTED — PROVIDER BOUNDARY | BaseLLMProvider + deterministic MockLLMProvider; async API integration complete; real provider pending |
 | Stage 1 risk assessment | IMPLEMENTED | Deterministic rules |
 | Planner | IMPLEMENTED | Deterministic deployment planner |
 | Stage 2 risk assessment | PARTIAL — DEFERRED | Current deterministic risk engine exists; full LLD v1.1 PlanRiskAssessment, StepRisk, rollback-plan generation and plan-drift checks deferred |
@@ -87,9 +87,9 @@ The current implementation uses deterministic test intents rather than the produ
 | Verification | IMPLEMENTED | Deployment readiness verification |
 | Rollback | NOT STARTED | Required before M1 completion |
 | Simulation / dry-run | IMPLEMENTED — FOUNDATION | Deterministic pre-execution validation; Kubernetes is not contacted during simulation |
-| Idempotency | NOT STARTED | Required by LLD v1.1 |
+| Idempotency | IMPLEMENTED — FOUNDATION | In-memory execution-result caching integrated into Execution Controller; durable persistence/concurrency semantics remain |
 | Retry / timeout enforcement | PARTIAL | Kubernetes readiness timeout exists; full task/step enforcement pending |
-| Audit logger | NOT STARTED | |
+| Audit logger | IMPLEMENTED — FOUNDATION | PostgreSQL-backed tenant-scoped task audit API |
 | Observability | PARTIAL | Basic test/runtime visibility; structured logs/metrics/tracing pending |
 
 ---
@@ -98,7 +98,7 @@ The current implementation uses deterministic test intents rather than the produ
 
 Current verified test suite:
 
-**119 tests passing**
+**161 tests passing, 1 warning**
 
 Coverage currently includes:
 
@@ -225,37 +225,30 @@ validation requirements.
 
 Session completed successfully.
 
-- PostgreSQL task persistence implemented
-- Task repository abstraction implemented
-- Tenant-scoped task access implemented
-- ActionSchema migrated to the LLD-aligned deployment structure
-- Deployment action parameters implemented and validated
-- Environment variables wired to Kubernetes
-- Secret references wired to Kubernetes
-- Kubernetes deployment strategy translation implemented
-- Minikube deployment integration verified
-- Full regression suite: 119 passed
-- Changes committed
+- Async BaseLLMProvider contract implemented
+- Deterministic MockLLMProvider migrated to async complete() contract
+- FastAPI dependency injection migrated to BaseLLMProvider
+- Task creation API migrated to async LLM invocation
+- Trusted request_id, tenant_id, and user_id enforced at the API boundary
+- Obsolete IntentProvider / MockIntentProvider removed
+- LLM and API tests migrated
+- Full regression suite: 161 passed, 1 warning
+- Code checkpoint committed as 3cd7fc6
+- Code checkpoint pushed to GitLab and GitHub
 - Working tree clean
 
-Explicitly deferred by design:
+Current M1 implementation remains **IN PROGRESS**.
 
-- Full LLD v1.1 Stage 2 PlanRiskAssessment contract
-- StepRisk model and per-step risk assessment
-- Plan-drift validation against IntentSchema
-- Deterministic rollback-plan generation/storage as part of Stage 2
+Next implementation priority:
 
-M1 remains **IN PROGRESS**.
+M1 Reliability & Safety Completion — continue the remaining LLD v1.1 requirements, particularly rollback, complete Execution Controller validation, durable idempotency/concurrency semantics, timeout/retry enforcement, and observability.
 
----
+**---**
 
 ## Definition of Done
 
 M1 is **not yet complete**.
 
-Completion requires the applicable implementation, testing, security,
-reliability, observability, documentation, and validation requirements defined
-in `docs/00-project/DEFINITION_OF_DONE.md`.
+Completion requires the applicable implementation, testing, security, reliability, observability, documentation, and validation requirements defined in `docs/00-project/DEFINITION_OF_DONE.md`.
 
-The project will only be marked M1 COMPLETE after those requirements are
-verified and `PROJECT_STATUS.md` is updated accordingly.
+The project will only be marked M1 COMPLETE after those requirements are verified and `PROJECT_STATUS.md` is updated accordingly.
