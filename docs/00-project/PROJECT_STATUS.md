@@ -1,9 +1,9 @@
 # DevOps Jarvis — Project Status
 
-Last updated: 2026-09-14
+Last updated: 2026-09-15
 Current phase: Phase 1 — AI Deployment Assistant
 Current milestone: M1 — Natural-Language Kubernetes Deployment with Safety Controls
-Current status: IN PROGRESS — Core deterministic deployment pipeline implemented and verified; PostgreSQL task persistence and deployment action wiring are complete. M1 safety, reliability, API, simulation, rollback, audit, and observability work remain.
+Current status: IN PROGRESS — Core deterministic deployment pipeline, PostgreSQL task persistence, FastAPI/API foundations, async LLM provider boundary, simulation, tenant-scoped audit foundation, and Execution Controller safety checks are implemented and verified. M1 remains incomplete pending the remaining LLD v1.1 safety, reliability, rollback, approval, durability, and observability requirements.
 
 ---
 
@@ -11,20 +11,36 @@ Current status: IN PROGRESS — Core deterministic deployment pipeline implement
 
 M1 is actively under implementation.
 
-The first executable vertical slice is working:
+The current executable vertical slice is:
 
-Natural-language IntentSchema
-→ Risk Assessment
+Natural-language request
+→ Async LLM provider boundary
+→ IntentSchema
+→ Stage 1 Risk Assessment
 → Deterministic Planner
-→ Plan Risk Assessment (current deterministic foundation; full LLD v1.1 contract deferred)
+→ Stage 2 Plan Risk Assessment
 → Policy Decision
+→ Approval gate when required
+→ Simulation
 → Execution Controller
 → Kubernetes Executor
 → Verification
 → Task State Machine
 → SUCCESS / FAILED
 
-The current implementation uses deterministic test intents rather than the production LLM/API layer.
+The current API uses the deterministic `MockLLMProvider` through the `BaseLLMProvider` async provider boundary. A production LLM provider is not yet wired into the pipeline.
+
+The deterministic execution boundary remains enforced:
+
+LLM
+→ IntentSchema
+→ deterministic Planner
+→ ActionSchema
+→ Execution Controller
+→ Kubernetes Tool
+→ Infrastructure
+
+The LLM does not directly execute infrastructure actions.
 
 ---
 
@@ -32,14 +48,14 @@ The current implementation uses deterministic test intents rather than the produ
 
 | Capability | Status | Notes |
 |---|---|---|
-| Natural Language Intent Parsing | IN PROGRESS | IntentSchema implemented; real LLM parser pending |
-| Two-Stage Risk Assessment | IMPLEMENTED | Deterministic Stage 1 + Stage 2 risk engine |
-| OPA Policy Engine | IN PROGRESS | Policy engine foundation exists; OPA integration pending |
-| Human Approval Workflow | IMPLEMENTED — FOUNDATION | In-memory approval service; API/RBAC/timeout pending |
-| Deployment Agent (K8s) | IMPLEMENTED — FOUNDATION | Kubernetes executor verified against Minikube |
-| Task State Machine | IMPLEMENTED | Full M1 state model implemented with repository abstraction and PostgreSQL persistence |
-| Execution Controller | IMPLEMENTED — FOUNDATION | Typed action gating implemented; full LLD 7-check validation pending |
-| Audit Logging | IMPLEMENTED — FOUNDATION | Tenant-scoped task audit API backed by PostgreSQL state transitions |
+| Natural Language Intent Parsing | IMPLEMENTED — PROVIDER FOUNDATION | `IntentSchema`, async `BaseLLMProvider`, and deterministic `MockLLMProvider` implemented; production LLM provider pending |
+| Two-Stage Risk Assessment | IMPLEMENTED — FOUNDATION | Deterministic Stage 1 intent risk and Stage 2 plan risk are implemented; complete LLD v1.1 gating/plan-risk contract remains |
+| OPA Policy Engine | IMPLEMENTED — FOUNDATION | Deterministic Python policy engine exists; OPA integration pending |
+| Human Approval Workflow | IMPLEMENTED — FOUNDATION | In-memory approval service and approval gate exist; persistent approval, API completion, timeout, and full RBAC remain |
+| Deployment Agent (K8s) | IMPLEMENTED — FOUNDATION | Kubernetes executor verified against Minikube, including deployment parameters, environment variables, secret references, and strategy translation |
+| Task State Machine | IMPLEMENTED | Full M1 state model, repository abstraction, tenant-scoped access, and PostgreSQL persistence implemented |
+| Execution Controller | IMPLEMENTED — STRONG FOUNDATION | Deterministic action, tenant, task, state, target, resource, policy, approval, and idempotency checks are implemented; remaining LLD hardening/completeness work remains |
+| Audit Logging | IMPLEMENTED — FOUNDATION | Tenant-scoped audit API backed by persisted PostgreSQL task state transitions |
 | Monitoring Agent | NOT STARTED | Deferred from M1 |
 | RCA Agent | NOT STARTED | Deferred from M1 |
 | Security Agent | NOT STARTED | Deferred from M1 |
@@ -71,26 +87,26 @@ The current implementation uses deterministic test intents rather than the produ
 | Component | Status | Notes |
 |---|---|---|
 | Repository scaffold | COMPLETE | Project structure established |
-| FastAPI application | IMPLEMENTED — FOUNDATION | Authenticated task, task-status, audit, health, and metrics API foundations |
-| Database schema + migrations | IMPLEMENTED — FOUNDATION | PostgreSQL task persistence models and repository implemented; broader execution/audit schema remains |
+| FastAPI application | IMPLEMENTED — FOUNDATION | Authenticated task creation, task status, audit, health, and metrics API foundations |
+| Database schema + migrations | IMPLEMENTED — FOUNDATION | PostgreSQL task persistence models/repository implemented; broader durable execution/audit schema remains |
 | Task state machine | IMPLEMENTED | State transitions and failure paths tested |
 | Task state persistence | IMPLEMENTED | PostgreSQL-backed repository with tenant-scoped task access; in-memory repository retained for tests |
-| Intent parser + LLM client | IMPLEMENTED — PROVIDER BOUNDARY | BaseLLMProvider + deterministic MockLLMProvider; async API integration complete; real provider pending |
-| Stage 1 risk assessment | IMPLEMENTED | Deterministic rules |
+| Intent parser + LLM client | IMPLEMENTED — PROVIDER FOUNDATION | Async `BaseLLMProvider` + deterministic `MockLLMProvider`; API integration complete; real provider pending |
+| Stage 1 risk assessment | IMPLEMENTED — FOUNDATION | Deterministic intent risk rules implemented; complete independent LLD gating remains |
 | Planner | IMPLEMENTED | Deterministic deployment planner |
-| Stage 2 risk assessment | PARTIAL — DEFERRED | Current deterministic risk engine exists; full LLD v1.1 PlanRiskAssessment, StepRisk, rollback-plan generation and plan-drift checks deferred |
+| Stage 2 risk assessment | IMPLEMENTED — FOUNDATION | Deterministic plan risk assessment exists; full LLD v1.1 `PlanRiskAssessment`, `StepRisk`, rollback-plan generation/storage, and plan-drift validation remain |
 | OPA policy engine integration | NOT STARTED | Current policy engine is deterministic Python foundation |
-| Approval handler | IMPLEMENTED — FOUNDATION | In-memory service; API/timeout/RBAC pending |
-| Execution Controller | IMPLEMENTED — FOUNDATION | Typed DeploymentAction execution path |
-| DeploymentAction schema | IMPLEMENTED | Pydantic validation |
-| Kubernetes tool | IMPLEMENTED | Python Kubernetes client; Minikube verified, including deployment parameters, env vars, secret refs and strategy translation |
+| Approval handler | IMPLEMENTED — FOUNDATION | In-memory service and execution approval validation exist; API completion, persistence, timeout, and RBAC remain |
+| Execution Controller | IMPLEMENTED — STRONG FOUNDATION | Typed `DeploymentAction` execution path with deterministic validation chain |
+| DeploymentAction schema | IMPLEMENTED | Pydantic validation and deployment action parameters implemented |
+| Kubernetes tool | IMPLEMENTED | Python Kubernetes client; Minikube verified, including parameters, env vars, secret refs, and strategy translation |
 | Verification | IMPLEMENTED | Deployment readiness verification |
-| Rollback | NOT STARTED | Required before M1 completion |
+| Rollback | NOT IMPLEMENTED | Required before M1 completion |
 | Simulation / dry-run | IMPLEMENTED — FOUNDATION | Deterministic pre-execution validation; Kubernetes is not contacted during simulation |
-| Idempotency | IMPLEMENTED — FOUNDATION | In-memory execution-result caching integrated into Execution Controller; durable persistence/concurrency semantics remain |
-| Retry / timeout enforcement | PARTIAL | Kubernetes readiness timeout exists; full task/step enforcement pending |
-| Audit logger | IMPLEMENTED — FOUNDATION | PostgreSQL-backed tenant-scoped task audit API |
-| Observability | PARTIAL | Basic test/runtime visibility; structured logs/metrics/tracing pending |
+| Idempotency | IMPLEMENTED — FOUNDATION | In-memory execution-result caching integrated into Execution Controller; durable storage and concurrency semantics remain |
+| Retry / timeout enforcement | PARTIAL | Kubernetes readiness timeout exists; complete task/step timeout and retry enforcement remains |
+| Audit logger | IMPLEMENTED — FOUNDATION | PostgreSQL-backed tenant-scoped task transition audit API/repository |
+| Observability | PARTIAL | Basic runtime/test visibility exists; structured logging, metrics, tracing, dashboards, and alerting remain |
 
 ---
 
@@ -100,7 +116,7 @@ Current verified test suite:
 
 **161 tests passing, 1 warning**
 
-Coverage currently includes:
+Current test coverage includes:
 
 - Intent/domain validation
 - Risk engine
@@ -108,23 +124,34 @@ Coverage currently includes:
 - Policy engine
 - Approval service
 - Execution Controller
+- Idempotency
+- Simulation
 - Kubernetes executor
 - Task domain state machine
-- Task state-machine service
+- Task repository abstraction
+- PostgreSQL task repository
+- Audit repository
+- LLM mock provider
+- API/authentication/schemas
 - Orchestration integration
 - Minikube deployment integration
 
 Additional M1 scenario testing remains:
 
 - Malformed LLM output → `INTENT_FAILED`
+- Stage 1 HIGH/CRITICAL gating behavior
+- Full LLD v1.1 Stage 2 plan-risk contract
 - Unknown action → controller rejection
 - Kubernetes 409/retry behavior
 - Deployment timeout → rollback
-- Simulation failure
+- Rollback execution and verification
+- Simulation failure scenarios
 - Crash recovery
-- Idempotent re-execution
+- Durable idempotent re-execution
+- Concurrent idempotency handling
 - Approval timeout
 - Full end-to-end API workflow
+- Broader timeout/retry enforcement
 
 ---
 
@@ -136,10 +163,15 @@ Implemented foundations:
 - Typed ActionSchema
 - Action allowlisting
 - No arbitrary shell execution
-- Kubernetes Python client instead of subprocess kubectl
+- Kubernetes Python client instead of subprocess `kubectl`
 - Tenant-aware task model
+- Tenant-scoped task persistence
 - Namespace allowlisting
 - Kubernetes executor restrictions
+- Task-state validation before infrastructure execution
+- Target/resource validation before infrastructure execution
+- Policy and approval validation before infrastructure execution
+- Simulation gate before infrastructure execution
 
 Known M1 gaps:
 
@@ -158,92 +190,100 @@ Known M1 gaps:
 
 ## Reliability Status
 
-| Capability | Status |
-|---|---|
-| Explicit task state machine | IMPLEMENTED |
-| State transition validation | IMPLEMENTED |
-| Task persistence | NOT STARTED |
-| Crash recovery | DESIGNED — NOT IMPLEMENTED |
-| Idempotency | IMPLEMENTED — FOUNDATION | In-memory execution-result caching is integrated into the Execution Controller; durable persistence and concurrency semantics remain future work |
-| Step retries | PARTIAL |
-| Execution timeout | PARTIAL |
-| Rollback | NOT STARTED |
-| Partial execution handling | DESIGNED — NOT IMPLEMENTED |
+| Capability | Status | Notes |
+|---|---|---|
+| Explicit task state machine | IMPLEMENTED | Full M1 state model |
+| State transition validation | IMPLEMENTED | Valid transitions and failure paths tested |
+| Task persistence | IMPLEMENTED | PostgreSQL-backed, tenant-scoped |
+| Crash recovery | DESIGNED — NOT IMPLEMENTED | Recovery behavior defined in LLD; runtime recovery not yet implemented |
+| Idempotency | IMPLEMENTED — FOUNDATION | In-memory result caching integrated; durable/concurrent semantics remain |
+| Step retries | PARTIAL | Retry policy/enforcement remains incomplete |
+| Execution timeout | PARTIAL | Kubernetes readiness timeout exists; complete task/step enforcement remains |
+| Rollback | NOT IMPLEMENTED | Required for M1 completion |
+| Partial execution handling | DESIGNED — NOT IMPLEMENTED | Required for robust rollback/failure handling |
 
 ---
 
 ## Technical Debt
 
-1. PostgreSQL task persistence is implemented; broader durable execution/idempotency persistence remains.
-2. Current policy engine is a deterministic Python foundation; OPA integration is pending.
-3. Current approval service is in-memory.
-4. Real LLM integration is not yet wired into the pipeline.
-5. Execution Controller still needs the complete LLD v1.1 seven-step validation contract.
-6. Simulation is implemented as a deterministic pre-execution validation foundation; rollback is not implemented.
-7. Audit persistence is not implemented.
+1. Real production LLM provider integration is pending; `MockLLMProvider` remains the deterministic development/CI implementation.
+2. Stage 1 risk is calculated but complete LLD v1.1 independent gating semantics still need implementation and tests.
+3. Stage 2 currently has deterministic plan-risk assessment, but the complete LLD v1.1 plan-risk contract remains.
+4. Current policy engine is a deterministic Python foundation; OPA integration is pending.
+5. Approval service is currently in-memory; persistent approval lifecycle, timeout, API completion, and full RBAC remain.
+6. Execution Controller has substantial deterministic validation implemented; remaining LLD hardening and complete contract coverage remain.
+7. Simulation is implemented as a deterministic pre-execution gate; richer simulation semantics remain.
+8. Idempotency is currently in-memory; durable persistence, atomic claiming, and concurrency semantics remain.
+9. Rollback and partial-execution recovery are not implemented.
+10. Complete task/step timeout and retry enforcement remains.
+11. Crash recovery is designed but not implemented.
+12. Audit currently provides a PostgreSQL-backed tenant-scoped task transition audit foundation; comprehensive immutable/tamper-evident audit logging remains.
+13. Observability remains partial; structured logs, metrics, tracing, dashboards, and alerting remain.
+14. Security architecture, full RBAC, secrets management, image verification, rate limiting, and other deferred controls remain.
 
 ---
 
 ## Bugs
 
-No known active bugs at the end of this session.
+No known active bugs at the end of the current session.
 
 Previously encountered and resolved:
 
-- Orchestration tests initially failed because the task state transition
-  `POLICY_PASSED → EXECUTING` was missing.
-- Normal orchestration returned `None` because the execution-path
-  `OrchestrationResult` return was missing.
-- Minikube integration test required the new TaskStateMachine dependency.
-- An integration deployment initially used an unavailable image and produced
-  `ImagePullBackOff`; the test was corrected to use `nginx:stable`.
+- Orchestration tests initially failed because the task state transition `POLICY_PASSED → EXECUTING` was missing.
+- Normal orchestration returned `None` because the execution-path `OrchestrationResult` return was missing.
+- Minikube integration test required the new `TaskStateMachine` dependency.
+- An integration deployment initially used an unavailable image and produced `ImagePullBackOff`; the test was corrected to use `nginx:stable`.
 
 ---
 
 ## Blocked Work
 
-Nothing currently blocked.
+Nothing is currently blocked.
 
 Explicitly deferred by design:
 
-- Full LLD v1.1 Stage 2 PlanRiskAssessment contract
-- StepRisk model and per-step risk assessment
-- Plan-drift validation against IntentSchema
+- Production LLM integration
+- OPA integration
+- Full LLD v1.1 Stage 2 `PlanRiskAssessment` contract
+- `StepRisk` model and per-step risk assessment
+- Plan-drift validation against `IntentSchema`
 - Deterministic rollback-plan generation/storage as part of Stage 2
+- Vault/secrets-manager integration
+- Monitoring, RCA, Security, Scaling, and Cost agents
+- Web UI, CLI, Slack integration, and RAG/Memory
 
 Next implementation step:
 
 **M1 Reliability & Safety Completion**
 
-Prioritize simulation/dry-run, rollback, audit logging, idempotency,
-timeout/retry enforcement, and the remaining LLD v1.1 Execution Controller
-validation requirements.
+Prioritize the remaining LLD v1.1 safety/reliability requirements, beginning with rollback and the remaining risk/approval gating work, followed by durable idempotency/concurrency, timeout/retry enforcement, crash recovery, and observability.
 
 ---
 
 ## Today's Milestone Progress
 
-Session completed successfully.
+Project status reconciliation completed.
 
-- Async BaseLLMProvider contract implemented
-- Deterministic MockLLMProvider migrated to async complete() contract
-- FastAPI dependency injection migrated to BaseLLMProvider
-- Task creation API migrated to async LLM invocation
-- Trusted request_id, tenant_id, and user_id enforced at the API boundary
-- Obsolete IntentProvider / MockIntentProvider removed
-- LLM and API tests migrated
-- Full regression suite: 161 passed, 1 warning
-- Code checkpoint committed as 3cd7fc6
-- Code checkpoint pushed to GitLab and GitHub
-- Working tree clean
+- Reviewed the complete current `PROJECT_STATUS.md`
+- Compared status claims against the current source tree and implementation
+- Confirmed PostgreSQL task persistence is implemented
+- Confirmed tenant-scoped PostgreSQL audit foundation is implemented
+- Confirmed SimulationService is integrated before execution
+- Confirmed Execution Controller validation chain is implemented
+- Confirmed in-memory idempotency is integrated
+- Confirmed async `BaseLLMProvider` and deterministic `MockLLMProvider` API boundary
+- Corrected stale/contradictory status claims
+- Corrected reliability and technical-debt sections
+- Kept genuinely incomplete LLD v1.1 requirements explicitly tracked
+- Current verified regression suite: **161 passed, 1 warning**
 
 Current M1 implementation remains **IN PROGRESS**.
 
 Next implementation priority:
 
-M1 Reliability & Safety Completion — continue the remaining LLD v1.1 requirements, particularly rollback, complete Execution Controller validation, durable idempotency/concurrency semantics, timeout/retry enforcement, and observability.
+**M1 Reliability & Safety Completion — implement the remaining LLD v1.1 requirements systematically, without expanding scope prematurely.**
 
-**---**
+---
 
 ## Definition of Done
 
