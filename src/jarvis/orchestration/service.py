@@ -19,6 +19,8 @@ from jarvis.planning.planner import DeterministicPlanner
 from jarvis.policy.engine import PolicyEngine
 from jarvis.risk.engine import RiskEngine
 from jarvis.tasks.state_machine import TaskStateMachine
+from jarvis.domain.actions import DeploymentAction
+from jarvis.planning.planner import user_id_to_uuid
 
 
 @dataclass
@@ -26,8 +28,8 @@ class OrchestrationResult:
     intent: IntentSchema
     actions: list
     intent_risk: RiskAssessment
-    plan_risk: RiskAssessment
-    policy: PolicyDecision
+    plan_risk: RiskAssessment | None
+    policy: PolicyDecision | None
     approval: ApprovalRequest | None
     execution: ExecutionResult | None
     simulation: SimulationResult | None = None
@@ -64,7 +66,7 @@ class M1OrchestrationService:
     def task_state_machine(self) -> TaskStateMachine:
         return self._task_state_machine
 
-    
+
     def process(
         self,
         intent: IntentSchema,
@@ -74,6 +76,7 @@ class M1OrchestrationService:
             tenant_id=intent.tenant_id,
             user_id=intent.user_id,
         )
+
 
         self._task_state_machine.transition(
             intent.request_id,
@@ -100,6 +103,24 @@ class M1OrchestrationService:
             TaskState.REQUEST_RISK_ASSESSED,
             tenant_id=intent.tenant_id,
         )
+
+        if intent_risk.block:
+            self._task_state_machine.transition(
+                intent.request_id,
+                TaskState.REJECTED,
+                tenant_id=intent.tenant_id,
+            )
+
+            return OrchestrationResult(
+                intent=intent,
+                actions=[],
+                intent_risk=intent_risk,
+                plan_risk=None,
+                policy=None,
+                approval=None,
+                execution=None,
+                simulation=None,
+            )
 
         self._task_state_machine.transition(
             intent.request_id,
@@ -134,10 +155,30 @@ class M1OrchestrationService:
             TaskState.CHECKING_POLICY,
             tenant_id=intent.tenant_id,
         )
+        if plan_risk.block:
+            self._task_state_machine.transition(
+                intent.request_id,
+                TaskState.REJECTED,
+                tenant_id=intent.tenant_id,
+            )
+
+            return OrchestrationResult(
+                intent=intent,
+                actions=actions,
+                intent_risk=intent_risk,
+                plan_risk=plan_risk,
+                policy=None,
+                approval=None,
+                execution=None,
+                simulation=None,
+            )
 
         policy = self._policy_engine.evaluate(plan_risk)
 
-        if policy.decision == PolicyDecisionType.REQUIRE_APPROVAL:
+        if (
+            policy.decision == PolicyDecisionType.REQUIRE_APPROVAL
+            or intent_risk.requires_approval):
+
             self._task_state_machine.transition(
                 intent.request_id,
                 TaskState.AWAITING_APPROVAL,

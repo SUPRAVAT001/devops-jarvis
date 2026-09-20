@@ -52,6 +52,7 @@ def test_development_intent_is_low_risk():
     assert assessment.level == RiskLevel.LOW
     assert assessment.requires_approval is False
     assert assessment.autonomous_execution_allowed is True
+    assert assessment.block is False
 
 
 def test_staging_intent_is_medium_risk():
@@ -62,6 +63,7 @@ def test_staging_intent_is_medium_risk():
     assert assessment.level == RiskLevel.MEDIUM
     assert assessment.requires_approval is False
     assert assessment.autonomous_execution_allowed is True
+    assert assessment.block is False
 
 
 def test_production_intent_requires_approval():
@@ -72,6 +74,7 @@ def test_production_intent_requires_approval():
     assert assessment.level == RiskLevel.HIGH
     assert assessment.requires_approval is True
     assert assessment.autonomous_execution_allowed is False
+    assert assessment.block is False
 
 
 def test_development_plan_is_low_risk():
@@ -81,7 +84,7 @@ def test_development_plan_is_low_risk():
 
     assert assessment.level == RiskLevel.LOW
     assert assessment.requires_approval is False
-
+    assert assessment.block is False
 
 def test_large_deployment_plan_is_medium_risk():
     assessment = RiskEngine().assess_plan(
@@ -90,7 +93,7 @@ def test_large_deployment_plan_is_medium_risk():
 
     assert assessment.level == RiskLevel.MEDIUM
     assert assessment.requires_approval is False
-
+    assert assessment.block is False
 
 def test_production_plan_is_critical():
     assessment = RiskEngine().assess_plan(
@@ -100,6 +103,7 @@ def test_production_plan_is_critical():
     assert assessment.level == RiskLevel.CRITICAL
     assert assessment.requires_approval is True
     assert assessment.autonomous_execution_allowed is False
+    assert assessment.block is True
 
 
 def test_empty_plan_is_rejected():

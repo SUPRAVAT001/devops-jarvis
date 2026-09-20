@@ -36,9 +36,9 @@ def test_planner_creates_deployment_action():
 
     action = actions[0]
 
-   
+
     assert action.namespace == "staging"
-    
+
     assert action.replicas == 3
     assert action.workload_name == "payment-service"
     assert action.image_repository == "payment-service"
@@ -66,13 +66,15 @@ def test_planner_requires_version():
         planner.create_plan(intent)
 
 
-def test_planner_rejects_production_in_m1():
+def test_planner_creates_production_deployment_action():
     planner = DeterministicPlanner()
 
     intent = create_intent(environment="production")
 
-    with pytest.raises(PlanningError):
-        planner.create_plan(intent)
+    actions = planner.create_plan(intent)
+
+    assert len(actions) == 1
+    assert actions[0].namespace == "production"
 
 def test_planner_maps_user_id_to_deterministic_requested_by():
     intent = IntentSchema(

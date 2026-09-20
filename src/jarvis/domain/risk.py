@@ -37,6 +37,11 @@ class RiskAssessment(BaseModel):
         description="Whether human approval is required before execution.",
     )
 
+    block: bool = Field(
+    ...,
+    description="Whether the operation must be blocked immediately.",
+    )
+
     autonomous_execution_allowed: bool = Field(
         ...,
         description="Whether policy may permit autonomous execution at this risk level.",

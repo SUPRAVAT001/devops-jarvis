@@ -26,6 +26,7 @@ class RiskEngine:
                     "Production is a high-impact environment."
                 ],
                 requires_approval=True,
+                block=False,
                 autonomous_execution_allowed=False,
             )
 
@@ -36,6 +37,7 @@ class RiskEngine:
                     "Staging deployment can affect shared workloads."
                 ],
                 requires_approval=False,
+                block=False,
                 autonomous_execution_allowed=True,
             )
 
@@ -45,6 +47,7 @@ class RiskEngine:
                 "Development deployment has limited operational impact."
             ],
             requires_approval=False,
+            block=False,
             autonomous_execution_allowed=True,
         )
 
@@ -94,5 +97,6 @@ class RiskEngine:
             level=highest_risk,
             reasons=reasons,
             requires_approval=requires_approval,
+            block=highest_risk == RiskLevel.CRITICAL,
             autonomous_execution_allowed=autonomous_execution_allowed,
         )

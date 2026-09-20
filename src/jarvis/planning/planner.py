@@ -28,10 +28,7 @@ class DeterministicPlanner:
                 "Deployment requires an application version."
             )
 
-        if intent.environment == "production":
-            raise PlanningError(
-                "Production deployment planning is not enabled in M1."
-            )
+
 
         action = DeploymentAction(
         action_id=f"{intent.request_id}-deployment",
@@ -50,6 +47,6 @@ class DeterministicPlanner:
         requested_by=user_id_to_uuid(intent.user_id),
         idempotency_key=f"{intent.request_id}:deployment",
     )
-        
+
 
         return [action]

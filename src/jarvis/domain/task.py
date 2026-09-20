@@ -114,6 +114,7 @@ TASK_TRANSITIONS: dict[TaskState, set[TaskState]] = {
     },
     TaskState.CHECKING_POLICY: {
         TaskState.POLICY_PASSED,
+        TaskState.AWAITING_APPROVAL,
         TaskState.REJECTED,
         TaskState.CANCELLED,
     },

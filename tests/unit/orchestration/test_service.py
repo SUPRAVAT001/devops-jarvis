@@ -17,6 +17,10 @@ from jarvis.planning.planner import PlanningError
 from jarvis.domain.task import TaskState
 from jarvis.tasks.state_machine import TaskStateMachine
 from jarvis.tasks.repository import InMemoryTaskRepository
+from jarvis.domain.risk import RiskAssessment, RiskLevel
+from jarvis.planning.planner import PlanningError
+from jarvis.domain.actions import DeploymentAction
+from jarvis.planning.planner import user_id_to_uuid
 def make_intent(
     *,
     environment: str = "development",
@@ -99,19 +103,36 @@ def test_staging_request_executes():
 
     executor.execute.assert_called_once()
 
-def test_production_request_is_rejected_by_m1_planner():
+def test_production_request_is_rejected_by_stage_two_risk():
     executor = MagicMock()
 
     task_state_machine = TaskStateMachine()
     service = make_service(executor, task_state_machine)
 
-    with pytest.raises(
-        PlanningError,
-        match="Production deployment planning is not enabled in M1",
-    ):
-        service.process(make_intent(environment="production"))
+    result = service.process(
+        make_intent(environment="production")
+    )
+
+    assert result.intent_risk.level == RiskLevel.HIGH
+    assert result.intent_risk.requires_approval is True
+
+    assert result.plan_risk is not None
+    assert result.plan_risk.level == RiskLevel.CRITICAL
+    assert result.plan_risk.block is True
+
+    assert result.policy is None
+    assert result.approval is None
+    assert result.execution is None
+    assert result.simulation is None
 
     executor.execute.assert_not_called()
+
+    task = task_state_machine.get_task(
+        "request-001",
+        tenant_id="tenant-001",
+    )
+
+    assert task.state == TaskState.REJECTED
 
 '''def test_high_risk_plan_requires_approval():
     executor = MagicMock()
@@ -227,3 +248,114 @@ def test_simulation_failure_prevents_execution():
 
     assert task.state == TaskState.SIMULATION_FAILED
     assert result.execution is None
+def test_critical_request_risk_is_blocked_before_planning():
+    executor = MagicMock()
+    planner = MagicMock()
+    task_state_machine = TaskStateMachine()
+
+    risk_engine = MagicMock()
+    risk_engine.assess_intent.return_value = RiskAssessment(
+        level=RiskLevel.CRITICAL,
+        reasons=["Request is prohibited."],
+        requires_approval=False,
+        block=True,
+        autonomous_execution_allowed=False,
+    )
+
+    service = M1OrchestrationService(
+        planner=planner,
+        risk_engine=risk_engine,
+        policy_engine=PolicyEngine(),
+        approval_service=ApprovalService(),
+        execution_controller=ExecutionController(
+            executor,
+            idempotency_store=InMemoryIdempotencyStore(),
+            task_repository=task_state_machine._repository,
+        ),
+        task_state_machine=task_state_machine,
+        simulation_service=SimulationService(),
+    )
+
+    result = service.process(make_intent())
+
+    assert result.intent_risk.level == RiskLevel.CRITICAL
+    assert result.intent_risk.block is True
+
+    planner.create_plan.assert_not_called()
+    executor.execute.assert_not_called()
+
+    task = task_state_machine.get_task(
+        "request-001",
+        tenant_id="tenant-001",
+    )
+
+    assert task.state == TaskState.REJECTED
+
+
+def test_high_request_risk_is_preserved_through_planning():
+    executor = MagicMock()
+    planner = MagicMock()
+    task_state_machine = TaskStateMachine()
+
+    planner.create_plan.return_value = [
+        DeploymentAction(
+            action_id="request-001-deployment",
+            tenant_id="tenant-001",
+            task_id="request-001",
+            cluster="minikube",
+            namespace="staging",
+            workload_name="jarvis-demo",
+            image_repository="jarvis-demo",
+            image_tag="stable",
+            replicas=1,
+            schema_version="1.0",
+            max_surge=1,
+            max_unavailable=0,
+            strategy="ROLLING",
+            requested_by=user_id_to_uuid("user-001"),
+            idempotency_key="request-001:deployment",
+        )
+    ]
+
+    risk_engine = MagicMock()
+
+    risk_engine.assess_intent.return_value = RiskAssessment(
+        level=RiskLevel.HIGH,
+        reasons=["Production is a high-impact environment."],
+        requires_approval=True,
+        block=False,
+        autonomous_execution_allowed=False,
+    )
+
+    risk_engine.assess_plan.return_value = RiskAssessment(
+        level=RiskLevel.LOW,
+        reasons=["Plan is reversible."],
+        requires_approval=False,
+        block=False,
+        autonomous_execution_allowed=True,
+    )
+
+    service = M1OrchestrationService(
+        planner=planner,
+        risk_engine=risk_engine,
+        policy_engine=PolicyEngine(),
+        approval_service=ApprovalService(),
+        execution_controller=ExecutionController(
+            executor,
+            idempotency_store=InMemoryIdempotencyStore(),
+            task_repository=task_state_machine._repository,
+        ),
+        task_state_machine=task_state_machine,
+        simulation_service=SimulationService(),
+    )
+
+    result = service.process(make_intent(environment="production"))
+
+    assert result.intent_risk.level == RiskLevel.HIGH
+    assert result.intent_risk.requires_approval is True
+
+    assert result.actions
+    assert result.plan_risk is not None
+    assert result.plan_risk.level == RiskLevel.LOW
+
+    executor.execute.assert_not_called()

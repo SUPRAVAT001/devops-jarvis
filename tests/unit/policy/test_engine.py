@@ -10,10 +10,13 @@ def make_risk(level: RiskLevel) -> RiskAssessment:
         requires_approval=level in {
             RiskLevel.HIGH,
             RiskLevel.CRITICAL,
+
         },
+        block=level == RiskLevel.CRITICAL,
         autonomous_execution_allowed=level in {
             RiskLevel.LOW,
             RiskLevel.MEDIUM,
+
         },
     )
 
