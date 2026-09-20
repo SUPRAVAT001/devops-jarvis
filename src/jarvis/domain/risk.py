@@ -1,6 +1,7 @@
 from enum import StrEnum
 
 from pydantic import BaseModel, Field
+from jarvis.domain.actions import ActionSchema
 
 
 class RiskLevel(StrEnum):
@@ -46,3 +47,18 @@ class RiskAssessment(BaseModel):
         ...,
         description="Whether policy may permit autonomous execution at this risk level.",
     )
+class StepRisk(BaseModel):
+    action_id: str
+    risk_level: RiskLevel
+    reasons: list[str] = Field(min_length=1)
+
+
+class PlanRiskAssessment(BaseModel):
+    overall_risk_level: RiskLevel
+    per_step_risk: list[StepRisk]
+    requires_approval: bool
+    approval_reason: str | None
+    plan_matches_intent: bool
+    rollback_feasible: bool
+    rollback_plan: list[ActionSchema] | None
+    aggregate_blast_radius: str

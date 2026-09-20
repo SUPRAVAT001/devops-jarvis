@@ -1,7 +1,11 @@
 from jarvis.domain.actions import DeploymentAction
 from jarvis.domain.intent import IntentSchema
-from jarvis.domain.risk import RiskAssessment, RiskLevel
-
+from jarvis.domain.risk import (
+    PlanRiskAssessment,
+    RiskAssessment,
+    RiskLevel,
+    StepRisk,
+)
 
 class RiskEngine:
     """
@@ -50,11 +54,28 @@ class RiskEngine:
             block=False,
             autonomous_execution_allowed=True,
         )
+    @staticmethod
+    def _plan_matches_intent(
+        intent: IntentSchema,
+        actions: list[DeploymentAction],
+    ) -> bool:
+        if len(actions) != 1:
+            return False
 
+        action = actions[0]
+
+        return (
+            intent.action == "deploy"
+            and intent.environment == action.namespace
+            and intent.service == action.workload_name
+            and intent.version == action.image_tag
+            and (intent.replicas or 1) == action.replicas
+        )
     def assess_plan(
         self,
+        intent: IntentSchema,
         actions: list[DeploymentAction],
-    ) -> RiskAssessment:
+    ) -> PlanRiskAssessment:
         """
         Stage 2: assess risk from the complete planned actions.
         """
@@ -63,40 +84,68 @@ class RiskEngine:
             raise ValueError("Cannot assess an empty action plan.")
 
         reasons: list[str] = []
+        per_step_risk: list[StepRisk] = []
         highest_risk = RiskLevel.LOW
 
         for action in actions:
             if action.namespace == "production":
-                highest_risk = RiskLevel.CRITICAL
-                reasons.append(
+                step_risk = RiskLevel.CRITICAL
+                step_reasons = [
                     "Plan targets the production namespace."
-                )
+                ]
 
-            elif action.replicas >= 10 and highest_risk == RiskLevel.LOW:
-                highest_risk = RiskLevel.MEDIUM
-                reasons.append(
+            elif action.replicas >= 10:
+                step_risk = RiskLevel.MEDIUM
+                step_reasons = [
                     "Plan requests ten or more replicas."
-                )
+                ]
 
-            elif highest_risk == RiskLevel.LOW:
-                reasons.append(
+            else:
+                step_risk = RiskLevel.LOW
+                step_reasons = [
                     f"Plan targets namespace '{action.namespace}'."
+                ]
+
+            per_step_risk.append(
+                StepRisk(
+                    action_id=action.action_id,
+                    risk_level=step_risk,
+                    reasons=step_reasons,
                 )
+            )
+
+            reasons.extend(step_reasons)
+
+            if step_risk == RiskLevel.CRITICAL:
+                highest_risk = RiskLevel.CRITICAL
+            elif (
+                step_risk == RiskLevel.MEDIUM
+                and highest_risk == RiskLevel.LOW
+            ):
+                highest_risk = RiskLevel.MEDIUM
 
         requires_approval = highest_risk in {
             RiskLevel.HIGH,
             RiskLevel.CRITICAL,
         }
 
-        autonomous_execution_allowed = highest_risk in {
-            RiskLevel.LOW,
-            RiskLevel.MEDIUM,
-        }
-
-        return RiskAssessment(
-            level=highest_risk,
-            reasons=reasons,
+        return PlanRiskAssessment(
+            overall_risk_level=highest_risk,
+            per_step_risk=per_step_risk,
             requires_approval=requires_approval,
-            block=highest_risk == RiskLevel.CRITICAL,
-            autonomous_execution_allowed=autonomous_execution_allowed,
+            approval_reason=(
+                "Plan contains a high-impact action."
+                if requires_approval
+                else None
+            ),
+            plan_matches_intent=self._plan_matches_intent(intent, actions),
+            rollback_feasible=False,
+            rollback_plan=None,
+            aggregate_blast_radius=(
+                "production"
+                if highest_risk == RiskLevel.CRITICAL
+                else "multiple_workloads"
+                if len(actions) > 1
+                else "single_workload"
+            ),
         )

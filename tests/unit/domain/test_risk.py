@@ -1,8 +1,12 @@
 import pytest
 from pydantic import ValidationError
 
-from jarvis.domain.risk import RiskAssessment, RiskLevel
-
+from jarvis.domain.risk import (
+    PlanRiskAssessment,
+    RiskAssessment,
+    RiskLevel,
+    StepRisk,
+)
 
 def test_risk_assessment_can_be_created():
     assessment = RiskAssessment(
@@ -39,3 +43,28 @@ def test_risk_level_rejects_unknown_value():
             block=False,
             autonomous_execution_allowed=False,
         )
+def test_plan_risk_assessment_can_be_created():
+    assessment = PlanRiskAssessment(
+        overall_risk_level=RiskLevel.LOW,
+        per_step_risk=[
+            StepRisk(
+                action_id="action-001",
+                risk_level=RiskLevel.LOW,
+                reasons=["Single development workload."],
+            )
+        ],   
+         requires_approval=False,
+        approval_reason=None,
+        plan_matches_intent=True,
+        rollback_feasible=True,
+        rollback_plan=None,
+        aggregate_blast_radius="single_workload",
+    )
+
+    assert assessment.overall_risk_level == RiskLevel.LOW
+    assert assessment.requires_approval is False
+    assert assessment.plan_matches_intent is True
+    assert assessment.rollback_feasible is True
+    assert len(assessment.per_step_risk) == 1
+    assert assessment.per_step_risk[0].action_id == "action-001"
+    assert assessment.per_step_risk[0].risk_level == RiskLevel.LOW

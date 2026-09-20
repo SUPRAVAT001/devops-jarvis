@@ -2,7 +2,7 @@ import pytest
 
 from jarvis.domain.actions import DeploymentAction
 from jarvis.domain.intent import IntentSchema
-from jarvis.domain.risk import RiskLevel
+from jarvis.domain.risk import RiskLevel, PlanRiskAssessment, RiskAssessment, StepRisk
 from jarvis.risk.engine import RiskEngine
 
 
@@ -26,6 +26,7 @@ def make_intent(
 def make_action(
     namespace: str = "development",
     replicas: int = 1,
+    workload_name: str = "demo-service",
 ) -> DeploymentAction:
         return DeploymentAction(
         action_id="action-001",
@@ -36,7 +37,7 @@ def make_action(
         idempotency_key="req-001:action-001",
         cluster="minikube",
         namespace=namespace,
-        workload_name="payment-service",
+        workload_name=workload_name,
         image_repository="payment-service",
         image_tag="1.0.0",
         replicas=replicas,
@@ -79,33 +80,91 @@ def test_production_intent_requires_approval():
 
 def test_development_plan_is_low_risk():
     assessment = RiskEngine().assess_plan(
-        [make_action(namespace="development")]
-    )
+    make_intent(
+        environment="development",
+        replicas=1,
+    ),
+    [make_action(namespace="development", workload_name="demo-service")],
+)
 
-    assert assessment.level == RiskLevel.LOW
+    assert isinstance(assessment, PlanRiskAssessment)
+    assert assessment.overall_risk_level == RiskLevel.LOW
     assert assessment.requires_approval is False
-    assert assessment.block is False
+    assert assessment.plan_matches_intent is True
+    assert assessment.rollback_feasible is False
+    assert assessment.rollback_plan is  None
+    assert assessment.aggregate_blast_radius == "single_workload"
+    assert len(assessment.per_step_risk) == 1
+    assert assessment.per_step_risk[0].action_id == "action-001"
+    assert assessment.per_step_risk[0].risk_level == RiskLevel.LOW
 
 def test_large_deployment_plan_is_medium_risk():
     assessment = RiskEngine().assess_plan(
-        [make_action(namespace="development", replicas=10)]
+        make_intent(
+            environment="development",
+            replicas=10,
+        ),
+        [make_action(namespace="development", replicas=10, workload_name="demo-service")],
     )
 
-    assert assessment.level == RiskLevel.MEDIUM
+    assert assessment.overall_risk_level == RiskLevel.MEDIUM
     assert assessment.requires_approval is False
-    assert assessment.block is False
+    assert assessment.plan_matches_intent is True
 
 def test_production_plan_is_critical():
     assessment = RiskEngine().assess_plan(
-        [make_action(namespace="production")]
-    )
-
-    assert assessment.level == RiskLevel.CRITICAL
+    make_intent(
+        environment="production",
+        replicas=1,
+    ),
+    [make_action(namespace="production", workload_name="demo-service")],
+)
+    assert assessment.overall_risk_level == RiskLevel.CRITICAL
     assert assessment.requires_approval is True
-    assert assessment.autonomous_execution_allowed is False
-    assert assessment.block is True
+    assert assessment.plan_matches_intent is True
 
 
 def test_empty_plan_is_rejected():
     with pytest.raises(ValueError):
-        RiskEngine().assess_plan([])
+        RiskEngine().assess_plan(
+            make_intent(),
+            [],
+)
+
+def test_plan_drift_is_detected():
+    intent = make_intent(
+        environment="development",
+        replicas=1,
+    )
+
+    action = make_action(
+        namespace="development",
+        replicas=1,
+        workload_name="payment-service",
+    )
+
+    assessment = RiskEngine().assess_plan(
+        intent,
+        [action],
+    )
+
+    assert assessment.plan_matches_intent is False
+
+def test_matching_plan_matches_intent():
+    intent = make_intent(
+        environment="development",
+        replicas=1,
+    )
+
+    action = make_action(
+        namespace="development",
+        replicas=1,
+        workload_name="demo-service",
+    )
+
+    assessment = RiskEngine().assess_plan(
+        intent,
+        [action],
+    )
+
+    assert assessment.plan_matches_intent is True
