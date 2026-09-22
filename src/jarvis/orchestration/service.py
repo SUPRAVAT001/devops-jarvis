@@ -17,18 +17,20 @@ from jarvis.policy.engine import PolicyEngine
 from jarvis.risk.engine import RiskEngine
 from jarvis.tasks.state_machine import TaskStateMachine
 from jarvis.domain.risk import RiskAssessment, RiskLevel
+from jarvis.domain.execution_step import ExecutionStep
 
 
 @dataclass
 class OrchestrationResult:
-    intent: IntentSchema
-    actions: list
-    intent_risk: RiskAssessment
-    plan_risk: RiskAssessment | None
-    policy: PolicyDecision | None
-    approval: ApprovalRequest | None
-    execution: ExecutionResult | None
-    simulation: SimulationResult | None = None
+        intent: IntentSchema
+        actions: list
+        intent_risk: RiskAssessment
+        plan_risk: RiskAssessment | None
+        policy: PolicyDecision | None
+        approval: ApprovalRequest | None
+        execution: ExecutionResult | None
+        execution_step: ExecutionStep | None = None
+        simulation: SimulationResult | None = None
 
 
 class M1OrchestrationService:
@@ -287,6 +289,14 @@ class M1OrchestrationService:
             TaskState.EXECUTING,
             tenant_id=intent.tenant_id,
         )
+
+        execution_step = ExecutionStep(
+            task_id=intent.request_id,
+            tenant_id=intent.tenant_id,
+            action=actions[0],
+            rollback_action=plan_risk.rollback_plan[0],
+        )
+
         execution_request = ExecutionRequest(
             task_id=intent.request_id,
             tenant_id=intent.tenant_id,
@@ -313,9 +323,35 @@ class M1OrchestrationService:
         else:
             self._task_state_machine.transition(
                 intent.request_id,
-                TaskState.FAILED,
+                TaskState.ROLLING_BACK,
                 tenant_id=intent.tenant_id,
             )
+
+            rollback_request = ExecutionRequest(
+                task_id=intent.request_id,
+                tenant_id=intent.tenant_id,
+                action=execution_step.rollback_action,
+                policy_decision=policy,
+            )
+
+            rollback_execution = self._execution_controller.execute(
+                rollback_request
+            )
+
+            if rollback_execution.status == ExecutionStatus.SUCCEEDED:
+                self._task_state_machine.transition(
+                    intent.request_id,
+                    TaskState.ROLLED_BACK,
+                    tenant_id=intent.tenant_id,
+                )
+            else:
+                self._task_state_machine.transition(
+                    intent.request_id,
+                    TaskState.ROLLBACK_FAILED,
+                    tenant_id=intent.tenant_id,
+                )
+
+            execution = rollback_execution
 
         return OrchestrationResult(
             intent=intent,
@@ -325,5 +361,6 @@ class M1OrchestrationService:
             policy=policy,
             approval=None,
             execution=execution,
+            execution_step=execution_step,
             simulation=simulation,
         )

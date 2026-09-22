@@ -1,4 +1,4 @@
-from jarvis.domain.actions import DeploymentAction
+from jarvis.domain.actions import DeploymentAction,RollbackAction
 from jarvis.domain.intent import IntentSchema
 from jarvis.domain.risk import (
     PlanRiskAssessment,
@@ -129,6 +129,25 @@ class RiskEngine:
             RiskLevel.CRITICAL,
         }
 
+        rollback_plan = [
+            RollbackAction(
+                action_id=f"{action.action_id}-rollback",
+                action_type="kubernetes.rollback_workload",
+                tenant_id=action.tenant_id,
+                task_id=action.task_id,
+                schema_version="1.0",
+                idempotency_key=f"{action.task_id}:{action.action_id}:rollback",
+                cluster=action.cluster,
+                namespace=action.namespace,
+                workload_name=action.workload_name,
+                source_action_id=action.action_id,
+                rollback_state_ref=(
+                    f"{action.task_id}:{action.action_id}:rollback-state"
+                ),
+            )
+            for action in actions
+        ]
+
         return PlanRiskAssessment(
             overall_risk_level=highest_risk,
             per_step_risk=per_step_risk,
@@ -139,8 +158,8 @@ class RiskEngine:
                 else None
             ),
             plan_matches_intent=self._plan_matches_intent(intent, actions),
-            rollback_feasible=False,
-            rollback_plan=None,
+            rollback_feasible=True,
+            rollback_plan=rollback_plan,
             aggregate_blast_radius=(
                 "production"
                 if highest_risk == RiskLevel.CRITICAL

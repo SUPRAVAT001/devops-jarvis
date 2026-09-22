@@ -251,3 +251,57 @@ def test_deployment_action_accepts_secret_refs():
     assert action.secret_refs is not None
     assert action.secret_refs[0].name == "payment-secret"
     assert action.secret_refs[0].key == "DATABASE_PASSWORD"
+
+def test_valid_rollback_action():
+    from jarvis.domain.actions import RollbackAction
+
+    action = RollbackAction(
+        action_id="rollback-001",
+        tenant_id="tenant-001",
+        task_id="task-001",
+        idempotency_key="task-001:rollback-001",
+        cluster="minikube",
+        namespace="jarvis-test",
+        workload_name="jarvis-demo",
+        source_action_id="action-001",
+        rollback_state_ref="task-001:action-001:rollback-state",
+    )
+
+    assert action.action_type == ActionType.ROLLBACK_WORKLOAD
+    assert action.cluster == "minikube"
+    assert action.namespace == "jarvis-test"
+    assert action.workload_name == "jarvis-demo"
+    assert action.source_action_id == "action-001"
+    assert action.rollback_state_ref == "task-001:action-001:rollback-state"
+
+
+def test_rollback_action_requires_source_action_id():
+    from jarvis.domain.actions import RollbackAction
+
+    with pytest.raises(ValidationError):
+        RollbackAction(
+            action_id="rollback-002",
+            tenant_id="tenant-001",
+            task_id="task-001",
+            idempotency_key="task-001:rollback-002",
+            cluster="minikube",
+            namespace="jarvis-test",
+            workload_name="jarvis-demo",
+            rollback_state_ref="task-001:action-001:rollback-state",
+        )
+
+
+def test_rollback_action_requires_rollback_state_ref():
+    from jarvis.domain.actions import RollbackAction
+
+    with pytest.raises(ValidationError):
+        RollbackAction(
+            action_id="rollback-003",
+            tenant_id="tenant-001",
+            task_id="task-001",
+            idempotency_key="task-001:rollback-003",
+            cluster="minikube",
+            namespace="jarvis-test",
+            workload_name="jarvis-demo",
+            source_action_id="action-001",
+        )

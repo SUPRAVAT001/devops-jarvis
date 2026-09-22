@@ -91,8 +91,10 @@ def test_development_plan_is_low_risk():
     assert assessment.overall_risk_level == RiskLevel.LOW
     assert assessment.requires_approval is False
     assert assessment.plan_matches_intent is True
-    assert assessment.rollback_feasible is False
-    assert assessment.rollback_plan is  None
+    assert assessment.rollback_feasible is True
+    assert assessment.rollback_plan is not None
+    assert len(assessment.rollback_plan) == 1
+    assert assessment.rollback_plan[0].action_type == "kubernetes.rollback_workload"
     assert assessment.aggregate_blast_radius == "single_workload"
     assert len(assessment.per_step_risk) == 1
     assert assessment.per_step_risk[0].action_id == "action-001"
@@ -168,3 +170,37 @@ def test_matching_plan_matches_intent():
     )
 
     assert assessment.plan_matches_intent is True
+
+def test_deployment_plan_generates_rollback_plan():
+    intent = make_intent(
+        environment="development",
+        replicas=1,
+    )
+
+    action = make_action(
+        namespace="development",
+        replicas=1,
+        workload_name="demo-service",
+    )
+
+    assessment = RiskEngine().assess_plan(
+        intent,
+        [action],
+    )
+
+    assert assessment.rollback_feasible is True
+    assert assessment.rollback_plan is not None
+    assert len(assessment.rollback_plan) == 1
+
+    rollback = assessment.rollback_plan[0]
+
+    assert rollback.action_type == "kubernetes.rollback_workload"
+    assert rollback.task_id == action.task_id
+    assert rollback.tenant_id == action.tenant_id
+    assert rollback.cluster == action.cluster
+    assert rollback.namespace == action.namespace
+    assert rollback.workload_name == action.workload_name
+    assert rollback.source_action_id == action.action_id
+    assert rollback.rollback_state_ref == (
+        f"{action.task_id}:{action.action_id}:rollback-state"
+    )

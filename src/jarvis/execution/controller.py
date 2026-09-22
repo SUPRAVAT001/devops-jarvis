@@ -1,10 +1,12 @@
 from typing import Protocol
 import re
+
+from aiohttp import request
 from jarvis.domain.task import TaskState
 from jarvis.tasks.repository import TaskRepository
 
 
-from jarvis.domain.actions import ActionType, DeploymentAction
+from jarvis.domain.actions import ActionType, DeploymentAction,RollbackAction
 from jarvis.domain.approval import ApprovalRequest, ApprovalStatus
 from jarvis.domain.execution import ExecutionRequest, ExecutionResult
 from jarvis.domain.policy import PolicyDecisionType
@@ -14,7 +16,7 @@ from jarvis.execution.idempotency import IdempotencyStore
 class ActionExecutor(Protocol):
     """Interface implemented by infrastructure-specific executors."""
 
-    def execute(self, action: DeploymentAction) -> ExecutionResult:
+    def execute(self, action: DeploymentAction | RollbackAction) -> ExecutionResult:
         """Execute a validated deployment action."""
         ...
 
@@ -28,6 +30,7 @@ class ExecutionController:
 
     ALLOWED_ACTION_TYPES = {
         ActionType.DEPLOY_WORKLOAD,
+        ActionType.ROLLBACK_WORKLOAD,
     }
 
     ALLOWED_CLUSTERS = {
@@ -123,9 +126,10 @@ class ExecutionController:
             tenant_id=request.tenant_id,
         )
 
-        allowed_states = {
-            TaskState.EXECUTING,
-        }
+        if isinstance(request.action, RollbackAction):
+            allowed_states = {TaskState.ROLLING_BACK}
+        else:
+            allowed_states = {TaskState.EXECUTING}
 
         if task.state not in allowed_states:
             raise PermissionError(
@@ -152,6 +156,18 @@ class ExecutionController:
     @classmethod
     def _validate_resources(cls, request: ExecutionRequest) -> None:
         action = request.action
+
+        if isinstance(action, RollbackAction):
+            if not action.source_action_id:
+                raise ValueError("Rollback source action is required.")
+
+            if not action.rollback_state_ref:
+                raise ValueError("Rollback state reference is required.")
+
+            return
+
+        if not isinstance(action, DeploymentAction):
+            raise TypeError("Unsupported action type.")
 
         if action.image_repository not in cls.ALLOWED_IMAGE_REPOSITORIES:
             raise PermissionError(

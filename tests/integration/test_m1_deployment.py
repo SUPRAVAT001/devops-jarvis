@@ -13,6 +13,7 @@ from jarvis.risk.engine import RiskEngine
 from jarvis.tasks.state_machine import TaskStateMachine
 from jarvis.execution.idempotency import InMemoryIdempotencyStore
 from jarvis.tasks.repository import InMemoryTaskRepository
+from jarvis.execution.rollback_state import InMemoryRollbackStateStore
 def make_controller(
     executor: KubernetesExecutor,
     repository: InMemoryTaskRepository,
@@ -25,7 +26,10 @@ def make_controller(
 
 
 def make_service() -> M1OrchestrationService:
-    executor = KubernetesExecutor()
+    rollback_state_store = InMemoryRollbackStateStore()
+    executor = KubernetesExecutor(
+        rollback_state_store=rollback_state_store,
+    )
 
     repository = InMemoryTaskRepository()
     task_state_machine = TaskStateMachine(repository=repository)

@@ -2,7 +2,7 @@ from enum import StrEnum
 
 from pydantic import BaseModel, Field
 
-from jarvis.domain.actions import DeploymentAction
+from jarvis.domain.actions import DeploymentAction,RollbackAction
 from jarvis.domain.policy import PolicyDecision
 
 
@@ -36,7 +36,7 @@ class ExecutionRequest(BaseModel):
         description="Tenant that owns the execution.",
     )
 
-    action: DeploymentAction = Field(
+    action: DeploymentAction | RollbackAction = Field(
         ...,
         description="Typed infrastructure action to execute.",
     )

@@ -94,14 +94,14 @@ The LLM does not directly execute infrastructure actions.
 | Intent parser + LLM client | IMPLEMENTED — PROVIDER FOUNDATION | Async `BaseLLMProvider` + deterministic `MockLLMProvider`; API integration complete; real provider pending |
 | Stage 1 risk assessment | IMPLEMENTED — FOUNDATION | Deterministic intent risk rules implemented; complete independent LLD gating remains |
 | Planner | IMPLEMENTED | Deterministic deployment planner |
-| Stage 2 risk assessment | IMPLEMENTED — FOUNDATION | Deterministic plan risk assessment exists; full LLD v1.1 `PlanRiskAssessment`, `StepRisk`, rollback-plan generation/storage, and plan-drift validation remain |
+| Stage 2 risk assessment | IMPLEMENTED — FOUNDATION | Deterministic plan risk assessment exists; full LLD v1.1 `PlanRiskAssessment`, `StepRisk`, rollback-plan generation/storage, and plan-drift validation remain |Deterministic PlanRiskAssessment, per-step risk, intent/plan matching, rollback feasibility, and deterministic rollback-plan generation
 | OPA policy engine integration | NOT STARTED | Current policy engine is deterministic Python foundation |
 | Approval handler | IMPLEMENTED — FOUNDATION | In-memory service and execution approval validation exist; API completion, persistence, timeout, and RBAC remain |
 | Execution Controller | IMPLEMENTED — STRONG FOUNDATION | Typed `DeploymentAction` execution path with deterministic validation chain |
 | DeploymentAction schema | IMPLEMENTED | Pydantic validation and deployment action parameters implemented |
 | Kubernetes tool | IMPLEMENTED | Python Kubernetes client; Minikube verified, including parameters, env vars, secret refs, and strategy translation |
 | Verification | IMPLEMENTED | Deployment readiness verification |
-| Rollback | NOT IMPLEMENTED | Required before M1 completion |
+Rollback | IMPLEMENTED — FOUNDATION | Forward execution captures pre-execution state; failed execution transitions to ROLLING_BACK and executes typed RollbackAction
 | Simulation / dry-run | IMPLEMENTED — FOUNDATION | Deterministic pre-execution validation; Kubernetes is not contacted during simulation |
 | Idempotency | IMPLEMENTED — FOUNDATION | In-memory execution-result caching integrated into Execution Controller; durable storage and concurrency semantics remain |
 | Retry / timeout enforcement | PARTIAL | Kubernetes readiness timeout exists; complete task/step timeout and retry enforcement remains |
@@ -114,7 +114,7 @@ The LLM does not directly execute infrastructure actions.
 
 Current verified test suite:
 
-**161 tests passing, 1 warning**
+193 tests passing, 1 warning
 
 Current test coverage includes:
 
@@ -135,6 +135,13 @@ Current test coverage includes:
 - API/authentication/schemas
 - Orchestration integration
 - Minikube deployment integration
+- Rollback state capture and persistence
+- Existing deployment restoration
+- Newly-created deployment deletion
+- Rollback execution state gating
+- Execution failure → rollback orchestration
+- Rollback failure handling
+- Minikube deployment integration with rollback-aware executor
 
 Additional M1 scenario testing remains:
 
@@ -214,7 +221,7 @@ Known M1 gaps:
 6. Execution Controller has substantial deterministic validation implemented; remaining LLD hardening and complete contract coverage remain.
 7. Simulation is implemented as a deterministic pre-execution gate; richer simulation semantics remain.
 8. Idempotency is currently in-memory; durable persistence, atomic claiming, and concurrency semantics remain.
-9. Rollback and partial-execution recovery are not implemented.
+9. Rollback is implemented as a deterministic M1 foundation; broader partial-execution recovery and more advanced rollback semantics remain.
 10. Complete task/step timeout and retry enforcement remains.
 11. Crash recovery is designed but not implemented.
 12. Audit currently provides a PostgreSQL-backed tenant-scoped task transition audit foundation; comprehensive immutable/tamper-evident audit logging remains.
@@ -262,24 +269,27 @@ Prioritize the remaining LLD v1.1 safety/reliability requirements, beginning wit
 
 ## Today's Milestone Progress
 
-Project status reconciliation completed.
+M1 Reliability & Safety work progressed substantially.
 
-- Reviewed the complete current `PROJECT_STATUS.md`
-- Compared status claims against the current source tree and implementation
-- Confirmed PostgreSQL task persistence is implemented
-- Confirmed tenant-scoped PostgreSQL audit foundation is implemented
-- Confirmed SimulationService is integrated before execution
-- Confirmed Execution Controller validation chain is implemented
-- Confirmed in-memory idempotency is integrated
-- Confirmed async `BaseLLMProvider` and deterministic `MockLLMProvider` API boundary
-- Corrected stale/contradictory status claims
-- Corrected reliability and technical-debt sections
-- Kept genuinely incomplete LLD v1.1 requirements explicitly tracked
-- Current verified regression suite: **161 passed, 1 warning**
+- Implemented typed RollbackAction contract
+- Added rollback-state domain model and state store
+- Added ExecutionStep linking forward execution with rollback action
+- Extended Stage 2 plan-risk assessment with rollback feasibility and deterministic rollback-plan generation
+- Extended Execution Controller to validate rollback execution state
+- Implemented Kubernetes pre-execution rollback-state capture
+- Implemented Kubernetes rollback for existing deployments
+- Implemented Kubernetes rollback for newly-created deployments
+- Added rollback failure handling in orchestration
+- Added rollback-focused unit and integration tests
+- Updated application composition to inject RollbackStateStore
+- Updated Minikube integration for rollback-aware KubernetesExecutor
+- Verified complete test suite: 193 passed, 1 warning
+- Verified git diff hygiene
 
-Current M1 implementation remains **IN PROGRESS**.
+Current M1 implementation remains IN PROGRESS.
 
 Next implementation priority:
+M1 Reliability & Safety Completion — durable idempotency/concurrency, timeout/retry enforcement, crash recovery, observability, and remaining LLD v1.1 requirements.
 
 **M1 Reliability & Safety Completion — implement the remaining LLD v1.1 requirements systematically, without expanding scope prematurely.**
 

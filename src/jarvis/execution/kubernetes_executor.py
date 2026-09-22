@@ -1,7 +1,7 @@
 from kubernetes import client, config
 from kubernetes.client.exceptions import ApiException
-
-from jarvis.domain.actions import DeploymentAction
+from jarvis.execution.rollback_state import RollbackState, RollbackStateStore
+from jarvis.domain.actions import DeploymentAction,SecretRef,RollbackAction
 from jarvis.domain.execution import ExecutionResult, ExecutionStatus
 
 
@@ -18,15 +18,19 @@ class KubernetesExecutor:
     must be the component that calls it.
     """
 
-    def __init__(self) -> None:
+    def __init__(self, rollback_state_store: RollbackStateStore) -> None:
         config.load_kube_config()
         self._apps_api = client.AppsV1Api()
         self._core_api = client.CoreV1Api()
+        self._rollback_state_store = rollback_state_store
 
-    def execute(self, action: DeploymentAction) -> ExecutionResult:
+    def execute(self, action: DeploymentAction | RollbackAction) -> ExecutionResult:
         """
         Create or update a Kubernetes Deployment.
         """
+        if isinstance(action, RollbackAction):
+            return self._execute_rollback(action)
+
         try:
             self._validate_cluster(action)
             self._validate_namespace(action)
@@ -36,9 +40,19 @@ class KubernetesExecutor:
             deployment = self._build_deployment(action)
 
             try:
-                self._apps_api.read_namespaced_deployment(
+                existing_deployment = self._apps_api.read_namespaced_deployment(
                     name=action.workload_name,
                     namespace=action.namespace,
+                )
+
+                self._rollback_state_store.save(
+                    RollbackState(
+                        state_ref=(
+                            f"{action.task_id}:{action.action_id}:rollback-state"
+                        ),
+                        workload_existed=True,
+                        deployment=existing_deployment.to_dict(),
+                    )
                 )
 
                 self._apps_api.patch_namespaced_deployment(
@@ -46,7 +60,6 @@ class KubernetesExecutor:
                     namespace=action.namespace,
                     body=deployment,
                 )
-
                 message = (
                     f"Deployment '{action.workload_name}' updated successfully."
                 )
@@ -54,6 +67,16 @@ class KubernetesExecutor:
             except ApiException as exc:
                 if exc.status != 404:
                     raise
+
+                self._rollback_state_store.save(
+                    RollbackState(
+                        state_ref=(
+                            f"{action.task_id}:{action.action_id}:rollback-state"
+                        ),
+                        workload_existed=False,
+                        deployment=None,
+                    )
+                )
 
                 self._apps_api.create_namespaced_deployment(
                     namespace=action.namespace,
@@ -75,7 +98,7 @@ class KubernetesExecutor:
                 status=ExecutionStatus.SUCCEEDED,
                 message=f"{message} Deployment is ready.",
                 )
-            
+
 
         except ApiException as exc:
             return ExecutionResult(
@@ -96,6 +119,79 @@ class KubernetesExecutor:
                 status=ExecutionStatus.FAILED,
                 message=f"Kubernetes execution failed: {exc}",
             )
+
+    def _execute_rollback(
+        self,
+        action: RollbackAction,
+    ) -> ExecutionResult:
+        try:
+            self._validate_cluster(action)
+            self._validate_namespace(action)
+
+            rollback_state = self._rollback_state_store.get(
+                action.rollback_state_ref
+            )
+
+            if rollback_state is None:
+                raise ValueError(
+                    f"Rollback state not found: "
+                    f"{action.rollback_state_ref}"
+                )
+
+            if rollback_state.workload_existed:
+                if rollback_state.deployment is None:
+                    raise ValueError(
+                        "Rollback state is missing the previous deployment."
+                    )
+
+                self._apps_api.replace_namespaced_deployment(
+                    name=action.workload_name,
+                    namespace=action.namespace,
+                    body=rollback_state.deployment,
+                )
+
+                message = (
+                    f"Deployment '{action.workload_name}' "
+                    "restored successfully."
+                )
+
+            else:
+                self._apps_api.delete_namespaced_deployment(
+                    name=action.workload_name,
+                    namespace=action.namespace,
+                )
+
+                message = (
+                    f"Deployment '{action.workload_name}' "
+                    "deleted successfully."
+                )
+
+            return ExecutionResult(
+                task_id=action.task_id,
+                action_id=action.action_id,
+                status=ExecutionStatus.SUCCEEDED,
+                message=message,
+            )
+
+        except ApiException as exc:
+            return ExecutionResult(
+                task_id=action.task_id,
+                action_id=action.action_id,
+                status=ExecutionStatus.FAILED,
+                message=(
+                    f"Kubernetes rollback API error "
+                    f"({exc.status}): {exc.reason}"
+                ),
+            )
+
+        except Exception as exc:
+            return ExecutionResult(
+                task_id=action.task_id,
+                action_id=action.action_id,
+                status=ExecutionStatus.FAILED,
+                message=f"Kubernetes rollback failed: {exc}",
+            )
+
     @classmethod
     def _validate_cluster(cls, action: DeploymentAction) -> None:
         if action.cluster != cls.ALLOWED_CLUSTER:

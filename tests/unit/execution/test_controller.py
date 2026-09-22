@@ -3,7 +3,7 @@ from jarvis.execution.idempotency import InMemoryIdempotencyStore
 from jarvis.domain.task import Task, TaskState
 from jarvis.tasks import repository
 from jarvis.tasks.repository import InMemoryTaskRepository
-from jarvis.domain.actions import DeploymentAction
+from jarvis.domain.actions import ActionType, DeploymentAction
 from jarvis.domain.approval import ApprovalRequest, ApprovalStatus
 from jarvis.domain.execution import (
     ExecutionRequest,
@@ -12,7 +12,11 @@ from jarvis.domain.execution import (
 )
 from jarvis.domain.policy import PolicyDecision, PolicyDecisionType
 from jarvis.execution.controller import ExecutionController
-
+from jarvis.domain.actions import (
+    ActionSchema,
+    DeploymentAction,
+    RollbackAction,
+)
 
 class FakeExecutor:
     def __init__(self) -> None:
@@ -65,6 +69,8 @@ def make_action(
 def make_controller(
     executor: FakeExecutor,
     task_repository: InMemoryTaskRepository | None = None,
+    *,
+    task_state: TaskState = TaskState.EXECUTING,
 ) -> ExecutionController:
     repository = task_repository or InMemoryTaskRepository()
 
@@ -77,7 +83,7 @@ def make_controller(
                 task_id="task-001",
                 tenant_id="tenant-001",
                 user_id="user-001",
-                state=TaskState.EXECUTING,
+                state=task_state,
             )
         )
 
@@ -475,3 +481,180 @@ def test_executing_task_state_is_allowed():
 
     assert result.status == ExecutionStatus.SUCCEEDED
     assert executor.calls == 1
+
+def make_rollback_action(
+    tenant_id: str = "tenant-001",
+    task_id: str = "task-001",
+) -> RollbackAction:
+    return RollbackAction(
+        action_id="rollback-001",
+        action_type="kubernetes.rollback_workload",
+        tenant_id=tenant_id,
+        task_id=task_id,
+        schema_version="1.0",
+        idempotency_key=f"{task_id}:rollback-001",
+        cluster="minikube",
+        namespace="development",
+        workload_name="payment-service",
+        source_action_id="action-001",
+        rollback_state_ref="task-001:action-001:rollback-state",
+    )
+
+
+def make_rollback_request(
+    *,
+    tenant_id: str = "tenant-001",
+    task_id: str = "task-001",
+    policy: PolicyDecisionType = PolicyDecisionType.ALLOW,
+) -> ExecutionRequest:
+    return ExecutionRequest(
+        task_id=task_id,
+        tenant_id=tenant_id,
+        action=make_rollback_action(
+            tenant_id=tenant_id,
+            task_id=task_id,
+        ),
+        policy_decision=PolicyDecision(
+            decision=policy,
+            reasons=["Test policy decision."],
+            policy="test-policy",
+        ),
+    )
+
+
+def test_execution_request_accepts_rollback_action():
+    request = make_rollback_request()
+
+    assert isinstance(request.action, RollbackAction)
+    assert request.action.action_type == ActionType.ROLLBACK_WORKLOAD
+
+
+def test_allowed_rollback_request_reaches_executor():
+    executor = FakeExecutor()
+    controller = make_controller(
+        executor,
+        task_state=TaskState.ROLLING_BACK,
+    )
+
+    result = controller.execute(make_rollback_request())
+
+    assert result.status == ExecutionStatus.SUCCEEDED
+    assert executor.calls == 1
+
+def test_deployment_action_is_rejected_during_rollback():
+    executor = FakeExecutor()
+    task_repository = InMemoryTaskRepository()
+
+    task_repository.create(
+        Task(
+            task_id="task-001",
+            tenant_id="tenant-001",
+            user_id="user-001",
+            state=TaskState.ROLLING_BACK,
+        )
+    )
+
+    controller = make_controller(
+        executor,
+        task_repository=task_repository,
+    )
+
+    request = make_request()
+
+    with pytest.raises(PermissionError, match="executable state"):
+        controller.execute(request)
+
+    assert executor.calls == 0
+
+
+def test_rollback_action_is_allowed_during_rollback():
+    executor = FakeExecutor()
+    task_repository = InMemoryTaskRepository()
+
+    task_repository.create(
+        Task(
+            task_id="task-001",
+            tenant_id="tenant-001",
+            user_id="user-001",
+            state=TaskState.ROLLING_BACK,
+        )
+    )
+
+    rollback_action = RollbackAction(
+        action_id="rollback-001",
+        action_type=ActionType.ROLLBACK_WORKLOAD,
+        tenant_id="tenant-001",
+        task_id="task-001",
+        schema_version="1.0",
+        idempotency_key="task-001:rollback-001",
+        cluster="minikube",
+        namespace="development",
+        workload_name="payment-service",
+        source_action_id="action-001",
+        rollback_state_ref="task-001:action-001:rollback-state",
+    )
+
+    request = ExecutionRequest(
+        task_id="task-001",
+        tenant_id="tenant-001",
+        action=rollback_action,
+        policy_decision=PolicyDecision(
+            decision=PolicyDecisionType.ALLOW,
+            reasons=["Test policy decision."],
+            policy="test-policy",
+        ),
+    )
+
+    controller = make_controller(
+        executor,
+        task_repository=task_repository,
+    )
+
+    result = controller.execute(request)
+
+    assert result.status == ExecutionStatus.SUCCEEDED
+    assert executor.calls == 1
+
+def test_rollback_request_does_not_require_deployment_resources():
+    executor = FakeExecutor()
+    controller = make_controller(
+        executor,
+        task_state=TaskState.ROLLING_BACK,
+    )
+    request = make_rollback_request()
+
+    result = controller.execute(request)
+
+    assert result.status == ExecutionStatus.SUCCEEDED
+    assert executor.calls == 1
+
+def test_rollback_requires_source_action_id():
+    executor = FakeExecutor()
+    controller = make_controller(
+        executor,
+        task_state=TaskState.ROLLING_BACK,
+    )
+    request = make_rollback_request()
+
+    request.action.source_action_id = ""
+
+    with pytest.raises(ValueError, match="source action"):
+        controller.execute(request)
+
+    assert executor.calls == 0
+
+
+def test_rollback_requires_rollback_state_ref():
+    executor = FakeExecutor()
+    controller = make_controller(
+        executor,
+        task_state=TaskState.ROLLING_BACK,
+    )
+    request = make_rollback_request()
+
+    request.action.rollback_state_ref = ""
+
+    with pytest.raises(ValueError, match="[Rr]ollback state"):
+        controller.execute(request)
+
+    assert executor.calls == 0

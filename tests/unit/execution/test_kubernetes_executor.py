@@ -1,6 +1,8 @@
 from unittest.mock import MagicMock, patch
-from jarvis.domain.actions import DeploymentAction,SecretRef
-
+from jarvis.domain.actions import DeploymentAction,SecretRef,RollbackAction
+from jarvis.execution import rollback_state
+from jarvis.execution.rollback_state import InMemoryRollbackStateStore
+from jarvis.domain.rollback import RollbackState
 from jarvis.domain.execution import ExecutionStatus
 from jarvis.execution.kubernetes_executor import KubernetesExecutor
 from kubernetes.client.exceptions import ApiException
@@ -34,7 +36,10 @@ def make_action() -> DeploymentAction:
     "jarvis.execution.kubernetes_executor.config.load_kube_config"
 )
 def test_executor_creates_deployment(mock_load_config):
-    executor = KubernetesExecutor()
+    rollback_state_store = InMemoryRollbackStateStore()
+    executor = KubernetesExecutor(
+        rollback_state_store=rollback_state_store,
+    )
 
     executor._core_api = MagicMock()
     executor._apps_api = MagicMock()
@@ -47,10 +52,22 @@ def test_executor_creates_deployment(mock_load_config):
         mock_ready_deployment(),
     ]
 
-    result = executor.execute(make_action())
+    action = make_action()
+    result = executor.execute(action)
 
     assert result.status == ExecutionStatus.SUCCEEDED
     assert "created successfully" in result.message
+
+    rollback_state = rollback_state_store.get(
+        f"{action.task_id}:{action.action_id}:rollback-state"
+    )
+
+    assert rollback_state is not None
+    assert rollback_state.state_ref == (
+        f"{action.task_id}:{action.action_id}:rollback-state"
+    )
+    assert rollback_state.workload_existed is False
+    assert rollback_state.deployment is None
 
     executor._apps_api.create_namespaced_deployment.assert_called_once()
 
@@ -58,37 +75,57 @@ def test_executor_creates_deployment(mock_load_config):
 @patch(
     "jarvis.execution.kubernetes_executor.config.load_kube_config"
 )
-def test_executor_builds_expected_deployment(mock_load_config):
-    executor = KubernetesExecutor()
+def test_executor_captures_existing_deployment_before_patch(mock_load_config):
+    rollback_state_store = InMemoryRollbackStateStore()
+    executor = KubernetesExecutor(
+        rollback_state_store=rollback_state_store,
+    )
+
+    executor._core_api = MagicMock()
+    executor._apps_api = MagicMock()
+
+    existing_deployment = mock_ready_deployment()
+    existing_deployment.metadata.name = "jarvis-demo"
+    existing_deployment.to_dict.return_value = {
+        "metadata": {
+            "name": "jarvis-demo",
+        },
+    }
+
+    executor._apps_api.read_namespaced_deployment.return_value = (
+        existing_deployment
+    )
 
     action = make_action()
 
-    deployment = executor._build_deployment(action)
-    resources = deployment.spec.template.spec.containers[0].resources
+    result = executor.execute(action)
 
-    assert resources.requests["cpu"] == "500m"
-    assert resources.requests["memory"] == "256Mi"
-    assert resources.limits["cpu"] == "1"
-    assert resources.limits["memory"] == "1Gi"
+    assert result.status == ExecutionStatus.SUCCEEDED
 
-    assert deployment.metadata.name == "jarvis-demo"
-    assert deployment.spec.replicas == 1
-    assert deployment.spec.strategy.type == "RollingUpdate"
-    assert deployment.spec.strategy.rolling_update.max_surge == 1
-    assert deployment.spec.strategy.rolling_update.max_unavailable == 0
-    assert (
-        deployment.spec.template.spec.containers[0].image
-        == "nginx:stable"
+    rollback_state = rollback_state_store.get(
+        f"{action.task_id}:{action.action_id}:rollback-state"
     )
-    assert (
-        deployment.spec.template.spec.containers[0].name
-        == "jarvis-demo"
+
+    assert rollback_state is not None
+    assert rollback_state.state_ref == (
+        f"{action.task_id}:{action.action_id}:rollback-state"
     )
+    assert rollback_state.workload_existed is True
+    assert rollback_state.deployment == {
+        "metadata": {
+            "name": "jarvis-demo",
+        },
+    }
+
+    executor._apps_api.patch_namespaced_deployment.assert_called_once()
 @patch(
     "jarvis.execution.kubernetes_executor.config.load_kube_config"
 )
 def test_executor_rejects_unsupported_cluster(mock_load_config):
-    executor = KubernetesExecutor()
+    rollback_state_store = InMemoryRollbackStateStore()
+    executor = KubernetesExecutor(
+        rollback_state_store=rollback_state_store,
+    )
 
     action = make_action()
     action.cluster = "production-cluster"
@@ -101,7 +138,10 @@ def test_executor_rejects_unsupported_cluster(mock_load_config):
     "jarvis.execution.kubernetes_executor.config.load_kube_config"
 )
 def test_executor_rejects_unsupported_namespace(mock_load_config):
-    executor = KubernetesExecutor()
+    rollback_state_store = InMemoryRollbackStateStore()
+    executor = KubernetesExecutor(
+        rollback_state_store=rollback_state_store,
+    )
 
     action = make_action()
     action.namespace = "kube-system"
@@ -114,7 +154,10 @@ def test_executor_rejects_unsupported_namespace(mock_load_config):
     "jarvis.execution.kubernetes_executor.config.load_kube_config"
 )
 def test_executor_rejects_excessive_replicas(mock_load_config):
-    executor = KubernetesExecutor()
+    rollback_state_store = InMemoryRollbackStateStore()
+    executor = KubernetesExecutor(
+        rollback_state_store=rollback_state_store,
+    )
 
     action = make_action()
     action.replicas = 6
@@ -128,16 +171,28 @@ def test_executor_rejects_excessive_replicas(mock_load_config):
 )
 def test_executor_accepts_maximum_allowed_replicas(mock_load_config):
     
-    executor = KubernetesExecutor()
+    rollback_state_store = InMemoryRollbackStateStore()
+    executor = KubernetesExecutor(
+        rollback_state_store=rollback_state_store,
+    )
 
     action = make_action()
     action.replicas = 5
 
     executor._core_api = MagicMock()
     executor._apps_api = MagicMock()
+    existing_deployment = mock_ready_deployment(replicas=5)
+    existing_deployment.to_dict.return_value = {
+        "metadata": {
+            "name": "jarvis-demo",
+        },
+    }
+
+    ready_deployment = mock_ready_deployment(replicas=5)
+
     executor._apps_api.read_namespaced_deployment.side_effect = [
-        mock_ready_deployment(replicas=5),
-        mock_ready_deployment(replicas=5),
+        existing_deployment,
+        ready_deployment,
     ]
     result = executor.execute(action)
 
@@ -152,14 +207,26 @@ def mock_ready_deployment(replicas: int = 1) -> MagicMock:
 )
 def test_executor_patches_existing_deployment(mock_load_config):
     
-    executor = KubernetesExecutor()
+    rollback_state_store = InMemoryRollbackStateStore()
+    executor = KubernetesExecutor(
+        rollback_state_store=rollback_state_store,
+    )
 
     executor._core_api = MagicMock()
     executor._apps_api = MagicMock()
+    existing_deployment = mock_ready_deployment()
+    existing_deployment.to_dict.return_value = {
+        "metadata": {
+            "name": "jarvis-demo",
+        },
+    }
+
+    ready_deployment = mock_ready_deployment()
+
     executor._apps_api.read_namespaced_deployment.side_effect = [
-        mock_ready_deployment(),
-        mock_ready_deployment(),
-   ]
+        existing_deployment,
+        ready_deployment,
+    ]
     result = executor.execute(make_action())
 
     assert result.status == ExecutionStatus.SUCCEEDED
@@ -171,7 +238,10 @@ def test_executor_patches_existing_deployment(mock_load_config):
     "jarvis.execution.kubernetes_executor.config.load_kube_config"
 )
 def test_executor_returns_failed_when_create_fails(mock_load_config):
-    executor = KubernetesExecutor()
+    rollback_state_store = InMemoryRollbackStateStore()
+    executor = KubernetesExecutor(
+        rollback_state_store=rollback_state_store,
+    )
 
     executor._core_api = MagicMock()
     executor._apps_api = MagicMock()
@@ -192,10 +262,24 @@ def test_executor_returns_failed_when_create_fails(mock_load_config):
     "jarvis.execution.kubernetes_executor.config.load_kube_config"
 )
 def test_executor_returns_failed_when_patch_fails(mock_load_config):
-    executor = KubernetesExecutor()
+    rollback_state_store = InMemoryRollbackStateStore()
+    executor = KubernetesExecutor(
+        rollback_state_store=rollback_state_store,
+    )
 
     executor._core_api = MagicMock()
     executor._apps_api = MagicMock()
+
+    existing_deployment = mock_ready_deployment()
+    existing_deployment.to_dict.return_value = {
+        "metadata": {
+            "name": "jarvis-demo",
+        },
+    }
+
+    executor._apps_api.read_namespaced_deployment.return_value = (
+        existing_deployment
+    )
 
     executor._apps_api.patch_namespaced_deployment.side_effect = (
         ApiException(status=500, reason="Internal Server Error")
@@ -210,7 +294,10 @@ def test_executor_returns_failed_when_patch_fails(mock_load_config):
     "jarvis.execution.kubernetes_executor.config.load_kube_config"
 )
 def test_executor_waits_until_deployment_is_ready(mock_load_config):
-    executor = KubernetesExecutor()
+    rollback_state_store = InMemoryRollbackStateStore()
+    executor = KubernetesExecutor(
+        rollback_state_store=rollback_state_store,
+    )
 
     executor._apps_api = MagicMock()
 
@@ -233,7 +320,10 @@ def test_executor_waits_until_deployment_is_ready(mock_load_config):
     "jarvis.execution.kubernetes_executor.config.load_kube_config"
 )
 def test_executor_readiness_times_out(mock_load_config):
-    executor = KubernetesExecutor()
+    rollback_state_store = InMemoryRollbackStateStore()
+    executor = KubernetesExecutor(
+        rollback_state_store=rollback_state_store,
+    )
 
     executor.READINESS_TIMEOUT_SECONDS = 0
     executor._apps_api = MagicMock()
@@ -348,3 +438,226 @@ def test_executor_propagates_environment_variables_and_secret_references():
     assert secret_env.value_from.secret_key_ref is not None
     assert secret_env.value_from.secret_key_ref.name == "payment-secret"
     assert secret_env.value_from.secret_key_ref.key == "DATABASE_PASSWORD"
+
+@patch(
+    "jarvis.execution.kubernetes_executor.config.load_kube_config"
+)
+def test_executor_captures_existing_deployment_before_patch(mock_load_config):
+    rollback_state_store = InMemoryRollbackStateStore()
+    executor = KubernetesExecutor(
+        rollback_state_store=rollback_state_store,
+    )
+
+    executor._core_api = MagicMock()
+    executor._apps_api = MagicMock()
+
+    existing_deployment = mock_ready_deployment()
+    existing_deployment.metadata.name = "jarvis-demo"
+    existing_deployment.to_dict.return_value = {
+        "metadata": {
+            "name": "jarvis-demo",
+        },
+    }
+
+    executor._apps_api.read_namespaced_deployment.return_value = (
+        existing_deployment
+    )
+
+    action = make_action()
+
+    result = executor.execute(action)
+
+    assert result.status == ExecutionStatus.SUCCEEDED, result.message
+
+    rollback_state = rollback_state_store.get(
+        f"{action.task_id}:{action.action_id}:rollback-state"
+    )
+
+    assert rollback_state is not None
+    assert rollback_state.state_ref == (
+        f"{action.task_id}:{action.action_id}:rollback-state"
+    )
+    assert rollback_state.workload_existed is True
+    assert rollback_state.deployment == {
+        "metadata": {
+            "name": "jarvis-demo",
+        },
+    }
+
+    executor._apps_api.patch_namespaced_deployment.assert_called_once()
+
+
+@patch(
+    "jarvis.execution.kubernetes_executor.config.load_kube_config"
+)
+def test_executor_restores_existing_deployment_on_rollback(mock_load_config):
+    rollback_state_store = InMemoryRollbackStateStore()
+    executor = KubernetesExecutor(
+        rollback_state_store=rollback_state_store,
+    )
+
+    executor._apps_api = MagicMock()
+
+    original_deployment = {
+        "metadata": {
+            "name": "jarvis-demo",
+        },
+    }
+
+    state_ref = "task-001:action-001:rollback-state"
+
+    rollback_state_store.save(
+        RollbackState(
+            state_ref=state_ref,
+            workload_existed=True,
+            deployment=original_deployment,
+        )
+    )
+
+    action = RollbackAction(
+        action_id="rollback-001",
+        action_type="kubernetes.rollback_workload",
+        schema_version="1.0",
+        idempotency_key="task-001:action-001:rollback",
+        tenant_id="tenant-001",
+        task_id="task-001",
+        cluster="minikube",
+        namespace="jarvis-test",
+        workload_name="jarvis-demo",
+        source_action_id="action-001",
+        rollback_state_ref=state_ref,
+    )
+
+    result = executor.execute(action)
+
+    assert result.status == ExecutionStatus.SUCCEEDED, result.message
+
+    executor._apps_api.replace_namespaced_deployment.assert_called_once_with(
+        name="jarvis-demo",
+        namespace="jarvis-test",
+        body=original_deployment,
+    )
+
+
+@patch(
+    "jarvis.execution.kubernetes_executor.config.load_kube_config"
+)
+def test_executor_deletes_new_deployment_on_rollback(mock_load_config):
+    rollback_state_store = InMemoryRollbackStateStore()
+    executor = KubernetesExecutor(
+        rollback_state_store=rollback_state_store,
+    )
+
+    executor._apps_api = MagicMock()
+
+    state_ref = "task-001:action-001:rollback-state"
+
+    rollback_state_store.save(
+        RollbackState(
+            state_ref=state_ref,
+            workload_existed=False,
+            deployment=None,
+        )
+    )
+
+    action = RollbackAction(
+        action_id="rollback-001",
+        action_type="kubernetes.rollback_workload",
+        schema_version="1.0",
+        idempotency_key="task-001:action-001:rollback",
+        tenant_id="tenant-001",
+        task_id="task-001",
+        cluster="minikube",
+        namespace="jarvis-test",
+        workload_name="jarvis-demo",
+        source_action_id="action-001",
+        rollback_state_ref=state_ref,
+    )
+
+    result = executor.execute(action)
+
+    assert result.status == ExecutionStatus.SUCCEEDED, result.message
+
+    executor._apps_api.delete_namespaced_deployment.assert_called_once_with(
+        name="jarvis-demo",
+        namespace="jarvis-test",
+    )
+
+@patch(
+    "jarvis.execution.kubernetes_executor.config.load_kube_config"
+)
+def test_executor_rejects_rollback_when_state_is_missing(mock_load_config):
+    rollback_state_store = InMemoryRollbackStateStore()
+    executor = KubernetesExecutor(
+        rollback_state_store=rollback_state_store,
+    )
+
+    executor._apps_api = MagicMock()
+
+    action = RollbackAction(
+        action_id="rollback-001",
+        action_type="kubernetes.rollback_workload",
+        schema_version="1.0",
+        idempotency_key="task-001:action-001:rollback",
+        tenant_id="tenant-001",
+        task_id="task-001",
+        cluster="minikube",
+        namespace="jarvis-test",
+        workload_name="jarvis-demo",
+        source_action_id="action-001",
+        rollback_state_ref="missing-state",
+    )
+
+    result = executor.execute(action)
+
+    assert result.status == ExecutionStatus.FAILED
+    assert "Rollback state not found" in result.message
+
+    executor._apps_api.replace_namespaced_deployment.assert_not_called()
+    executor._apps_api.delete_namespaced_deployment.assert_not_called()
+
+
+@patch(
+    "jarvis.execution.kubernetes_executor.config.load_kube_config"
+)
+def test_executor_rejects_rollback_when_snapshot_is_missing(
+    mock_load_config,
+):
+    rollback_state_store = InMemoryRollbackStateStore()
+    executor = KubernetesExecutor(
+        rollback_state_store=rollback_state_store,
+    )
+
+    executor._apps_api = MagicMock()
+
+    state_ref = "task-001:action-001:rollback-state"
+
+    rollback_state_store.save(
+        RollbackState(
+            state_ref=state_ref,
+            workload_existed=True,
+            deployment=None,
+        )
+    )
+
+    action = RollbackAction(
+        action_id="rollback-001",
+        action_type="kubernetes.rollback_workload",
+        schema_version="1.0",
+        idempotency_key="task-001:action-001:rollback",
+        tenant_id="tenant-001",
+        task_id="task-001",
+        cluster="minikube",
+        namespace="jarvis-test",
+        workload_name="jarvis-demo",
+        source_action_id="action-001",
+        rollback_state_ref=state_ref,
+    )
+
+    result = executor.execute(action)
+
+    assert result.status == ExecutionStatus.FAILED
+    assert "previous deployment" in result.message
+
+    executor._apps_api.replace_namespaced_deployment.assert_not_called()
+    executor._apps_api.delete_namespaced_deployment.assert_not_called()

@@ -50,6 +50,46 @@ class ActionSchema(BaseModel):
     description="Unique key used to prevent duplicate action execution.",
     )
 
+class RollbackAction(ActionSchema):
+    """
+    Typed Kubernetes rollback action for M1.
+
+    The action references the forward deployment action and the
+    persisted pre-execution rollback state. It does not contain
+    arbitrary Kubernetes objects or commands.
+    """
+
+    action_type: ActionType = Field(
+        default=ActionType.ROLLBACK_WORKLOAD,
+        description="Rollback action type.",
+    )
+
+    cluster: str = Field(
+        ...,
+        description="Target Kubernetes cluster.",
+    )
+
+    namespace: str = Field(
+        ...,
+        description="Target Kubernetes namespace.",
+    )
+
+    workload_name: str = Field(
+        ...,
+        description="Kubernetes workload being rolled back.",
+    )
+
+    source_action_id: str = Field(
+        ...,
+        description="Forward DeploymentAction associated with this rollback.",
+    )
+
+    rollback_state_ref: str = Field(
+        ...,
+        description="Reference to persisted pre-execution rollback state.",
+    )
+
+
 class SecretRef(BaseModel):
     name: str
     key: str

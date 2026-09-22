@@ -1,3 +1,4 @@
+from unittest import result
 from unittest.mock import MagicMock
 from jarvis.execution import controller
 from jarvis.execution.idempotency import InMemoryIdempotencyStore
@@ -81,7 +82,16 @@ def test_low_risk_request_executes():
     assert result.approval is None
     assert result.execution is not None
     assert result.execution.status == ExecutionStatus.SUCCEEDED
-
+    assert result.execution_step is not None
+    assert result.execution_step.action == result.actions[0]
+    assert (
+        result.execution_step.rollback_action
+        == result.plan_risk.rollback_plan[0]
+    )
+    assert (
+        result.execution_step.rollback_action.source_action_id
+        == result.execution_step.action.action_id
+    )
     executor.execute.assert_called_once()
 
 
@@ -167,6 +177,100 @@ def test_successful_request_reaches_task_success_state():
     task = task_state_machine.get_task(result.intent.request_id, tenant_id=result.intent.tenant_id  )
 
     assert task.state == TaskState.SUCCESS
+
+def test_failed_execution_triggers_rollback():
+    executor = MagicMock()
+
+    failed_forward = ExecutionResult(
+        task_id="request-123",
+        action_id="request-123-deployment",
+        status=ExecutionStatus.FAILED,
+        message="Deployment failed.",
+    )
+
+    successful_rollback = ExecutionResult(
+        task_id="request-123",
+        action_id="request-123-deployment-rollback",
+        status=ExecutionStatus.SUCCEEDED,
+        message="Deployment restored successfully.",
+    )
+
+    executor.execute.side_effect = [
+        failed_forward,
+        successful_rollback,
+    ]
+
+    task_state_machine = TaskStateMachine()
+
+    service = make_service(
+        executor,
+        task_state_machine,
+    )
+
+    result = service.process(make_intent())
+
+    assert result.execution == successful_rollback
+    assert result.execution_step is not None
+
+    assert executor.execute.call_count == 2
+
+    first_request = executor.execute.call_args_list[0].args[0]
+    second_request = executor.execute.call_args_list[1].args[0]
+
+    assert first_request.action_type.value == "kubernetes.deploy_workload"
+    assert second_request.action_type.value == "kubernetes.rollback_workload"
+
+    assert second_request.source_action_id == first_request.action_id
+
+    task = task_state_machine.get_task(
+        result.intent.request_id,
+        tenant_id=result.intent.tenant_id,
+    )
+
+    assert task.state == TaskState.ROLLED_BACK
+
+def test_failed_execution_marks_rollback_failed_when_rollback_fails():
+    executor = MagicMock()
+
+    failed_forward = ExecutionResult(
+        task_id="request-123",
+        action_id="request-123-deployment",
+        status=ExecutionStatus.FAILED,
+        message="Deployment failed.",
+    )
+
+    failed_rollback = ExecutionResult(
+        task_id="request-123",
+        action_id="request-123-deployment-rollback",
+        status=ExecutionStatus.FAILED,
+        message="Rollback failed.",
+    )
+
+    executor.execute.side_effect = [
+        failed_forward,
+        failed_rollback,
+    ]
+
+    task_state_machine = TaskStateMachine()
+
+    service = make_service(
+        executor,
+        task_state_machine,
+    )
+
+    result = service.process(make_intent())
+
+    assert result.execution == failed_rollback
+    assert result.execution_step is not None
+    assert executor.execute.call_count == 2
+
+    task = task_state_machine.get_task(
+        result.intent.request_id,
+        tenant_id=result.intent.tenant_id,
+    )
+
+    assert task.state == TaskState.ROLLBACK_FAILED
+
 
 def test_simulation_passes_before_execution():
     executor = MagicMock()
