@@ -2,6 +2,7 @@ from jarvis.approval.service import ApprovalService
 from jarvis.domain.execution import ExecutionStatus
 from jarvis.domain.intent import IntentSchema
 from jarvis.domain.policy import PolicyDecisionType
+from jarvis.domain.risk import RiskLevel
 from jarvis.execution.controller import ExecutionController
 from jarvis.execution.kubernetes_executor import KubernetesExecutor
 from jarvis.execution.simulation import SimulationService
@@ -62,7 +63,7 @@ def test_m1_deployment_pipeline_against_minikube():
     assert result.actions[0].workload_name == "nginx"
 
     assert result.intent_risk.level.value == "low"
-    assert result.plan_risk.level.value == "low"
+    assert result.plan_risk.overall_risk_level == RiskLevel.LOW
     assert result.policy.decision == PolicyDecisionType.ALLOW
 
     assert result.approval is None

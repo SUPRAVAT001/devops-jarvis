@@ -17,7 +17,7 @@ from jarvis.planning.planner import PlanningError
 from jarvis.domain.task import TaskState
 from jarvis.tasks.state_machine import TaskStateMachine
 from jarvis.tasks.repository import InMemoryTaskRepository
-from jarvis.domain.risk import RiskAssessment, RiskLevel
+from jarvis.domain.risk import RiskAssessment, RiskLevel , StepRisk , PlanRiskAssessment
 from jarvis.planning.planner import PlanningError
 from jarvis.domain.actions import DeploymentAction
 from jarvis.planning.planner import user_id_to_uuid
@@ -95,7 +95,7 @@ def test_staging_request_executes():
     result = service.process(make_intent(environment="staging"))
 
     assert result.intent_risk.level.value == "medium"
-    assert result.plan_risk.level.value == "low"
+    assert result.plan_risk.overall_risk_level == RiskLevel.LOW
     assert result.policy.decision == PolicyDecisionType.ALLOW
     assert result.approval is None
     assert result.execution is not None
@@ -117,8 +117,9 @@ def test_production_request_is_rejected_by_stage_two_risk():
     assert result.intent_risk.requires_approval is True
 
     assert result.plan_risk is not None
-    assert result.plan_risk.level == RiskLevel.CRITICAL
-    assert result.plan_risk.block is True
+    assert result.plan_risk.overall_risk_level == RiskLevel.CRITICAL
+    assert result.plan_risk.plan_matches_intent is True
+    assert result.plan_risk.requires_approval is True
 
     assert result.policy is None
     assert result.approval is None
@@ -327,12 +328,21 @@ def test_high_request_risk_is_preserved_through_planning():
         autonomous_execution_allowed=False,
     )
 
-    risk_engine.assess_plan.return_value = RiskAssessment(
-        level=RiskLevel.LOW,
-        reasons=["Plan is reversible."],
+    risk_engine.assess_plan.return_value = PlanRiskAssessment(
+        overall_risk_level=RiskLevel.LOW,
+        per_step_risk=[
+            StepRisk(
+                action_id="request-001-deployment",
+                risk_level=RiskLevel.LOW,
+                reasons=["Plan is reversible."],
+            )
+        ],
         requires_approval=False,
-        block=False,
-        autonomous_execution_allowed=True,
+        approval_reason=None,
+        plan_matches_intent=True,
+        rollback_feasible=False,
+        rollback_plan=None,
+        aggregate_blast_radius="single_workload",
     )
 
     service = M1OrchestrationService(
@@ -356,6 +366,6 @@ def test_high_request_risk_is_preserved_through_planning():
 
     assert result.actions
     assert result.plan_risk is not None
-    assert result.plan_risk.level == RiskLevel.LOW
+    assert result.plan_risk.overall_risk_level == RiskLevel.LOW
 
     executor.execute.assert_not_called()

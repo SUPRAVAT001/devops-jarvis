@@ -1,8 +1,6 @@
 from dataclasses import dataclass
-
 from jarvis.approval.service import ApprovalService
 from jarvis.domain.approval import ApprovalRequest
-from jarvis.domain.actions import DeploymentAction
 from jarvis.domain.execution import (
     ExecutionRequest,
     ExecutionResult,
@@ -10,7 +8,6 @@ from jarvis.domain.execution import (
 )
 from jarvis.domain.intent import IntentSchema
 from jarvis.domain.policy import PolicyDecision, PolicyDecisionType
-from jarvis.domain.risk import RiskAssessment
 from jarvis.domain.simulation import SimulationResult
 from jarvis.domain.task import TaskState
 from jarvis.execution.controller import ExecutionController
@@ -19,8 +16,7 @@ from jarvis.planning.planner import DeterministicPlanner
 from jarvis.policy.engine import PolicyEngine
 from jarvis.risk.engine import RiskEngine
 from jarvis.tasks.state_machine import TaskStateMachine
-from jarvis.domain.actions import DeploymentAction
-from jarvis.planning.planner import user_id_to_uuid
+from jarvis.domain.risk import RiskAssessment, RiskLevel
 
 
 @dataclass
@@ -142,20 +138,17 @@ class M1OrchestrationService:
             tenant_id=intent.tenant_id,
         )
 
-        plan_risk = self._risk_engine.assess_plan(actions)
+        plan_risk = self._risk_engine.assess_plan(
+            intent,
+            actions,
+        )
 
         self._task_state_machine.transition(
             intent.request_id,
             TaskState.PLAN_RISK_ASSESSED,
             tenant_id=intent.tenant_id,
         )
-
-        self._task_state_machine.transition(
-            intent.request_id,
-            TaskState.CHECKING_POLICY,
-            tenant_id=intent.tenant_id,
-        )
-        if plan_risk.block:
+        if not plan_risk.plan_matches_intent:
             self._task_state_machine.transition(
                 intent.request_id,
                 TaskState.REJECTED,
@@ -173,12 +166,53 @@ class M1OrchestrationService:
                 simulation=None,
             )
 
-        policy = self._policy_engine.evaluate(plan_risk)
+        if plan_risk.overall_risk_level == RiskLevel.CRITICAL:
+            self._task_state_machine.transition(
+                intent.request_id,
+                TaskState.REJECTED,
+                tenant_id=intent.tenant_id,
+            )
+
+            return OrchestrationResult(
+                intent=intent,
+                actions=actions,
+                intent_risk=intent_risk,
+                plan_risk=plan_risk,
+                policy=None,
+                approval=None,
+                execution=None,
+                simulation=None,
+            )
+
+        self._task_state_machine.transition(
+            intent.request_id,
+            TaskState.CHECKING_POLICY,
+            tenant_id=intent.tenant_id,
+        )
+
+        policy_risk = RiskAssessment(
+            level=plan_risk.overall_risk_level,
+            reasons=[
+                reason
+                for step in plan_risk.per_step_risk
+                for reason in step.reasons
+            ],
+            requires_approval=plan_risk.requires_approval,
+            block=False,
+            autonomous_execution_allowed=(
+                plan_risk.overall_risk_level
+                in {RiskLevel.LOW, RiskLevel.MEDIUM}
+                and not plan_risk.requires_approval
+            ),
+        )
+
+        policy = self._policy_engine.evaluate(policy_risk)
 
         if (
             policy.decision == PolicyDecisionType.REQUIRE_APPROVAL
-            or intent_risk.requires_approval):
-
+            or intent_risk.requires_approval
+            or plan_risk.requires_approval
+        ):
             self._task_state_machine.transition(
                 intent.request_id,
                 TaskState.AWAITING_APPROVAL,
@@ -190,7 +224,14 @@ class M1OrchestrationService:
                 action_id=actions[0].action_id,
                 tenant_id=intent.tenant_id,
                 requester_id=intent.user_id,
-                reason="; ".join(plan_risk.reasons),
+                reason=(
+                    plan_risk.approval_reason
+                    or "; ".join(
+                        reason
+                        for step in plan_risk.per_step_risk
+                        for reason in step.reasons
+                    )
+                ),
             )
 
             return OrchestrationResult(
@@ -241,13 +282,11 @@ class M1OrchestrationService:
             TaskState.SIMULATION_PASSED,
             tenant_id=intent.tenant_id,
         )
-
         self._task_state_machine.transition(
             intent.request_id,
             TaskState.EXECUTING,
             tenant_id=intent.tenant_id,
         )
-
         execution_request = ExecutionRequest(
             task_id=intent.request_id,
             tenant_id=intent.tenant_id,
