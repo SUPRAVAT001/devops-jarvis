@@ -67,7 +67,22 @@ class Task(BaseModel):
             )
 
         self.state = new_state
+    def mark_failed_during_recovery(self, reason: str) -> None:
+        """Mark an interrupted task as failed during crash recovery."""
+        if self.state in TERMINAL_TASK_STATES:
+            raise InvalidTaskTransition(
+                f"Cannot recover terminal task: {self.state.value}"
+            )
 
+        if self.state in WAITING_TASK_STATES:
+            raise InvalidTaskTransition(
+                f"Cannot recover waiting task: {self.state.value}"
+            )
+
+        self.state = TaskState.FAILED
+        self.error = reason
+
+        self.state = TaskState.FAILED
 
 TASK_TRANSITIONS: dict[TaskState, set[TaskState]] = {
     TaskState.RECEIVED: {
@@ -164,3 +179,26 @@ TASK_TRANSITIONS: dict[TaskState, set[TaskState]] = {
         TaskState.PARTIALLY_EXECUTED,
     },
 }
+
+TERMINAL_TASK_STATES: frozenset[TaskState] = frozenset(
+    {
+        TaskState.SUCCESS,
+        TaskState.REJECTED,
+        TaskState.APPROVAL_EXPIRED,
+        TaskState.INTENT_FAILED,
+        TaskState.PLANNING_FAILED,
+        TaskState.SIMULATION_FAILED,
+        TaskState.ROLLED_BACK,
+        TaskState.ROLLBACK_TIMED_OUT,
+        TaskState.ROLLBACK_FAILED,
+        TaskState.PARTIALLY_EXECUTED,
+        TaskState.FAILED,
+        TaskState.CANCELLED,
+    }
+)
+
+WAITING_TASK_STATES: frozenset[TaskState] = frozenset(
+    {
+        TaskState.AWAITING_APPROVAL,
+    }
+)

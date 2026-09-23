@@ -71,3 +71,8 @@ class ExecutionResult(BaseModel):
         ...,
         description="Human-readable execution result.",
     )
+
+    retryable: bool = Field(
+        default=False,
+        description="Whether the execution failure may be safely retried.",
+    )

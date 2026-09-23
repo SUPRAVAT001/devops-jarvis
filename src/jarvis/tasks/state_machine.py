@@ -75,4 +75,28 @@ class TaskStateMachine:
             previous_state=previous_state,
             reason=reason,
         )
-    
+    def recover_interrupted_tasks(
+        self,
+        *,
+        tenant_id: str | None = None,
+    ) -> list[Task]:
+        """Mark interrupted non-terminal tasks as failed after a crash."""
+        recovery_reason = "Task marked failed during crash recovery."
+        recovered: list[Task] = []
+
+        for task in self._repository.recoverable_tasks(
+            tenant_id=tenant_id,
+        ):
+            previous_state = task.state
+
+            task.mark_failed_during_recovery(recovery_reason)
+
+            self._repository.update(
+                task,
+                previous_state=previous_state,
+                reason=recovery_reason,
+            )
+
+            recovered.append(task)
+
+        return recovered

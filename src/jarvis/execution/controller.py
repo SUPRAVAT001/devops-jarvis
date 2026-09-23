@@ -11,6 +11,11 @@ from jarvis.domain.approval import ApprovalRequest, ApprovalStatus
 from jarvis.domain.execution import ExecutionRequest, ExecutionResult
 from jarvis.domain.policy import PolicyDecisionType
 from jarvis.execution.idempotency import IdempotencyStore
+from jarvis.domain.execution import (
+    ExecutionRequest,
+    ExecutionResult,
+    ExecutionStatus,
+)
 
 
 class ActionExecutor(Protocol):
@@ -50,6 +55,7 @@ class ExecutionController:
     }
 
     MAX_REPLICAS = 5
+    MAX_EXECUTION_ATTEMPTS = 3
 
     IMAGE_TAG_PATTERN = re.compile(
         r"^[A-Za-z0-9_][A-Za-z0-9_.-]{0,127}$"
@@ -88,7 +94,16 @@ class ExecutionController:
         if cached_result is not None:
             return cached_result
 
-        result = self._executor.execute(request.action)
+        result = None
+
+        for attempt in range(self.MAX_EXECUTION_ATTEMPTS):
+            result = self._executor.execute(request.action)
+
+            if result.status == ExecutionStatus.SUCCEEDED:
+                break
+
+            if not result.retryable:
+                break
 
         self._idempotency_store.save(
             request.action.idempotency_key,
@@ -96,7 +111,6 @@ class ExecutionController:
         )
 
         return result
-        
 
     @classmethod
     def _validate_action_type(cls, request: ExecutionRequest) -> None:

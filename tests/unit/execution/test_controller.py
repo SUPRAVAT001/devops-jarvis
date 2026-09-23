@@ -44,6 +44,36 @@ class FailingExecutor(FakeExecutor):
             message="Fake execution failed.",
         )
 
+class RetryingExecutor(FakeExecutor):
+    def execute(self, action: DeploymentAction) -> ExecutionResult:
+        self.calls += 1
+
+        if self.calls < 3:
+            return ExecutionResult(
+                task_id=action.task_id,
+                action_id=action.action_id,
+                status=ExecutionStatus.FAILED,
+                message="Transient execution failure.",
+                retryable=True,
+            )
+
+        return ExecutionResult(
+            task_id=action.task_id,
+            action_id=action.action_id,
+            status=ExecutionStatus.SUCCEEDED,
+            message="Execution succeeded after retry.",
+        )
+class AlwaysRetryableExecutor(FakeExecutor):
+    def execute(self, action: DeploymentAction) -> ExecutionResult:
+        self.calls += 1
+
+        return ExecutionResult(
+            task_id=action.task_id,
+            action_id=action.action_id,
+            status=ExecutionStatus.FAILED,
+            message="Transient execution failure.",
+            retryable=True,
+        )
 
 def make_action(
     tenant_id: str = "tenant-001",
@@ -297,6 +327,46 @@ def test_same_idempotency_key_returns_cached_result():
 
     assert first_result == second_result
     assert executor.calls == 1
+
+
+def test_controller_retries_retryable_execution_failure():
+    executor = RetryingExecutor()
+    controller = make_controller(executor)
+
+    result = controller.execute(make_request())
+
+    assert result.status == ExecutionStatus.SUCCEEDED
+    assert result.message == "Execution succeeded after retry."
+    assert executor.calls == 3
+
+def test_controller_does_not_retry_non_retryable_failure():
+    executor = FailingExecutor()
+    controller = make_controller(executor)
+
+    result = controller.execute(make_request())
+
+    assert result.status == ExecutionStatus.FAILED
+    assert result.retryable is False
+    assert executor.calls == 1
+
+def test_controller_stops_after_max_execution_attempts():
+    executor = RetryingExecutor()
+    controller = make_controller(executor)
+
+    result = controller.execute(make_request())
+
+    assert result.status == ExecutionStatus.SUCCEEDED
+    assert executor.calls == controller.MAX_EXECUTION_ATTEMPTS
+
+def test_controller_bounds_retry_attempts():
+    executor = AlwaysRetryableExecutor()
+    controller = make_controller(executor)
+
+    result = controller.execute(make_request())
+
+    assert result.status == ExecutionStatus.FAILED
+    assert result.retryable is True
+    assert executor.calls == controller.MAX_EXECUTION_ATTEMPTS
 
 
 def test_different_idempotency_keys_can_execute():

@@ -6,6 +6,12 @@ from jarvis.db import session
 from jarvis.db.models import TaskModel, TaskStateTransitionModel
 from jarvis.db.session import SessionLocal
 from jarvis.domain.task import Task, TaskState
+from jarvis.domain.task import (
+    TERMINAL_TASK_STATES,
+    WAITING_TASK_STATES,
+    Task,
+    TaskState,
+)
 
 
 class PostgresTaskRepository:
@@ -69,6 +75,29 @@ class PostgresTaskRepository:
             )
 
             return session.execute(statement).scalar_one_or_none() is not None
+    def recoverable_tasks(
+        self,
+        *,
+        tenant_id: str | None = None,
+    ) -> list[Task]:
+        with SessionLocal() as session:
+            statement = select(TaskModel).where(
+                TaskModel.state.not_in(
+                    {
+                        state.value
+                        for state in TERMINAL_TASK_STATES | WAITING_TASK_STATES
+                    }
+                )
+            )
+
+            if tenant_id is not None:
+                statement = statement.where(
+                    TaskModel.tenant_id == tenant_id,
+                )
+
+            models = session.execute(statement).scalars().all()
+
+            return [self._to_domain(model) for model in models]
 
     def update(
         self,

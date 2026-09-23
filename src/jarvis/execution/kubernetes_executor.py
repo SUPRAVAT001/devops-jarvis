@@ -110,6 +110,7 @@ class KubernetesExecutor:
                     f"({exc.status}): {exc.reason}"
                     f"details: {exc.reason}"
                 ),
+                retryable=exc.status == 409,
             )
 
         except Exception as exc:

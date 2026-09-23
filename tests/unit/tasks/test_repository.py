@@ -99,3 +99,44 @@ def test_task_cannot_be_retrieved_by_wrong_tenant():
             "task-1",
             tenant_id="tenant-2",
         )
+
+def test_recoverable_tasks_excludes_waiting_and_terminal_tasks():
+    repository = InMemoryTaskRepository()
+
+    executing_task = make_task("task-executing")
+    executing_task.state = TaskState.EXECUTING
+    repository.create(executing_task)
+
+    waiting_task = make_task("task-waiting")
+    waiting_task.state = TaskState.AWAITING_APPROVAL
+    repository.create(waiting_task)
+
+    terminal_task = make_task("task-terminal")
+    terminal_task.state = TaskState.CANCELLED
+    repository.create(terminal_task)
+
+    recoverable = repository.recoverable_tasks(
+        tenant_id="tenant-1",
+    )
+
+    assert [task.task_id for task in recoverable] == ["task-executing"]
+
+def test_recoverable_tasks_without_tenant_scope_returns_all_tenants():
+    repository = InMemoryTaskRepository()
+
+    task_a = make_task("task-tenant-a")
+    task_a.tenant_id = "tenant-a"
+    task_a.state = TaskState.EXECUTING
+    repository.create(task_a)
+
+    task_b = make_task("task-tenant-b")
+    task_b.tenant_id = "tenant-b"
+    task_b.state = TaskState.ROLLING_BACK
+    repository.create(task_b)
+
+    recovered = repository.recoverable_tasks()
+
+    assert [task.task_id for task in recovered] == [
+        "task-tenant-a",
+        "task-tenant-b",
+    ]

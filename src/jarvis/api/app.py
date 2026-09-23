@@ -1,7 +1,9 @@
 from uuid import uuid4
+from jarvis.orchestration.service import M1OrchestrationService
+
+from contextlib import asynccontextmanager
 
 from fastapi import Depends, FastAPI, HTTPException, status
-
 from jarvis.api.auth import (
     AuthenticatedContext,
     get_authenticated_context,
@@ -18,26 +20,29 @@ from jarvis.api.schemas import (
     CreateTaskResponse,
     TaskResponse,
 )
+
 from jarvis.audit.repository import PostgresAuditRepository
 from jarvis.domain import intent
 from jarvis.domain.intent import IntentSchema
 from jarvis.llm.base import BaseLLMProvider
-from jarvis.orchestration.service import M1OrchestrationService
 from jarvis.tasks.state_machine import TaskNotFoundError, TaskStateMachine
+
+
+def recover_interrupted_tasks() -> None:
+    get_task_state_machine().recover_interrupted_tasks()
+
+
+@asynccontextmanager
+async def lifespan(app: FastAPI):
+    recover_interrupted_tasks()
+    yield
 
 
 app = FastAPI(
     title="DevOps Jarvis",
     version="0.1.0",
+    lifespan=lifespan,
 )
-from jarvis.api.dependencies import (
-    get_audit_repository,
-    get_intent_provider,
-    get_m1_service,
-    get_task_state_machine,
-)
-from jarvis.orchestration.service import M1OrchestrationService
-
 
 @app.get("/health")
 def health() -> dict[str, str]:

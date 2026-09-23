@@ -1,6 +1,7 @@
 import pytest
 from sqlalchemy import text
 from unittest.mock import patch
+from jarvis.tasks.state_machine import TaskStateMachine
 
 from jarvis.db.session import SessionLocal
 from jarvis.domain.task import Task, TaskState
@@ -8,7 +9,7 @@ from jarvis.tasks.postgres_repository import PostgresTaskRepository
 
 def make_task(task_id: str = "task-pg-1") -> Task :
     return Task(
-        task_id="task-pg-1",
+        task_id=task_id,
         tenant_id="tenant-001",
         user_id="user-1",
     )
@@ -105,6 +106,140 @@ def test_transition_updates_task_and_records_history(repository: PostgresTaskRep
     stored = repository.get(task.task_id, tenant_id=task.tenant_id)
 
     assert stored.state == TaskState.PARSING_INTENT
+
+def test_recoverable_tasks_excludes_waiting_and_terminal_tasks(
+    repository: PostgresTaskRepository,
+):
+    executing_task = make_task("task-executing")
+    repository.create(executing_task)
+    executing_task.transition_to(TaskState.PARSING_INTENT)
+    repository.update(
+        executing_task,
+        previous_state=TaskState.RECEIVED,
+    )
+    executing_task.transition_to(TaskState.INTENT_PARSED)
+    repository.update(
+        executing_task,
+        previous_state=TaskState.PARSING_INTENT,
+    )
+    executing_task.transition_to(TaskState.ASSESSING_REQUEST_RISK)
+    repository.update(
+        executing_task,
+        previous_state=TaskState.INTENT_PARSED,
+    )
+    executing_task.transition_to(TaskState.REQUEST_RISK_ASSESSED)
+    repository.update(
+        executing_task,
+        previous_state=TaskState.ASSESSING_REQUEST_RISK,
+    )
+    executing_task.transition_to(TaskState.PLANNING)
+    repository.update(
+        executing_task,
+        previous_state=TaskState.REQUEST_RISK_ASSESSED,
+    )
+    executing_task.transition_to(TaskState.PLAN_READY)
+    repository.update(
+        executing_task,
+        previous_state=TaskState.PLANNING,
+    )
+    executing_task.transition_to(TaskState.ASSESSING_PLAN_RISK)
+    repository.update(
+        executing_task,
+        previous_state=TaskState.PLAN_READY,
+    )
+    executing_task.transition_to(TaskState.PLAN_RISK_ASSESSED)
+    repository.update(
+        executing_task,
+        previous_state=TaskState.ASSESSING_PLAN_RISK,
+    )
+    executing_task.transition_to(TaskState.CHECKING_POLICY)
+    repository.update(
+        executing_task,
+        previous_state=TaskState.PLAN_RISK_ASSESSED,
+    )
+    executing_task.transition_to(TaskState.POLICY_PASSED)
+    repository.update(
+        executing_task,
+        previous_state=TaskState.CHECKING_POLICY,
+    )
+    executing_task.transition_to(TaskState.EXECUTING)
+    repository.update(
+        executing_task,
+        previous_state=TaskState.POLICY_PASSED,
+    )
+
+    waiting_task = make_task("task-waiting")
+    repository.create(waiting_task)
+    waiting_task.transition_to(TaskState.PARSING_INTENT)
+    repository.update(
+        waiting_task,
+        previous_state=TaskState.RECEIVED,
+    )
+    waiting_task.transition_to(TaskState.INTENT_PARSED)
+    repository.update(
+        waiting_task,
+        previous_state=TaskState.PARSING_INTENT,
+    )
+    waiting_task.transition_to(TaskState.ASSESSING_REQUEST_RISK)
+    repository.update(
+        waiting_task,
+        previous_state=TaskState.INTENT_PARSED,
+    )
+    waiting_task.transition_to(TaskState.REQUEST_RISK_ASSESSED)
+    repository.update(
+        waiting_task,
+        previous_state=TaskState.ASSESSING_REQUEST_RISK,
+    )
+    waiting_task.transition_to(TaskState.PLANNING)
+    repository.update(
+        waiting_task,
+        previous_state=TaskState.REQUEST_RISK_ASSESSED,
+    )
+    waiting_task.transition_to(TaskState.PLAN_READY)
+    repository.update(
+        waiting_task,
+        previous_state=TaskState.PLANNING,
+    )
+    waiting_task.transition_to(TaskState.ASSESSING_PLAN_RISK)
+    repository.update(
+        waiting_task,
+        previous_state=TaskState.PLAN_READY,
+    )
+    waiting_task.transition_to(TaskState.PLAN_RISK_ASSESSED)
+    repository.update(
+        waiting_task,
+        previous_state=TaskState.ASSESSING_PLAN_RISK,
+    )
+    waiting_task.transition_to(TaskState.CHECKING_POLICY)
+    repository.update(
+        waiting_task,
+        previous_state=TaskState.PLAN_RISK_ASSESSED,
+    )
+    waiting_task.transition_to(TaskState.POLICY_PASSED)
+    repository.update(
+        waiting_task,
+        previous_state=TaskState.CHECKING_POLICY,
+    )
+    waiting_task.transition_to(TaskState.AWAITING_APPROVAL)
+    repository.update(
+        waiting_task,
+        previous_state=TaskState.POLICY_PASSED,
+    )
+
+    terminal_task = make_task("task-terminal")
+    repository.create(terminal_task)
+    terminal_task.transition_to(TaskState.CANCELLED)
+    repository.update(
+        terminal_task,
+        previous_state=TaskState.RECEIVED,
+    )
+
+    recoverable = repository.recoverable_tasks(
+        tenant_id="tenant-001",
+    )
+
+    assert [task.task_id for task in recoverable] == ["task-executing"]
+
 def test_transition_is_atomic_when_history_insert_fails(repository: PostgresTaskRepository):
     task = make_task()
     repository.create(task)
@@ -124,3 +259,128 @@ def test_transition_is_atomic_when_history_insert_fails(repository: PostgresTask
     stored = repository.get(task.task_id, tenant_id=task.tenant_id)
 
     assert stored.state == TaskState.RECEIVED
+
+def test_crash_recovery_records_failure_transition(
+    repository: PostgresTaskRepository,
+):
+    task = make_task("task-recovery-history")
+    repository.create(task)
+
+    task.transition_to(TaskState.PARSING_INTENT)
+    repository.update(
+        task,
+        previous_state=TaskState.RECEIVED,
+    )
+
+    task.transition_to(TaskState.INTENT_PARSED)
+    repository.update(
+        task,
+        previous_state=TaskState.PARSING_INTENT,
+    )
+
+    task.transition_to(TaskState.ASSESSING_REQUEST_RISK)
+    repository.update(
+        task,
+        previous_state=TaskState.INTENT_PARSED,
+    )
+
+    task.transition_to(TaskState.REQUEST_RISK_ASSESSED)
+    repository.update(
+        task,
+        previous_state=TaskState.ASSESSING_REQUEST_RISK,
+    )
+
+    task.transition_to(TaskState.PLANNING)
+    repository.update(
+        task,
+        previous_state=TaskState.REQUEST_RISK_ASSESSED,
+    )
+
+    task.transition_to(TaskState.PLAN_READY)
+    repository.update(
+        task,
+        previous_state=TaskState.PLANNING,
+    )
+
+    task.transition_to(TaskState.ASSESSING_PLAN_RISK)
+    repository.update(
+        task,
+        previous_state=TaskState.PLAN_READY,
+    )
+
+    task.transition_to(TaskState.PLAN_RISK_ASSESSED)
+    repository.update(
+        task,
+        previous_state=TaskState.ASSESSING_PLAN_RISK,
+    )
+
+    task.transition_to(TaskState.CHECKING_POLICY)
+    repository.update(
+        task,
+        previous_state=TaskState.PLAN_RISK_ASSESSED,
+    )
+
+    task.transition_to(TaskState.POLICY_PASSED)
+    repository.update(
+        task,
+        previous_state=TaskState.CHECKING_POLICY,
+    )
+
+    task.transition_to(TaskState.EXECUTING)
+    repository.update(
+        task,
+        previous_state=TaskState.POLICY_PASSED,
+    )
+
+    recovery_reason = "Task marked failed during crash recovery."
+    previous_state = task.state
+
+    task.mark_failed_during_recovery(recovery_reason)
+
+    repository.update(
+        task,
+        previous_state=previous_state,
+        reason=recovery_reason,
+    )
+
+    stored = repository.get(
+        task.task_id,
+        tenant_id=task.tenant_id,
+    )
+
+    assert stored.state == TaskState.FAILED
+    assert stored.error == recovery_reason
+
+def test_state_machine_recovers_interrupted_postgres_task(
+    repository: PostgresTaskRepository,
+):
+    state_machine = TaskStateMachine(repository=repository)
+
+    task = state_machine.create_task(
+        task_id="task-pg-recovery",
+        tenant_id="tenant-001",
+        user_id="user-1",
+    )
+
+    # Simulate a task that was interrupted during execution.
+    task.state = TaskState.EXECUTING
+    repository.update(
+        task,
+        previous_state=TaskState.RECEIVED,
+    )
+
+    recovered = state_machine.recover_interrupted_tasks(
+        tenant_id="tenant-001",
+    )
+
+    assert [item.task_id for item in recovered] == [
+        "task-pg-recovery",
+    ]
+
+    stored = repository.get(
+        "task-pg-recovery",
+        tenant_id="tenant-001",
+    )
+
+    assert stored.state == TaskState.FAILED
+    assert stored.error == "Task marked failed during crash recovery."

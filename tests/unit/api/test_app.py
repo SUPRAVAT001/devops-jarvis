@@ -183,3 +183,18 @@ def test_get_task_cannot_cross_tenant_boundary(
 
     assert response.status_code == 404
     assert response.json() == {"detail": "Task not found."}
+
+def test_application_startup_recovers_interrupted_tasks(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    recovery_calls: list[str] = []
+
+    monkeypatch.setattr(
+        "jarvis.api.app.recover_interrupted_tasks",
+        lambda: recovery_calls.append("called"),
+    )
+
+    with TestClient(app):
+        pass
+
+    assert recovery_calls == ["called"]

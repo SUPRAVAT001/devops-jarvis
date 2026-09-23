@@ -1,7 +1,12 @@
 from typing import Protocol
 
-from jarvis.domain.task import Task,TaskState
-
+from jarvis.domain.task import WAITING_TASK_STATES, Task,TaskState
+from jarvis.domain.task import (
+    TERMINAL_TASK_STATES,
+    WAITING_TASK_STATES,
+    Task,
+    TaskState,
+)
 
 class TaskRepository(Protocol):
     """Storage contract for Jarvis tasks."""
@@ -23,7 +28,12 @@ class TaskRepository(Protocol):
         reason: str | None = None,
     ) -> Task:
         ...
-
+    def recoverable_tasks(
+        self,
+        *,
+        tenant_id: str | None = None,
+    ) -> list[Task]:
+        ...
 class InMemoryTaskRepository:
     """In-memory task repository used by M1 tests and local development."""
 
@@ -66,3 +76,16 @@ class InMemoryTaskRepository:
 
         self._tasks[task.task_id] = task
         return task
+
+    def recoverable_tasks(
+        self,
+        *,
+        tenant_id: str | None = None,
+    ) -> list[Task]:
+        return [
+            task
+            for task in self._tasks.values()
+            if task.state not in TERMINAL_TASK_STATES
+            and task.state not in WAITING_TASK_STATES
+            and (tenant_id is None or task.tenant_id == tenant_id)
+        ]

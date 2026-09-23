@@ -290,6 +290,41 @@ def test_executor_returns_failed_when_patch_fails(mock_load_config):
     assert result.status == ExecutionStatus.FAILED
     assert "Kubernetes API error" in result.message
     assert "500" in result.message
+
+@patch(
+    "jarvis.execution.kubernetes_executor.config.load_kube_config"
+)
+def test_executor_marks_conflict_as_retryable(mock_load_config):
+    rollback_state_store = InMemoryRollbackStateStore()
+    executor = KubernetesExecutor(
+        rollback_state_store=rollback_state_store,
+    )
+
+    executor._core_api = MagicMock()
+    executor._apps_api = MagicMock()
+
+    existing_deployment = mock_ready_deployment()
+    existing_deployment.to_dict.return_value = {
+        "metadata": {
+            "name": "jarvis-demo",
+        },
+    }
+
+    executor._apps_api.read_namespaced_deployment.return_value = (
+        existing_deployment
+    )
+
+    executor._apps_api.patch_namespaced_deployment.side_effect = (
+        ApiException(status=409, reason="Conflict")
+    )
+
+    result = executor.execute(make_action())
+
+    assert result.status == ExecutionStatus.FAILED
+    assert result.retryable is True
+    assert "409" in result.message
+
+
 @patch(
     "jarvis.execution.kubernetes_executor.config.load_kube_config"
 )
