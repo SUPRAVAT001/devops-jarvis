@@ -76,3 +76,7 @@ class ExecutionResult(BaseModel):
         default=False,
         description="Whether the execution failure may be safely retried.",
     )
+    timed_out: bool = Field(
+        default=False,
+        description="Whether execution ended because it exceeded its timeout.",
+    ) 

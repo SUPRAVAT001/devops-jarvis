@@ -229,6 +229,73 @@ def test_failed_execution_triggers_rollback():
 
     assert task.state == TaskState.ROLLED_BACK
 
+def test_execution_timeout_transitions_to_timeout_before_rollback():
+    executor = MagicMock()
+
+    timed_out_forward = ExecutionResult(
+        task_id="request-123",
+        action_id="request-123-deployment",
+        status=ExecutionStatus.FAILED,
+        message="Execution timed out.",
+        timed_out=True,
+    )
+
+    successful_rollback = ExecutionResult(
+        task_id="request-123",
+        action_id="request-123-deployment-rollback",
+        status=ExecutionStatus.SUCCEEDED,
+        message="Deployment restored successfully.",
+    )
+
+    executor.execute.side_effect = [
+        timed_out_forward,
+        successful_rollback,
+    ]
+
+    task_state_machine = TaskStateMachine()
+    transitions = []
+
+    original_transition = task_state_machine.transition
+
+    def recording_transition(
+        task_id,
+        new_state,
+        *,
+        tenant_id,
+        reason=None,
+    ):
+        transitions.append(new_state)
+        return original_transition(
+            task_id,
+            new_state,
+            tenant_id=tenant_id,
+            reason=reason,
+        )
+
+    task_state_machine.transition = recording_transition
+
+    service = make_service(
+        executor,
+        task_state_machine,
+    )
+
+    result = service.process(make_intent())
+
+    assert result.execution == successful_rollback
+    assert executor.execute.call_count == 2
+
+    task = task_state_machine.get_task(
+        result.intent.request_id,
+        tenant_id=result.intent.tenant_id,
+    )
+
+    assert task.state == TaskState.ROLLED_BACK
+    assert TaskState.EXECUTION_TIMED_OUT in transitions
+    assert TaskState.ROLLING_BACK in transitions
+    assert transitions.index(TaskState.EXECUTION_TIMED_OUT) < transitions.index(
+        TaskState.ROLLING_BACK
+    )
+
 def test_failed_execution_marks_rollback_failed_when_rollback_fails():
     executor = MagicMock()
 

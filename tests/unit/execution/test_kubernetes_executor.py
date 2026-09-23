@@ -324,6 +324,33 @@ def test_executor_marks_conflict_as_retryable(mock_load_config):
     assert result.retryable is True
     assert "409" in result.message
 
+@patch(
+    "jarvis.execution.kubernetes_executor.config.load_kube_config"
+)
+def test_executor_marks_readiness_timeout_as_timed_out(mock_load_config):
+    rollback_state_store = InMemoryRollbackStateStore()
+    executor = KubernetesExecutor(
+        rollback_state_store=rollback_state_store,
+    )
+
+    executor._core_api = MagicMock()
+    executor._apps_api = MagicMock()
+
+    executor._core_api.read_namespace.return_value = MagicMock()
+
+    executor._apps_api.read_namespaced_deployment.side_effect = (
+        ApiException(status=404, reason="Not Found")
+    )
+
+    executor._wait_for_readiness = MagicMock(
+        side_effect=TimeoutError("Deployment did not become ready.")
+    )
+    action=make_action()
+    result = executor.execute(action)
+
+    assert result.status == ExecutionStatus.FAILED
+    assert result.timed_out is True
+    assert result.retryable is False
 
 @patch(
     "jarvis.execution.kubernetes_executor.config.load_kube_config"

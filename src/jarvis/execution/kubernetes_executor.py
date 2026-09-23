@@ -113,6 +113,15 @@ class KubernetesExecutor:
                 retryable=exc.status == 409,
             )
 
+        except TimeoutError as exc:
+            return ExecutionResult(
+                task_id=action.task_id,
+                action_id=action.action_id,
+                status=ExecutionStatus.FAILED,
+                message=f"Kubernetes execution timed out: {exc}",
+                timed_out=True,
+            )
+
         except Exception as exc:
             return ExecutionResult(
                 task_id=action.task_id,
@@ -120,7 +129,6 @@ class KubernetesExecutor:
                 status=ExecutionStatus.FAILED,
                 message=f"Kubernetes execution failed: {exc}",
             )
-
     def _execute_rollback(
         self,
         action: RollbackAction,

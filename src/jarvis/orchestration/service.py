@@ -1,5 +1,6 @@
 from dataclasses import dataclass
 from jarvis.approval.service import ApprovalService
+from jarvis.domain import actions, intent
 from jarvis.domain.approval import ApprovalRequest
 from jarvis.domain.execution import (
     ExecutionRequest,
@@ -308,19 +309,33 @@ class M1OrchestrationService:
             execution_request
         )
 
-        self._task_state_machine.transition(
-            intent.request_id,
-            TaskState.VERIFYING,
-            tenant_id=intent.tenant_id,
-        )
-
         if execution.status == ExecutionStatus.SUCCEEDED:
+            self._task_state_machine.transition(
+                intent.request_id,
+                TaskState.VERIFYING,
+                tenant_id=intent.tenant_id,
+            )
+
             self._task_state_machine.transition(
                 intent.request_id,
                 TaskState.SUCCESS,
                 tenant_id=intent.tenant_id,
             )
+
         else:
+            if execution.timed_out:
+                self._task_state_machine.transition(
+                    intent.request_id,
+                    TaskState.EXECUTION_TIMED_OUT,
+                    tenant_id=intent.tenant_id,
+                )
+            else:
+                self._task_state_machine.transition(
+                    intent.request_id,
+                    TaskState.VERIFYING,
+                    tenant_id=intent.tenant_id,
+                )
+
             self._task_state_machine.transition(
                 intent.request_id,
                 TaskState.ROLLING_BACK,
