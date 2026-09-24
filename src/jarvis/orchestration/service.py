@@ -359,6 +359,12 @@ class M1OrchestrationService:
                     TaskState.ROLLED_BACK,
                     tenant_id=intent.tenant_id,
                 )
+            elif rollback_execution.timed_out:
+                self._task_state_machine.transition(
+                    intent.request_id,
+                    TaskState.ROLLBACK_TIMED_OUT,
+                    tenant_id=intent.tenant_id,
+                )
             else:
                 self._task_state_machine.transition(
                     intent.request_id,
@@ -367,7 +373,6 @@ class M1OrchestrationService:
                 )
 
             execution = rollback_execution
-
         return OrchestrationResult(
             intent=intent,
             actions=actions,

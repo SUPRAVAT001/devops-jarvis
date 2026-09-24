@@ -18,7 +18,6 @@ def clean_database():
     with SessionLocal() as session:
         session.execute(text("TRUNCATE TABLE rollback_states CASCADE"))
         session.commit()
-
     yield
 
     with SessionLocal() as session:

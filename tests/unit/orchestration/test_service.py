@@ -257,6 +257,8 @@ def test_execution_timeout_transitions_to_timeout_before_rollback():
 
     original_transition = task_state_machine.transition
 
+
+
     def recording_transition(
         task_id,
         new_state,
@@ -295,6 +297,48 @@ def test_execution_timeout_transitions_to_timeout_before_rollback():
     assert transitions.index(TaskState.EXECUTION_TIMED_OUT) < transitions.index(
         TaskState.ROLLING_BACK
     )
+
+def test_rollback_timeout_marks_task_as_rollback_timed_out():
+    executor = MagicMock()
+
+    failed_forward = ExecutionResult(
+        task_id="request-123",
+        action_id="request-123-deployment",
+        status=ExecutionStatus.FAILED,
+        message="Execution failed.",
+    )
+
+    timed_out_rollback = ExecutionResult(
+        task_id="request-123",
+        action_id="request-123-deployment-rollback",
+        status=ExecutionStatus.FAILED,
+        message="Rollback timed out.",
+        timed_out=True,
+    )
+
+    executor.execute.side_effect = [
+        failed_forward,
+        timed_out_rollback,
+    ]
+
+    task_state_machine = TaskStateMachine()
+
+    service = make_service(
+        executor,
+        task_state_machine,
+    )
+
+    result = service.process(make_intent())
+
+    assert result.execution == timed_out_rollback
+    assert executor.execute.call_count == 2
+
+    task = task_state_machine.get_task(
+        result.intent.request_id,
+        tenant_id=result.intent.tenant_id,
+    )
+
+    assert task.state == TaskState.ROLLBACK_TIMED_OUT
 
 def test_failed_execution_marks_rollback_failed_when_rollback_fails():
     executor = MagicMock()
