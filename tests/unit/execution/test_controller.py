@@ -10,6 +10,7 @@ from jarvis.domain.execution import (
     ExecutionResult,
     ExecutionStatus,
 )
+from unittest.mock import patch
 from jarvis.domain.policy import PolicyDecision, PolicyDecisionType
 from jarvis.execution.controller import ExecutionController
 from jarvis.domain.actions import (
@@ -367,6 +368,21 @@ def test_controller_bounds_retry_attempts():
     assert result.status == ExecutionStatus.FAILED
     assert result.retryable is True
     assert executor.calls == controller.MAX_EXECUTION_ATTEMPTS
+
+def test_controller_stops_retries_when_execution_deadline_expires():
+    executor = AlwaysRetryableExecutor()
+    controller = make_controller(executor)
+
+    clock = iter([0.0, 0.0, 601.0])
+    with patch(
+        "jarvis.execution.controller.time.monotonic",
+        side_effect=lambda: next(clock),
+    ):
+        result = controller.execute(make_request())
+
+    assert result.status == ExecutionStatus.FAILED
+    assert result.retryable is True
+    assert executor.calls == 1
 
 
 def test_different_idempotency_keys_can_execute():

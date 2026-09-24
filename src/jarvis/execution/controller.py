@@ -1,5 +1,6 @@
 from typing import Protocol
 import re
+import time
 
 from aiohttp import request
 from jarvis.domain.task import TaskState
@@ -56,6 +57,7 @@ class ExecutionController:
 
     MAX_REPLICAS = 5
     MAX_EXECUTION_ATTEMPTS = 3
+    EXECUTION_TIMEOUT_SECONDS = 600
 
     IMAGE_TAG_PATTERN = re.compile(
         r"^[A-Za-z0-9_][A-Za-z0-9_.-]{0,127}$"
@@ -95,14 +97,23 @@ class ExecutionController:
             return cached_result
 
         result = None
+        execution_deadline = (
+            time.monotonic() + self.EXECUTION_TIMEOUT_SECONDS
+        )
 
         for attempt in range(self.MAX_EXECUTION_ATTEMPTS):
+            if time.monotonic() >= execution_deadline:
+                break
+
             result = self._executor.execute(request.action)
 
             if result.status == ExecutionStatus.SUCCEEDED:
                 break
 
             if not result.retryable:
+                break
+
+            if time.monotonic() >= execution_deadline:
                 break
 
         self._idempotency_store.save(
