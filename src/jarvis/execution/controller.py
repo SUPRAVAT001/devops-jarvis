@@ -82,19 +82,20 @@ class ExecutionController:
         self._validate_action_type(request)
         self._validate_tenant(request)
         self._validate_task(request)
-        self._validate_task_state(request)
         self._validate_target(request)
         self._validate_resources(request)
-        self._validate_policy(request)
-        
-        
-        self._validate_approval(request, approval)
+
         cached_result = self._idempotency_store.get(
-            request.action.idempotency_key
+            request.action.idempotency_key,
+            tenant_id=request.tenant_id,
         )
 
         if cached_result is not None:
             return cached_result
+
+        self._validate_task_state(request)
+        self._validate_policy(request)
+        self._validate_approval(request, approval)
 
         result = None
         execution_deadline = (
@@ -119,6 +120,7 @@ class ExecutionController:
         self._idempotency_store.save(
             request.action.idempotency_key,
             result,
+            tenant_id=request.tenant_id,
         )
 
         return result

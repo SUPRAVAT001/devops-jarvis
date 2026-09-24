@@ -136,3 +136,43 @@ class RollbackStateModel(Base):
         DateTime(timezone=True),
         nullable=False,
     )
+
+class IdempotencyRecordModel(Base):
+    """Persistent execution result used to prevent duplicate actions."""
+
+    __tablename__ = "idempotency_records"
+
+    tenant_id: Mapped[str] = mapped_column(
+        String(36),
+        primary_key=True,
+    )
+
+    idempotency_key: Mapped[str] = mapped_column(
+        String(255),
+        primary_key=True,
+    )
+
+    task_id: Mapped[str] = mapped_column(
+        String(36),
+        nullable=False,
+    )
+
+    action_id: Mapped[str] = mapped_column(
+        String(36),
+        nullable=False,
+    )
+
+    action_type: Mapped[str] = mapped_column(
+        String(100),
+        nullable=False,
+    )
+
+    result: Mapped[dict] = mapped_column(
+        JSON,
+        nullable=False,
+    )
+
+    created_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True),
+        nullable=False,
+    )
