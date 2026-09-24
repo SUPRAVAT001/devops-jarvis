@@ -9,9 +9,9 @@ from jarvis.risk.engine import RiskEngine
 from jarvis.tasks.postgres_repository import PostgresTaskRepository
 from jarvis.tasks.state_machine import TaskStateMachine
 from jarvis.execution.simulation import SimulationService
-from jarvis.execution.rollback_state import InMemoryRollbackStateStore
+from jarvis.execution.postgres_rollback_state import PostgresRollbackStateStore
 def create_m1_service() -> M1OrchestrationService:
-    rollback_state_store = InMemoryRollbackStateStore()
+    rollback_state_store = PostgresRollbackStateStore()
     executor = KubernetesExecutor(
         rollback_state_store=rollback_state_store,
     )

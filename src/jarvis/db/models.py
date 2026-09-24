@@ -1,5 +1,6 @@
 from datetime import datetime
 from uuid import uuid4
+from sqlalchemy import JSON
 
 from sqlalchemy import DateTime, ForeignKey, Integer, String, Text
 from sqlalchemy.orm import DeclarativeBase, Mapped, mapped_column
@@ -98,6 +99,36 @@ class TaskStateTransitionModel(Base):
 
     reason: Mapped[str | None] = mapped_column(
         Text,
+        nullable=True,
+    )
+
+    created_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True),
+        nullable=False,
+    )
+
+class RollbackStateModel(Base):
+    """Persistent pre-execution state used for deterministic rollback."""
+
+    __tablename__ = "rollback_states"
+
+    state_ref: Mapped[str] = mapped_column(
+        String(255),
+        primary_key=True,
+    )
+
+    tenant_id: Mapped[str] = mapped_column(
+        String(36),
+        nullable=False,
+        index=True,
+    )
+
+    workload_existed: Mapped[bool] = mapped_column(
+        nullable=False,
+    )
+
+    deployment: Mapped[dict | None] = mapped_column(
+        JSON,
         nullable=True,
     )
 

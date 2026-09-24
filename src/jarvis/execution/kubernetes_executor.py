@@ -48,11 +48,12 @@ class KubernetesExecutor:
                 self._rollback_state_store.save(
                     RollbackState(
                         state_ref=(
-                            f"{action.task_id}:{action.action_id}:rollback-state"
+                            f"{action.task_id}:{action.action_id}:{action.tenant_id}:rollback-state"
                         ),
                         workload_existed=True,
                         deployment=existing_deployment.to_dict(),
-                    )
+                    ),
+                    tenant_id=action.tenant_id,
                 )
 
                 self._apps_api.patch_namespaced_deployment(
@@ -71,11 +72,13 @@ class KubernetesExecutor:
                 self._rollback_state_store.save(
                     RollbackState(
                         state_ref=(
-                            f"{action.task_id}:{action.action_id}:rollback-state"
+                            f"{action.task_id}:{action.action_id}:{action.tenant_id}:rollback-state"
                         ),
                         workload_existed=False,
                         deployment=None,
-                    )
+                    ),
+                    tenant_id=action.tenant_id,
+                    
                 )
 
                 self._apps_api.create_namespaced_deployment(
@@ -138,7 +141,8 @@ class KubernetesExecutor:
             self._validate_namespace(action)
 
             rollback_state = self._rollback_state_store.get(
-                action.rollback_state_ref
+                action.rollback_state_ref,
+                tenant_id=action.tenant_id,
             )
 
             if rollback_state is None:

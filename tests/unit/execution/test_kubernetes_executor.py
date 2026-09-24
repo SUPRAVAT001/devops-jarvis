@@ -59,12 +59,13 @@ def test_executor_creates_deployment(mock_load_config):
     assert "created successfully" in result.message
 
     rollback_state = rollback_state_store.get(
-        f"{action.task_id}:{action.action_id}:rollback-state"
+        f"{action.task_id}:{action.action_id}:{action.tenant_id}:rollback-state",
+        tenant_id=action.tenant_id
     )
 
     assert rollback_state is not None
     assert rollback_state.state_ref == (
-        f"{action.task_id}:{action.action_id}:rollback-state"
+        f"{action.task_id}:{action.action_id}:{action.tenant_id}:rollback-state"
     )
     assert rollback_state.workload_existed is False
     assert rollback_state.deployment is None
@@ -103,12 +104,13 @@ def test_executor_captures_existing_deployment_before_patch(mock_load_config):
     assert result.status == ExecutionStatus.SUCCEEDED
 
     rollback_state = rollback_state_store.get(
-        f"{action.task_id}:{action.action_id}:rollback-state"
+        f"{action.task_id}:{action.action_id}:{action.tenant_id}:rollback-state",
+        tenant_id=action.tenant_id
     )
 
     assert rollback_state is not None
     assert rollback_state.state_ref == (
-        f"{action.task_id}:{action.action_id}:rollback-state"
+        f"{action.task_id}:{action.action_id}:{action.tenant_id}:rollback-state"
     )
     assert rollback_state.workload_existed is True
     assert rollback_state.deployment == {
@@ -532,12 +534,13 @@ def test_executor_captures_existing_deployment_before_patch(mock_load_config):
     assert result.status == ExecutionStatus.SUCCEEDED, result.message
 
     rollback_state = rollback_state_store.get(
-        f"{action.task_id}:{action.action_id}:rollback-state"
+        f"{action.task_id}:{action.action_id}:{action.tenant_id}:rollback-state",
+        tenant_id=action.tenant_id
     )
 
     assert rollback_state is not None
     assert rollback_state.state_ref == (
-        f"{action.task_id}:{action.action_id}:rollback-state"
+        f"{action.task_id}:{action.action_id}:{action.tenant_id}:rollback-state"
     )
     assert rollback_state.workload_existed is True
     assert rollback_state.deployment == {
@@ -566,14 +569,15 @@ def test_executor_restores_existing_deployment_on_rollback(mock_load_config):
         },
     }
 
-    state_ref = "task-001:action-001:rollback-state"
+    state_ref = "task-001:action-001:tenant-001:rollback-state"
 
     rollback_state_store.save(
         RollbackState(
             state_ref=state_ref,
             workload_existed=True,
             deployment=original_deployment,
-        )
+        ),
+        tenant_id="tenant-001",
     )
 
     action = RollbackAction(
@@ -612,14 +616,15 @@ def test_executor_deletes_new_deployment_on_rollback(mock_load_config):
 
     executor._apps_api = MagicMock()
 
-    state_ref = "task-001:action-001:rollback-state"
+    state_ref = "task-001:action-001:tenant-001:rollback-state"
 
     rollback_state_store.save(
         RollbackState(
             state_ref=state_ref,
             workload_existed=False,
-            deployment=None,
-        )
+            deployment=None,  # No previous deployment
+        ),
+        tenant_id="tenant-001",
     )
 
     action = RollbackAction(
@@ -692,14 +697,15 @@ def test_executor_rejects_rollback_when_snapshot_is_missing(
 
     executor._apps_api = MagicMock()
 
-    state_ref = "task-001:action-001:rollback-state"
+    state_ref = "task-001:action-001:tenant-001:rollback-state"
 
     rollback_state_store.save(
         RollbackState(
             state_ref=state_ref,
             workload_existed=True,
-            deployment=None,
-        )
+            deployment=None,  # Simulate missing snapshot
+        ),
+        tenant_id="tenant-001",
     )
 
     action = RollbackAction(
