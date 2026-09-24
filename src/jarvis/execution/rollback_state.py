@@ -4,7 +4,6 @@ from jarvis.domain.rollback import RollbackState
 
 
 class RollbackStateStore(Protocol):
-    
     """Storage interface for pre-execution rollback state."""
 
     def get(

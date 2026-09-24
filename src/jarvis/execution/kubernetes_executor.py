@@ -78,7 +78,6 @@ class KubernetesExecutor:
                         deployment=None,
                     ),
                     tenant_id=action.tenant_id,
-                    
                 )
 
                 self._apps_api.create_namespaced_deployment(
