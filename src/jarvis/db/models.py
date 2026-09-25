@@ -158,7 +158,7 @@ class IdempotencyRecordModel(Base):
     )
 
     action_id: Mapped[str] = mapped_column(
-        String(36),
+        String(255),
         nullable=False,
     )
 

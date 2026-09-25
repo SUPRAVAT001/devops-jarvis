@@ -1,6 +1,6 @@
 from jarvis.approval.service import ApprovalService
+from jarvis.execution.postgres_idempotency import PostgresIdempotencyStore
 from jarvis.execution.controller import ExecutionController
-from jarvis.execution.idempotency import InMemoryIdempotencyStore
 from jarvis.execution.kubernetes_executor import KubernetesExecutor
 from jarvis.orchestration.service import M1OrchestrationService
 from jarvis.planning.planner import DeterministicPlanner
@@ -25,7 +25,7 @@ def create_m1_service() -> M1OrchestrationService:
 
     controller = ExecutionController(
         executor,
-        idempotency_store=InMemoryIdempotencyStore(),
+        idempotency_store=PostgresIdempotencyStore(),
         task_repository=task_repository,
     )
 
