@@ -11,6 +11,7 @@ from jarvis.domain.execution import (
     ExecutionStatus,
 )
 from unittest.mock import patch
+from datetime import datetime, timedelta, timezone
 from jarvis.domain.policy import PolicyDecision, PolicyDecisionType
 from jarvis.execution.controller import ExecutionController
 from jarvis.domain.actions import (
@@ -225,6 +226,7 @@ def test_approved_request_can_execute():
         requester_id="user-001",
         reason="Approved test operation.",
         status=ApprovalStatus.APPROVED,
+        expires_at=datetime.now(timezone.utc) + timedelta(hours=4),
     )
 
     result = controller.execute(
@@ -252,6 +254,7 @@ def test_wrong_approval_task_is_rejected():
         requester_id="user-001",
         reason="Wrong task.",
         status=ApprovalStatus.APPROVED,
+        expires_at=datetime.now(timezone.utc) + timedelta(hours=4),
     )
 
     with pytest.raises(ValueError, match="task"):
@@ -279,6 +282,7 @@ def test_wrong_approval_action_is_rejected():
         requester_id="user-001",
         reason="Wrong action.",
         status=ApprovalStatus.APPROVED,
+        expires_at=datetime.now(timezone.utc) + timedelta(hours=4),
     )
 
     with pytest.raises(ValueError, match="action"):

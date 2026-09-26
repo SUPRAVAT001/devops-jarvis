@@ -10,6 +10,7 @@ class ApprovalStatus(StrEnum):
     PENDING = "pending"
     APPROVED = "approved"
     REJECTED = "rejected"
+    EXPIRED = "expired"
 
 
 class ApprovalRequest(BaseModel):
@@ -54,6 +55,11 @@ class ApprovalRequest(BaseModel):
     status: ApprovalStatus = Field(
         default=ApprovalStatus.PENDING,
         description="Current approval lifecycle state.",
+    )
+
+    expires_at: datetime = Field(
+        ...,
+        description="Time after which the approval request can no longer be decided.",
     )
 
 

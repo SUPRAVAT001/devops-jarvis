@@ -17,6 +17,7 @@ def create_pending_approval(service: ApprovalService):
         tenant_id="tenant-001",
         requester_id="user-001",
         reason="Production deployment requires approval.",
+       
     )
 
 
@@ -28,6 +29,7 @@ def test_create_request_starts_pending():
     assert approval.status == ApprovalStatus.PENDING
     assert approval.task_id == "task-001"
     assert approval.action_id == "action-001"
+    tenant_id="tenant-001",
 
 
 def test_pending_request_can_be_approved():
@@ -38,6 +40,7 @@ def test_pending_request_can_be_approved():
         approval_id=approval.approval_id,
         approver_id="admin-001",
         comment="Reviewed and approved.",
+        tenant_id="tenant-001",
     )
 
     assert result.status == ApprovalStatus.APPROVED
@@ -51,6 +54,7 @@ def test_pending_request_can_be_rejected():
         approval_id=approval.approval_id,
         approver_id="admin-001",
         comment="Change needs further review.",
+        tenant_id="tenant-001",
     )
 
     assert result.status == ApprovalStatus.REJECTED
@@ -63,12 +67,14 @@ def test_approved_request_cannot_be_rejected():
     service.approve(
         approval_id=approval.approval_id,
         approver_id="admin-001",
+        tenant_id="tenant-001",
     )
 
     with pytest.raises(ValueError, match="not pending"):
         service.reject(
             approval_id=approval.approval_id,
             approver_id="admin-002",
+            tenant_id="tenant-001",
         )
 
 
@@ -79,12 +85,14 @@ def test_rejected_request_cannot_be_approved():
     service.reject(
         approval_id=approval.approval_id,
         approver_id="admin-001",
+        tenant_id="tenant-001",
     )
 
     with pytest.raises(ValueError, match="not pending"):
         service.approve(
             approval_id=approval.approval_id,
             approver_id="admin-002",
+            tenant_id="tenant-001",
         )
 
 
@@ -95,6 +103,7 @@ def test_unknown_approval_cannot_be_approved():
         service.approve(
             approval_id="does-not-exist",
             approver_id="admin-001",
+            tenant_id="tenant-001",
         )
 
 
@@ -102,7 +111,10 @@ def test_get_returns_existing_approval():
     service = make_service()
     approval = create_pending_approval(service)
 
-    result = service.get(approval.approval_id)
+    result = service.get(
+        approval.approval_id,
+        tenant_id="tenant-001",
+    )
 
     assert result.approval_id == approval.approval_id
 
@@ -111,4 +123,40 @@ def test_get_unknown_approval_raises_key_error():
     service = make_service()
 
     with pytest.raises(KeyError):
-        service.get("does-not-exist")
+        service.get(
+            "does-not-exist",
+            tenant_id="tenant-001",
+        )
+def test_expired_request_cannot_be_approved():
+    service = make_service()
+    approval = create_pending_approval(service)
+
+    approval.expires_at = approval.expires_at.replace(
+        year=approval.expires_at.year - 1
+    )
+
+    with pytest.raises(ValueError, match="expired"):
+        service.approve(
+            approval_id=approval.approval_id,
+            approver_id="admin-001",
+            tenant_id="tenant-001",
+        )
+
+    assert approval.status == ApprovalStatus.EXPIRED
+
+def test_expired_request_cannot_be_rejected():
+    service = make_service()
+    approval = create_pending_approval(service)
+
+    approval.expires_at = approval.expires_at.replace(
+        year=approval.expires_at.year - 1
+    )
+
+    with pytest.raises(ValueError, match="expired"):
+        service.reject(
+            approval_id=approval.approval_id,
+            approver_id="admin-001",
+            tenant_id="tenant-001",
+        )
+
+    assert approval.status == ApprovalStatus.EXPIRED

@@ -176,3 +176,70 @@ class IdempotencyRecordModel(Base):
         DateTime(timezone=True),
         nullable=False,
     )
+
+class ApprovalModel(Base):
+    """Persistent human approval request."""
+
+    __tablename__ = "approvals"
+
+    approval_id: Mapped[str] = mapped_column(
+        String(255),
+        primary_key=True,
+    )
+
+    task_id: Mapped[str] = mapped_column(
+        String(36),
+        nullable=False,
+        index=True,
+    )
+
+    action_id: Mapped[str] = mapped_column(
+        String(255),
+        nullable=False,
+    )
+
+    tenant_id: Mapped[str] = mapped_column(
+        String(36),
+        nullable=False,
+        index=True,
+    )
+
+    requester_id: Mapped[str] = mapped_column(
+        String(255),
+        nullable=False,
+    )
+
+    reason: Mapped[str] = mapped_column(
+        Text,
+        nullable=False,
+    )
+
+    status: Mapped[str] = mapped_column(
+        String(20),
+        nullable=False,
+    )
+
+    expires_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True),
+        nullable=False,
+    )
+
+    created_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True),
+        nullable=False,
+    )
+
+    decided_at: Mapped[datetime | None] = mapped_column(
+        DateTime(timezone=True),
+        nullable=True,
+    )
+
+    approver_id: Mapped[str | None] = mapped_column(
+        String(255),
+        nullable=True,
+    )
+
+    decision_comment: Mapped[str | None] = mapped_column(
+        Text,
+        nullable=True,
+    )

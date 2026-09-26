@@ -6,6 +6,7 @@ from jarvis.orchestration.service import M1OrchestrationService
 from jarvis.planning.planner import DeterministicPlanner
 from jarvis.policy.engine import PolicyEngine
 from jarvis.risk.engine import RiskEngine
+from jarvis.approval.postgres_repository import PostgresApprovalRepository
 from jarvis.tasks.postgres_repository import PostgresTaskRepository
 from jarvis.tasks.state_machine import TaskStateMachine
 from jarvis.execution.simulation import SimulationService
@@ -33,7 +34,9 @@ def create_m1_service() -> M1OrchestrationService:
         planner=DeterministicPlanner(),
         risk_engine=RiskEngine(),
         policy_engine=PolicyEngine(),
-        approval_service=ApprovalService(),
+        approval_service=ApprovalService(
+            repository=PostgresApprovalRepository(),
+        ),
         execution_controller=controller,
         task_state_machine=task_state_machine,
         simulation_service=simulationService,
