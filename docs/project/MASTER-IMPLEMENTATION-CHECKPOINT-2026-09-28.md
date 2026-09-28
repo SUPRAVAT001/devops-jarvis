@@ -6,10 +6,10 @@
 ---
 
 ```yaml
-GIT_COMMIT: e382716 (feat: harden M1 control plane, normalize migrations, and add observability & evaluation foundation)
+GIT_COMMIT: ddda639 (docs: finalize master implementation checkpoint for M1)
 GIT_BRANCH: main
 WORKTREE_CLEAN: YES
-REMOTE_SYNC: PENDING_PUSH (origin: gitlab, github: github)
+REMOTE_SYNC: IN_SYNC (pushed to origin/main and github/main)
 PYTHON_VERSION: 3.14.4
 TEST_COUNT: 284
 TESTS_PASSED: 284
