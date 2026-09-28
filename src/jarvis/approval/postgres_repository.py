@@ -98,6 +98,23 @@ class PostgresApprovalRepository:
 
         return approval
 
+    def list_pending(
+        self,
+        *,
+        tenant_id: str,
+    ) -> list[ApprovalRequest]:
+        with SessionLocal() as session:
+            statement = (
+                select(ApprovalModel)
+                .where(
+                    ApprovalModel.tenant_id == tenant_id,
+                    ApprovalModel.status == ApprovalStatus.PENDING.value,
+                )
+                .order_by(ApprovalModel.created_at.desc())
+            )
+            models = session.execute(statement).scalars().all()
+            return [self._to_domain(m) for m in models]
+
     @staticmethod
     def _to_domain(model: ApprovalModel) -> ApprovalRequest:
         return ApprovalRequest(

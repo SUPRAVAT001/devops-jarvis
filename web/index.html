@@ -1,0 +1,301 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>DevOps Jarvis — Autonomous AI Infrastructure Control Plane</title>
+  <meta name="description" content="Autonomous AI DevOps control plane for Kubernetes with bounded-autonomy, two-stage risk assessment, OPA Rego policy enforcement, deterministic rollback, and human-approval resume workflow.">
+  <meta name="theme-color" content="#040710">
+  <link rel="icon" type="image/jpeg" href="/static/img/jarvis_logo.jpg">
+  <link rel="stylesheet" href="/static/css/jarvis.css">
+  <link rel="stylesheet" href="https://cdnjs.cloudflare.com/ajax/libs/font-awesome/6.5.1/css/all.min.css" integrity="sha512-DTOQO9RWCH3ppGqcWaEA1BIZOC6xxalwEsw9c2QQeAIftl+Vegovlnee1c9QX4TctnWMn13TZye+giMm8e2LwA==" crossorigin="anonymous" referrerpolicy="no-referrer">
+</head>
+<body>
+  <div class="app-container">
+
+    <!-- ── TOP NAVIGATION ──────────────────────────────────────────────────── -->
+    <header class="top-nav" role="banner">
+
+      <!-- Brand -->
+      <div class="brand-section">
+        <img src="/static/img/jarvis_logo.jpg" alt="DevOps Jarvis Core" class="brand-logo-img" id="jarvis-brand-logo">
+        <div class="brand-text">
+          <h1>DEVOPS JARVIS <span class="brand-badge">Autonomous Control Plane</span></h1>
+          <div class="brand-subtext">BOUNDED-AUTONOMY · LLD v1.1 ARCHITECTURE · LEVEL 3 AUTONOMOUS INFRASTRUCTURE</div>
+        </div>
+      </div>
+
+      <!-- Live System Monitors -->
+      <div class="system-monitors" id="system-telemetry-monitors" aria-label="System health monitors">
+        <div class="monitor-item" id="monitor-k8s" title="Target Kubernetes cluster">
+          <div class="pulse-dot dot-offline" id="k8s-dot"></div>
+          <span id="k8s-text">K8s: Connecting…</span>
+        </div>
+        <div class="monitor-item" id="monitor-pg" title="PostgreSQL durable state store">
+          <div class="pulse-dot dot-offline" id="pg-dot"></div>
+          <span id="pg-text">Postgres: Checking…</span>
+        </div>
+        <div class="monitor-item" id="monitor-opa" title="OPA Rego policy engine">
+          <div class="pulse-dot dot-purple" id="opa-dot"></div>
+          <span id="opa-text">Policy: Enforcing</span>
+        </div>
+        <div class="monitor-item" id="monitor-llm" title="AI intent extraction layer">
+          <i class="fas fa-microchip" style="color: var(--neon-cyan); font-size: 0.75em;"></i>
+          <span id="llm-text">LLM: Ready</span>
+        </div>
+      </div>
+
+      <!-- Identity & Tenant -->
+      <nav class="nav-actions" role="navigation" aria-label="User and tenant context">
+        <select class="tenant-select" id="tenant-select" aria-label="Active tenant scope">
+          <option value="default-tenant">Tenant: default-tenant</option>
+          <option value="staging-team">Tenant: staging-team</option>
+          <option value="production-team">Tenant: production-team</option>
+        </select>
+        <button class="btn btn-outline btn-sm" id="btn-auth-modal" title="Manage JWT identity">
+          <i class="fas fa-shield-halved"></i> Identity
+        </button>
+      </nav>
+    </header>
+
+    <!-- ── MAIN DASHBOARD ────────────────────────────────────────────────── -->
+    <main class="dashboard-grid" role="main">
+
+      <!-- LEFT COLUMN: Intent Console + Workload Inspector -->
+      <section class="card" id="intent-console-section" aria-labelledby="intent-heading">
+        <div class="card-header">
+          <h2 class="card-title" id="intent-heading">
+            <i class="fas fa-terminal"></i> Natural Language Console
+          </h2>
+          <span class="card-badge">Zone 0 → Zone 1</span>
+        </div>
+
+        <form id="task-form" novalidate>
+          <div class="prompt-area">
+            <label for="prompt-input" style="display:none;">Deployment prompt</label>
+            <textarea
+              class="prompt-textarea"
+              id="prompt-input"
+              placeholder="e.g. Deploy nginx version stable to development with 1 replica…"
+              required
+            >Deploy nginx version stable to development</textarea>
+          </div>
+
+          <div class="prompt-context-row">
+            <div class="input-group">
+              <label for="env-select">Target Environment</label>
+              <select class="input-control" id="env-select">
+                <option value="development">development (Low Risk)</option>
+                <option value="staging">staging (Medium Risk)</option>
+                <option value="production">production (Requires Approval)</option>
+              </select>
+            </div>
+            <div class="input-group">
+              <label for="ns-input">K8s Namespace</label>
+              <input class="input-control" id="ns-input" value="development" placeholder="namespace" required>
+            </div>
+          </div>
+
+          <button type="submit" class="btn btn-primary" id="task-submit-btn" style="width: 100%;">
+            <i class="fas fa-bolt"></i>
+            <span class="btn-text">Send AI Instruction</span>
+          </button>
+        </form>
+
+        <!-- Preset Chips -->
+        <div class="presets-container">
+          <div class="presets-title">Quick Operational Presets</div>
+
+          <div class="preset-chip"
+               data-prompt="Deploy nginx version stable to development"
+               data-env="development"
+               data-ns="development"
+               id="preset-nginx-dev"
+               role="button" tabindex="0">
+            <div>
+              <div style="font-weight: 600; color: var(--text-main); font-size: 0.8rem;">Nginx Webserver Rollout</div>
+              <div style="font-size: 0.68rem; color: var(--text-subtle);">nginx:stable · 1 replica · development</div>
+            </div>
+            <span class="preset-tag tag-low">LOW RISK</span>
+          </div>
+
+          <div class="preset-chip"
+               data-prompt="Deploy payment-service version 1.2.3 to staging with 3 replicas"
+               data-env="staging"
+               data-ns="staging"
+               id="preset-payment-staging"
+               role="button" tabindex="0">
+            <div>
+              <div style="font-weight: 600; color: var(--text-main); font-size: 0.8rem;">Payment Service Staging</div>
+              <div style="font-size: 0.68rem; color: var(--text-subtle);">payment-service:1.2.3 · 3 replicas</div>
+            </div>
+            <span class="preset-tag tag-med">MEDIUM RISK</span>
+          </div>
+
+          <div class="preset-chip"
+               data-prompt="Deploy jarvis-demo version 2.0 to production"
+               data-env="production"
+               data-ns="production"
+               id="preset-demo-prod"
+               role="button" tabindex="0">
+            <div>
+              <div style="font-weight: 600; color: var(--text-main); font-size: 0.8rem;">Core Demo → Production</div>
+              <div style="font-size: 0.68rem; color: var(--text-subtle);">jarvis-demo:2.0 · production namespace</div>
+            </div>
+            <span class="preset-tag tag-high">APPROVAL REQ</span>
+          </div>
+        </div>
+
+        <!-- Live Workload Inspector -->
+        <div class="workloads-container" id="workload-inspector">
+          <div class="section-mini-header">
+            <h3 class="section-mini-title">
+              <i class="fas fa-cubes"></i> Minikube Cluster Workloads
+            </h3>
+            <button class="btn btn-outline btn-sm btn-icon" onclick="refreshWorkloads()" title="Refresh workloads" aria-label="Refresh workloads">
+              <i class="fas fa-arrows-rotate"></i>
+            </button>
+          </div>
+          <div class="workloads-list" id="workloads-list" role="list">
+            <div style="color: var(--text-subtle); padding: 12px; font-size: 0.78rem;">
+              Loading deployments…
+            </div>
+          </div>
+        </div>
+      </section>
+
+      <!-- MIDDLE COLUMN: LLD v1.1 15-Stage Pipeline Stepper -->
+      <section class="card pipeline-card" id="pipeline-execution-section" aria-labelledby="pipeline-heading">
+        <div class="card-header">
+          <h2 class="card-title" id="pipeline-heading">
+            <i class="fas fa-sitemap"></i> Deterministic Execution Pipeline
+          </h2>
+          <span class="card-badge">LLD v1.1 State Machine</span>
+        </div>
+
+        <!-- Active Task Banner (hidden until a task is active) -->
+        <div class="active-task-banner" id="active-task-container" style="display: none;" role="status" aria-live="polite">
+          <div>
+            <div class="task-id-label">Active Task</div>
+            <div class="task-id-value" id="active-task-id">—</div>
+            <div class="task-pg-hint">Durable ExecutionContext persisted in PostgreSQL</div>
+          </div>
+          <span class="task-status-pill status-received" id="active-task-status">INITIALIZING</span>
+        </div>
+
+        <!-- Pipeline Stepper (dynamically populated) -->
+        <div class="stepper-container" id="pipeline-stepper" role="list" aria-live="polite" aria-label="Pipeline stages">
+          <!-- Populated by app.js renderPipelineEmpty() on DOMContentLoaded -->
+        </div>
+      </section>
+
+      <!-- RIGHT COLUMN: Approval Gate + Audit Trail -->
+      <aside class="right-column" id="ops-governance-column">
+
+        <!-- Human-in-the-Loop Approval Gate -->
+        <section class="card approval-card" id="approval-center-card" aria-labelledby="approval-heading">
+          <div class="card-header">
+            <h2 class="card-title" id="approval-heading">
+              <i class="fas fa-user-check"></i> Approval Gate
+              <span id="pending-approval-count" class="approval-count-badge" style="display:none;">0</span>
+            </h2>
+            <span class="card-badge">Zone 3 OPA Policy</span>
+          </div>
+          <div class="approval-list-container" id="approval-cards-list" role="list" aria-live="polite">
+            <div class="no-approvals-state">
+              <i class="fas fa-shield-halved"></i>
+              <div>Scanning for pending approvals…</div>
+            </div>
+          </div>
+        </section>
+
+        <!-- Append-Only Immutable Audit Stream -->
+        <section class="card audit-card" id="audit-trail-card" aria-labelledby="audit-heading">
+          <div class="card-header">
+            <h2 class="card-title" id="audit-heading">
+              <i class="fas fa-scroll"></i> Immutable Audit Trail
+            </h2>
+            <span class="card-badge">PostgreSQL Log</span>
+          </div>
+          <div class="audit-stream" id="audit-log-stream" role="log" aria-live="polite" aria-label="Audit event stream">
+            <div class="audit-empty">Audit events will stream upon task execution.</div>
+          </div>
+        </section>
+      </aside>
+    </main>
+
+    <!-- Footer -->
+    <footer class="app-footer">
+      DEVOPS JARVIS · 2026 · AUTONOMOUS AI INFRASTRUCTURE CONTROL PLANE
+      · <a href="/docs" target="_blank" rel="noopener">API Docs</a>
+      · <a href="/health" target="_blank" rel="noopener">Health</a>
+    </footer>
+  </div><!-- /.app-container -->
+
+  <!-- ── IDENTITY / AUTH MODAL ────────────────────────────────────────────── -->
+  <div class="modal-overlay" id="auth-modal" role="dialog" aria-modal="true" aria-labelledby="auth-modal-title">
+    <div class="modal-card">
+      <div class="modal-header">
+        <h3 class="modal-title" id="auth-modal-title">
+          <i class="fas fa-key" style="color: var(--neon-cyan);"></i>
+          Operator Identity
+        </h3>
+        <button class="modal-close" id="auth-modal-close" aria-label="Close modal">✕</button>
+      </div>
+      <p class="modal-desc">
+        Set authenticated user and tenant scope. A JWT is issued by the FastAPI
+        backend and verified on every request — no hard-coded secrets in the browser.
+      </p>
+      <div class="input-group" style="margin-bottom: 12px;">
+        <label for="auth-user-id">User ID (Operator)</label>
+        <input class="input-control" id="auth-user-id" value="operator-1" autocomplete="off">
+      </div>
+      <div class="input-group" style="margin-bottom: 20px;">
+        <label for="auth-tenant-id">Tenant ID</label>
+        <input class="input-control" id="auth-tenant-id" value="default-tenant" autocomplete="off">
+      </div>
+      <button class="btn btn-primary" id="auth-save-btn" style="width: 100%;">
+        <i class="fas fa-check"></i>
+        <span class="btn-text">Generate & Activate JWT Session</span>
+      </button>
+    </div>
+  </div>
+
+  <!-- ── HUMAN APPROVAL DECISION MODAL ───────────────────────────────────── -->
+  <div class="modal-overlay" id="approval-decision-modal" role="dialog" aria-modal="true" aria-labelledby="approval-decision-title">
+    <div class="modal-card">
+      <div class="modal-header">
+        <h3 class="modal-title" id="approval-decision-title">
+          <i class="fas fa-gavel" style="color: var(--neon-amber);"></i>
+          Human Approval Decision
+        </h3>
+        <button class="modal-close" id="approval-modal-close" aria-label="Close modal">✕</button>
+      </div>
+
+      <!-- Populated dynamically by openApprovalModal() -->
+      <div id="modal-approval-details"></div>
+
+      <div class="input-group" style="margin: 14px 0 20px;">
+        <label for="approval-comment">Decision Comment (Auditable)</label>
+        <textarea class="prompt-textarea" id="approval-comment" style="min-height: 70px;"
+          placeholder="Optional justification for the immutable audit log…"></textarea>
+      </div>
+
+      <div style="display: flex; gap: 10px; justify-content: flex-end;">
+        <button class="btn btn-danger" id="modal-confirm-reject">
+          <i class="fas fa-ban"></i>
+          <span class="btn-text">Reject Operation</span>
+        </button>
+        <button class="btn btn-success" id="modal-confirm-approve">
+          <i class="fas fa-check"></i>
+          <span class="btn-text">Approve & Resume</span>
+        </button>
+      </div>
+    </div>
+  </div>
+
+  <!-- Scripts (deferred until body is parsed) -->
+  <script src="/static/js/api.js"></script>
+  <script src="/static/js/app.js"></script>
+</body>
+</html>

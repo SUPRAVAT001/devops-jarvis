@@ -67,6 +67,16 @@ class ApprovalService:
                 f"Approval not found: {approval_id}"
             ) from None
 
+    def list_pending(
+        self,
+        *,
+        tenant_id: str,
+    ) -> list[ApprovalRequest]:
+        """Return all pending approval requests for the given tenant."""
+        if hasattr(self._repository, "list_pending"):
+            return self._repository.list_pending(tenant_id=tenant_id)
+        return []
+
     def approve(
         self,
         *,

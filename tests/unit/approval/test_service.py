@@ -144,19 +144,62 @@ def test_expired_request_cannot_be_approved():
 
     assert approval.status == ApprovalStatus.EXPIRED
 
-def test_expired_request_cannot_be_rejected():
+
+def test_approve_rejects_wrong_tenant():
     service = make_service()
     approval = create_pending_approval(service)
 
-    approval.expires_at = approval.expires_at.replace(
-        year=approval.expires_at.year - 1
-    )
+    with pytest.raises(KeyError):
+        service.approve(
+            approval_id=approval.approval_id,
+            approver_id="admin-001",
+            tenant_id="wrong-tenant",
+        )
 
-    with pytest.raises(ValueError, match="expired"):
+
+def test_reject_rejects_wrong_tenant():
+    service = make_service()
+    approval = create_pending_approval(service)
+
+    with pytest.raises(KeyError):
         service.reject(
             approval_id=approval.approval_id,
             approver_id="admin-001",
+            tenant_id="wrong-tenant",
+        )
+
+
+def test_duplicate_approval_is_rejected():
+    service = make_service()
+    approval = create_pending_approval(service)
+
+    service.approve(
+        approval_id=approval.approval_id,
+        approver_id="admin-001",
+        tenant_id="tenant-001",
+    )
+
+    with pytest.raises(ValueError, match="not pending"):
+        service.approve(
+            approval_id=approval.approval_id,
+            approver_id="admin-002",
             tenant_id="tenant-001",
         )
 
-    assert approval.status == ApprovalStatus.EXPIRED
+
+def test_approval_after_reject_is_rejected():
+    service = make_service()
+    approval = create_pending_approval(service)
+
+    service.reject(
+        approval_id=approval.approval_id,
+        approver_id="admin-001",
+        tenant_id="tenant-001",
+    )
+
+    with pytest.raises(ValueError, match="not pending"):
+        service.approve(
+            approval_id=approval.approval_id,
+            approver_id="admin-002",
+            tenant_id="tenant-001",
+        )

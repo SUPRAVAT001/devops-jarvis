@@ -127,11 +127,17 @@ class ExecutionController:
 
     @classmethod
     def _validate_action_type(cls, request: ExecutionRequest) -> None:
-        if request.action.action_type not in cls.ALLOWED_ACTION_TYPES:
+        from jarvis.execution.registry import ActionRegistry
+
+        if (
+            request.action.action_type not in cls.ALLOWED_ACTION_TYPES
+            or not ActionRegistry.is_registered(request.action.action_type)
+        ):
             raise PermissionError(
                 f"Action type '{request.action.action_type}' "
                 "is not allowed by the execution controller."
             )
+
 
     @staticmethod
     def _validate_tenant(request: ExecutionRequest) -> None:

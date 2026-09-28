@@ -10,6 +10,10 @@ from fastapi.security import HTTPAuthorizationCredentials, HTTPBearer
 class AuthenticatedContext:
     user_id: str
     tenant_id: str
+    roles: tuple[str, ...] = ("operator",)
+
+    def has_role(self, role: str) -> bool:
+        return role in self.roles or "admin" in self.roles
 
 
 security = HTTPBearer()
@@ -54,7 +58,16 @@ def get_authenticated_context(
             detail="Token is missing tenant_id.",
         )
 
+    roles_payload = payload.get("roles") or payload.get("role")
+    if isinstance(roles_payload, list):
+        roles = tuple(str(r) for r in roles_payload)
+    elif isinstance(roles_payload, str):
+        roles = (roles_payload,)
+    else:
+        roles = ("operator",)
+
     return AuthenticatedContext(
         user_id=user_id,
         tenant_id=tenant_id,
+        roles=roles,
     )

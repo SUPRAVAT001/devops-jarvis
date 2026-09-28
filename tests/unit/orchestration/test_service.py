@@ -265,6 +265,7 @@ def test_execution_timeout_transitions_to_timeout_before_rollback():
         *,
         tenant_id,
         reason=None,
+        **kwargs,
     ):
         transitions.append(new_state)
         return original_transition(
@@ -272,6 +273,7 @@ def test_execution_timeout_transitions_to_timeout_before_rollback():
             new_state,
             tenant_id=tenant_id,
             reason=reason,
+            **kwargs,
         )
 
     task_state_machine.transition = recording_transition
@@ -582,5 +584,11 @@ def test_high_request_risk_is_preserved_through_planning():
     assert result.actions
     assert result.plan_risk is not None
     assert result.plan_risk.overall_risk_level == RiskLevel.LOW
+
+    task = task_state_machine.get_task("request-001", tenant_id="tenant-001")
+    assert task.state == TaskState.AWAITING_APPROVAL
+    assert task.execution_context is not None
+    assert len(task.execution_context.actions) == 1
+    assert task.execution_context.actions[0].action_id == "request-001-deployment"
 
     executor.execute.assert_not_called()

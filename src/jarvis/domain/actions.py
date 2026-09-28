@@ -88,7 +88,18 @@ class RollbackAction(ActionSchema):
         ...,
         description="Reference to persisted pre-execution rollback state.",
     )
+def action_from_dict(data: dict) -> ActionSchema:
+    """Reconstruct a typed M1 action from persisted JSON."""
 
+    action_type = ActionType(data["action_type"])
+
+    if action_type == ActionType.DEPLOY_WORKLOAD:
+        return DeploymentAction.model_validate(data)
+
+    if action_type == ActionType.ROLLBACK_WORKLOAD:
+        return RollbackAction.model_validate(data)
+
+    return ActionSchema.model_validate(data)
 
 class SecretRef(BaseModel):
     name: str

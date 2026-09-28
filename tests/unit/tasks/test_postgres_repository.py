@@ -2,6 +2,10 @@ import pytest
 from sqlalchemy import text
 from unittest.mock import patch
 from jarvis.tasks.state_machine import TaskStateMachine
+from uuid import uuid4
+
+from jarvis.domain.actions import DeploymentAction, RollbackAction , ActionSchema
+from jarvis.domain.policy import PolicyDecision, PolicyDecisionType
 
 from jarvis.db.session import SessionLocal
 from jarvis.domain.task import Task, TaskState
@@ -47,6 +51,81 @@ def test_create_and_get_task(repository: PostgresTaskRepository):
     assert stored.user_id == task.user_id
     assert stored.state == TaskState.RECEIVED
 
+def test_create_and_get_task_preserves_execution_context(
+    repository: PostgresTaskRepository,
+):
+    task = make_task()
+
+    action = DeploymentAction(
+        action_id="action-deploy-1",
+        task_id=task.task_id,
+        tenant_id=task.tenant_id,
+        idempotency_key="idem-deploy-1",
+        cluster="minikube",
+        namespace="development",
+        workload_name="demo-service",
+        image_repository="nginx",
+        image_tag="1.27",
+        requested_by=uuid4(),
+    )
+
+    rollback = RollbackAction(
+        action_id="action-rollback-1",
+        task_id=task.task_id,
+        tenant_id=task.tenant_id,
+        idempotency_key="idem-rollback-1",
+        cluster="minikube",
+        namespace="development",
+        workload_name="demo-service",
+        source_action_id=action.action_id,
+        rollback_state_ref=(
+            f"{task.task_id}:{action.action_id}:rollback-state"
+        ),
+    )
+
+    policy = PolicyDecision(
+        decision=PolicyDecisionType.REQUIRE_APPROVAL,
+        reasons=["Production deployment requires approval."],
+        policy="m1-production-approval",
+    )
+
+    task.execution_context = {
+        "actions": [action],
+        "rollback_plan": [rollback],
+        "policy_decision": policy,
+    }
+
+    repository.create(task)
+
+    fresh_repository = PostgresTaskRepository()
+    stored = fresh_repository.get(
+        task.task_id,
+        tenant_id=task.tenant_id,
+    )
+
+    assert stored.execution_context is not None
+    assert len(stored.execution_context.actions) == 1
+    assert isinstance(
+        stored.execution_context.actions[0],
+        DeploymentAction,
+    )
+    assert stored.execution_context.actions[0].action_id == action.action_id
+
+    assert stored.execution_context.rollback_plan is not None
+    assert len(stored.execution_context.rollback_plan) == 1
+    assert isinstance(
+        stored.execution_context.rollback_plan[0],
+        RollbackAction,
+    )
+    assert (
+        stored.execution_context.rollback_plan[0].source_action_id
+        == action.action_id
+    )
+
+    assert (
+        stored.execution_context.policy_decision.decision
+        == PolicyDecisionType.REQUIRE_APPROVAL
+    )
 
 def test_exists_returns_true_for_existing_task(repository: PostgresTaskRepository):
     repository.create(make_task())

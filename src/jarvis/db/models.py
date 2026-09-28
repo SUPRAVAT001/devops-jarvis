@@ -52,6 +52,11 @@ class TaskModel(Base):
         nullable=True,
     )
 
+    execution_context: Mapped[dict | None] = mapped_column(
+        JSON,
+        nullable=True,
+    )
+
     created_at: Mapped[datetime] = mapped_column(
         DateTime(timezone=True),
         nullable=False,

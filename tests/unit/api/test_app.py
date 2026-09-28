@@ -198,3 +198,209 @@ def test_application_startup_recovers_interrupted_tasks(
         pass
 
     assert recovery_calls == ["called"]
+
+
+def test_get_approval_returns_details(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setenv("JARVIS_JWT_SECRET", SECRET)
+
+    from jarvis.api.dependencies import get_approval_service
+    from jarvis.domain.approval import ApprovalRequest, ApprovalStatus
+    from datetime import datetime, timedelta, timezone
+
+    mock_approval_svc = MagicMock()
+    mock_approval = ApprovalRequest(
+        approval_id="appr-123",
+        task_id="task-123",
+        action_id="act-123",
+        tenant_id="tenant-456",
+        requester_id="user-123",
+        reason="Production deployment",
+        status=ApprovalStatus.PENDING,
+        expires_at=datetime.now(timezone.utc) + timedelta(hours=2),
+    )
+    mock_approval_svc.get.return_value = mock_approval
+
+    app.dependency_overrides[get_approval_service] = lambda: mock_approval_svc
+
+    try:
+        response = client.get(
+            "/api/v1/approvals/appr-123",
+            headers={"Authorization": f"Bearer {make_token()}"},
+        )
+        assert response.status_code == 200
+        data = response.json()
+        assert data["approval_id"] == "appr-123"
+        assert data["status"] == "pending"
+        assert data["task_id"] == "task-123"
+        mock_approval_svc.get.assert_called_once_with(
+            "appr-123",
+            tenant_id="tenant-456",
+        )
+    finally:
+        app.dependency_overrides.clear()
+
+
+def test_get_approval_returns_404_for_unknown(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setenv("JARVIS_JWT_SECRET", SECRET)
+
+    from jarvis.api.dependencies import get_approval_service
+
+    mock_approval_svc = MagicMock()
+    mock_approval_svc.get.side_effect = KeyError("Not found")
+
+    app.dependency_overrides[get_approval_service] = lambda: mock_approval_svc
+
+    try:
+        response = client.get(
+            "/api/v1/approvals/appr-unknown",
+            headers={"Authorization": f"Bearer {make_token()}"},
+        )
+        assert response.status_code == 404
+        assert response.json() == {"detail": "Approval not found."}
+    finally:
+        app.dependency_overrides.clear()
+
+
+def test_approve_task_calls_resume_and_returns_task_state(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setenv("JARVIS_JWT_SECRET", SECRET)
+
+    from jarvis.api.dependencies import (
+        get_approval_service,
+        get_orchestration_service,
+        get_task_state_machine,
+    )
+    from jarvis.domain.approval import ApprovalRequest, ApprovalStatus
+    from jarvis.domain.task import Task, TaskState
+    from datetime import datetime, timedelta, timezone
+
+    mock_approval_svc = MagicMock()
+    approved_req = ApprovalRequest(
+        approval_id="appr-123",
+        task_id="task-123",
+        action_id="act-123",
+        tenant_id="tenant-456",
+        requester_id="user-123",
+        reason="Production deployment",
+        status=ApprovalStatus.APPROVED,
+        expires_at=datetime.now(timezone.utc) + timedelta(hours=2),
+    )
+    mock_approval_svc.approve.return_value = approved_req
+
+    mock_orchestration_svc = MagicMock()
+    mock_tsm = MagicMock()
+    mock_tsm.get_task.return_value = Task(
+        task_id="task-123",
+        tenant_id="tenant-456",
+        user_id="user-123",
+        state=TaskState.SUCCESS,
+        current_step="SUCCESS",
+    )
+
+    app.dependency_overrides[get_approval_service] = lambda: mock_approval_svc
+    app.dependency_overrides[get_orchestration_service] = lambda: mock_orchestration_svc
+    app.dependency_overrides[get_task_state_machine] = lambda: mock_tsm
+
+    try:
+        response = client.post(
+            "/api/v1/approvals/appr-123/approve",
+            headers={"Authorization": f"Bearer {make_token()}"},
+            json={
+                "approver_id": "approver-789",
+                "comment": "Looks good, deploy to prod.",
+            },
+        )
+        assert response.status_code == 200
+        data = response.json()
+        assert data["task_id"] == "task-123"
+        assert data["status"] == "success"
+
+        mock_approval_svc.approve.assert_called_once_with(
+            approval_id="appr-123",
+            approver_id="approver-789",
+            comment="Looks good, deploy to prod.",
+            tenant_id="tenant-456",
+        )
+        mock_orchestration_svc.resume_approved_task.assert_called_once_with(
+            task_id="task-123",
+            tenant_id="tenant-456",
+            approval=approved_req,
+        )
+    finally:
+        app.dependency_overrides.clear()
+
+
+def test_reject_task_marks_rejected(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setenv("JARVIS_JWT_SECRET", SECRET)
+
+    from jarvis.api.dependencies import (
+        get_approval_service,
+        get_orchestration_service,
+        get_task_state_machine,
+    )
+    from jarvis.domain.approval import ApprovalRequest, ApprovalStatus
+    from jarvis.domain.task import Task, TaskState
+    from datetime import datetime, timedelta, timezone
+
+    mock_approval_svc = MagicMock()
+    rejected_req = ApprovalRequest(
+        approval_id="appr-123",
+        task_id="task-123",
+        action_id="act-123",
+        tenant_id="tenant-456",
+        requester_id="user-123",
+        reason="Production deployment",
+        status=ApprovalStatus.REJECTED,
+        expires_at=datetime.now(timezone.utc) + timedelta(hours=2),
+    )
+    mock_approval_svc.reject.return_value = rejected_req
+
+    mock_orchestration_svc = MagicMock()
+    mock_tsm = MagicMock()
+    mock_tsm.get_task.return_value = Task(
+        task_id="task-123",
+        tenant_id="tenant-456",
+        user_id="user-123",
+        state=TaskState.REJECTED,
+        current_step="REJECTED",
+    )
+
+    app.dependency_overrides[get_approval_service] = lambda: mock_approval_svc
+    app.dependency_overrides[get_orchestration_service] = lambda: mock_orchestration_svc
+    app.dependency_overrides[get_task_state_machine] = lambda: mock_tsm
+
+    try:
+        response = client.post(
+            "/api/v1/approvals/appr-123/reject",
+            headers={"Authorization": f"Bearer {make_token()}"},
+            json={
+                "approver_id": "approver-789",
+                "comment": "Freezing changes ahead of peak traffic.",
+            },
+        )
+        assert response.status_code == 200
+        data = response.json()
+        assert data["task_id"] == "task-123"
+        assert data["status"] == "rejected"
+
+        mock_approval_svc.reject.assert_called_once_with(
+            approval_id="appr-123",
+            approver_id="approver-789",
+            comment="Freezing changes ahead of peak traffic.",
+            tenant_id="tenant-456",
+        )
+        mock_orchestration_svc.resume_rejected_task.assert_called_once_with(
+            task_id="task-123",
+            tenant_id="tenant-456",
+            reason="Freezing changes ahead of peak traffic.",
+        )
+    finally:
+        app.dependency_overrides.clear()
+

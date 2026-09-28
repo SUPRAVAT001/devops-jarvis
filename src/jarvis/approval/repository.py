@@ -34,6 +34,13 @@ class ApprovalRepository(Protocol):
     ) -> ApprovalRequest:
         ...
 
+    def list_pending(
+        self,
+        *,
+        tenant_id: str,
+    ) -> list[ApprovalRequest]:
+        ...
+
 
 class InMemoryApprovalRepository:
     """In-memory approval repository for tests and local development."""
@@ -80,3 +87,14 @@ class InMemoryApprovalRepository:
 
         self._requests[key] = approval
         return approval
+
+    def list_pending(
+        self,
+        *,
+        tenant_id: str,
+    ) -> list[ApprovalRequest]:
+        return [
+            req
+            for (t_id, _), req in self._requests.items()
+            if t_id == tenant_id and req.status == ApprovalStatus.PENDING
+        ]

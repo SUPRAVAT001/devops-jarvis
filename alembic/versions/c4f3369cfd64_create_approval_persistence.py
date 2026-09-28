@@ -1,6 +1,6 @@
 """create approval persistence
 
-Revision ID: <new_revision>
+Revision ID: c4f3369cfd64
 Revises: 1eff4160b130
 """
 
@@ -8,7 +8,7 @@ from alembic import op
 import sqlalchemy as sa
 
 
-revision = "<new_revision>"
+revision = "c4f3369cfd64"
 down_revision = "1eff4160b130"
 branch_labels = None
 depends_on = None

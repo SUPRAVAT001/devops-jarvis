@@ -305,3 +305,44 @@ def test_rollback_action_requires_rollback_state_ref():
             workload_name="jarvis-demo",
             source_action_id="action-001",
         )
+def test_action_from_dict_reconstructs_deployment_action():
+    from jarvis.domain.actions import DeploymentAction, action_from_dict
+
+    action = DeploymentAction(
+        action_id="action-001",
+        tenant_id="tenant-001",
+        task_id="task-001",
+        idempotency_key="task-001:action-001",
+        cluster="minikube",
+        namespace="jarvis-test",
+        workload_name="jarvis-demo",
+        image_repository="nginx",
+        image_tag="1.27",
+        requested_by="550e8400-e29b-41d4-a716-446655440000",
+    )
+
+    restored = action_from_dict(action.model_dump(mode="json"))
+
+    assert isinstance(restored, DeploymentAction)
+    assert restored.action_id == action.action_id
+
+
+def test_action_from_dict_reconstructs_rollback_action():
+    from jarvis.domain.actions import RollbackAction, action_from_dict
+
+    action = RollbackAction(
+        action_id="rollback-001",
+        tenant_id="tenant-001",
+        task_id="task-001",
+        idempotency_key="task-001:rollback-001",
+        cluster="minikube",
+        namespace="jarvis-test",
+        workload_name="jarvis-demo",
+        source_action_id="action-001",
+        rollback_state_ref="task-001:action-001:rollback-state",
+    )
+
+    restored = action_from_dict(action.model_dump(mode="json"))
+
+    assert isinstance(restored, RollbackAction)
+    assert restored.source_action_id == action.source_action_id

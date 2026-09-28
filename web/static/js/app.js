@@ -1,0 +1,648 @@
+/**
+ * DevOps Jarvis — Main UI Controller v2.0
+ * Orchestrates all UI interactions: pipeline stepper, task polling,
+ * approval workflow, audit stream, and workload inspector.
+ */
+
+/* ==========================================================================
+   PIPELINE STAGE DEFINITIONS (LLD v1.1 State Machine)
+   ========================================================================== */
+const PIPELINE_STAGES = [
+  { id: 'PARSING_INTENT',        name: '1. Parsing Intent',           desc: 'LLM extracts structured IntentSchema (Zone 0→1)' },
+  { id: 'INTENT_PARSED',         name: '2. Intent Validated',         desc: 'Pydantic validation confirms required attributes' },
+  { id: 'ASSESSING_REQUEST_RISK',name: '3. Intent Risk Assessment',   desc: 'Deterministic Stage 1 risk scorer' },
+  { id: 'REQUEST_RISK_ASSESSED', name: '4. Intent Risk Verified',     desc: 'Impact classified: Low / Medium / High' },
+  { id: 'PLANNING',              name: '5. Deterministic Planning',   desc: 'Generating declarative deployment & rollback plan' },
+  { id: 'PLAN_READY',            name: '6. Plan Ready',               desc: 'Idempotency key & workload spec generated' },
+  { id: 'ASSESSING_PLAN_RISK',   name: '7. Plan Risk Assessment',     desc: 'Deterministic Stage 2 plan risk scorer' },
+  { id: 'PLAN_RISK_ASSESSED',    name: '8. Plan Risk Evaluated',      desc: 'Surge, namespace & replicas reviewed' },
+  { id: 'CHECKING_POLICY',       name: '9. OPA Policy Gate',          desc: 'Rego policy: bounded-autonomy authority check' },
+  { id: 'POLICY_PASSED',         name: '10. Policy Clearance',        desc: 'Autonomous execution authorized' },
+  { id: 'SIMULATING',            name: '11. Environment Simulation',  desc: 'Dry-run preflight checks on target cluster' },
+  { id: 'SIMULATION_PASSED',     name: '12. Preflight Passed',        desc: 'Namespace quota & target readiness confirmed' },
+  { id: 'EXECUTING',             name: '13. Execution Controller',    desc: 'Immutable deployment rollout to Minikube' },
+  { id: 'VERIFYING',             name: '14. Post-Rollout Verify',     desc: 'Pod readiness & probe verification' },
+  { id: 'SUCCESS',               name: '15. Operational Success',     desc: 'Workload active & healthy in target namespace' },
+];
+
+/* ==========================================================================
+   STATE
+   ========================================================================== */
+let activeTaskId    = null;
+let pollInterval    = null;
+let approvalData    = null;  // currently open approval modal data
+let lastAuditCount  = 0;
+let lastAuditTaskId = null;
+
+/* ==========================================================================
+   BOOTSTRAP
+   ========================================================================== */
+document.addEventListener('DOMContentLoaded', async () => {
+  renderPipelineEmpty();
+  setupEventListeners();
+  loadSavedIdentity();
+  await Promise.allSettled([
+    refreshSystemStatus(),
+    refreshApprovals(),
+    refreshWorkloads(),
+  ]);
+
+  // Background refresh cycles
+  setInterval(refreshSystemStatus, 12000);
+  setInterval(refreshApprovals,    6000);
+  setInterval(refreshWorkloads,    15000);
+});
+
+/* ==========================================================================
+   EVENT LISTENERS
+   ========================================================================== */
+function setupEventListeners() {
+  // Preset chips
+  document.querySelectorAll('.preset-chip').forEach(chip => {
+    const activate = () => {
+      const prompt = chip.dataset.prompt;
+      const env    = chip.dataset.env    || 'development';
+      const ns     = chip.dataset.ns     || 'development';
+      setVal('prompt-input', prompt);
+      setVal('env-select', env);
+      setVal('ns-input', ns);
+      toast('Preset loaded', prompt.substring(0, 60), 'info');
+    };
+    chip.addEventListener('click', activate);
+    chip.addEventListener('keydown', e => (e.key === 'Enter' || e.key === ' ') && activate());
+  });
+
+  // Task submit form
+  const form = document.getElementById('task-form');
+  if (form) form.addEventListener('submit', handleTaskSubmit);
+
+  // Env select → update namespace hint
+  const envSel = document.getElementById('env-select');
+  if (envSel) {
+    envSel.addEventListener('change', e => {
+      const nsInput = document.getElementById('ns-input');
+      if (nsInput) nsInput.value = e.target.value;
+    });
+  }
+
+  // Tenant dropdown
+  const tenantSelect = document.getElementById('tenant-select');
+  if (tenantSelect) {
+    tenantSelect.addEventListener('change', async e => {
+      window.api.setCredentials(window.api.userId, e.target.value, '');
+      toast('Tenant changed', e.target.value, 'info');
+      await refreshApprovals();
+    });
+  }
+
+  // Auth modal
+  bindModal('btn-auth-modal', 'auth-modal', 'auth-modal-close');
+  document.getElementById('auth-save-btn')?.addEventListener('click', handleSaveIdentity);
+
+  // Approval decision modal close
+  document.getElementById('approval-modal-close')?.addEventListener('click', () => {
+    closeModal('approval-decision-modal');
+  });
+
+  // Approval decisions
+  document.getElementById('modal-confirm-approve')?.addEventListener('click', handleApprove);
+  document.getElementById('modal-confirm-reject')?.addEventListener('click', handleReject);
+
+  // Close modals on backdrop click
+  document.querySelectorAll('.modal-overlay').forEach(overlay => {
+    overlay.addEventListener('click', e => {
+      if (e.target === overlay) overlay.classList.remove('active');
+    });
+  });
+
+  // Keyboard: Escape closes modals
+  document.addEventListener('keydown', e => {
+    if (e.key === 'Escape') {
+      document.querySelectorAll('.modal-overlay.active').forEach(m => m.classList.remove('active'));
+    }
+  });
+}
+
+/* ==========================================================================
+   IDENTITY / AUTH
+   ========================================================================== */
+function loadSavedIdentity() {
+  setVal('tenant-select',  window.api.tenantId);
+  setVal('auth-user-id',   window.api.userId);
+  setVal('auth-tenant-id', window.api.tenantId);
+}
+
+async function handleSaveIdentity() {
+  const userId   = document.getElementById('auth-user-id')?.value.trim();
+  const tenantId = document.getElementById('auth-tenant-id')?.value.trim();
+  if (!userId || !tenantId) return;
+
+  try {
+    window.api.setCredentials(userId, tenantId, '');
+    await window.api.ensureToken();
+    closeModal('auth-modal');
+    loadSavedIdentity();
+    toast('Identity updated', `Logged in as ${userId} / ${tenantId}`, 'success');
+    await refreshApprovals();
+  } catch (err) {
+    toast('Auth error', err.message, 'error');
+  }
+}
+
+/* ==========================================================================
+   SYSTEM STATUS TELEMETRY
+   ========================================================================== */
+async function refreshSystemStatus() {
+  try {
+    const s = await window.api.getSystemStatus();
+
+    // Kubernetes
+    updateMonitor(
+      'k8s-dot', 'k8s-text',
+      s.kubernetes?.connected,
+      `${s.kubernetes?.cluster || 'Minikube'}: Ready`,
+      'K8s: Offline',
+    );
+
+    // PostgreSQL
+    updateMonitor(
+      'pg-dot', 'pg-text',
+      s.postgres?.connected,
+      'PostgreSQL: Active',
+      'PostgreSQL: Offline',
+    );
+
+    // OPA Policy
+    const opaDot  = document.getElementById('opa-dot');
+    const opaText = document.getElementById('opa-text');
+    if (opaDot && opaText) {
+      const active = s.policy_engine?.active;
+      opaDot.className = `pulse-dot ${active ? 'dot-purple' : 'dot-offline'}`;
+      opaText.textContent = active ? `Policy: ${s.policy_engine.mode || 'Enforcing'}` : 'Policy: Offline';
+    }
+
+    // LLM
+    setText('llm-text', `LLM: ${s.llm?.provider || 'Unknown'}`);
+  } catch (_) {
+    // Silently fail — monitors retain last state
+  }
+}
+
+function updateMonitor(dotId, textId, connected, onText, offText) {
+  const dot  = document.getElementById(dotId);
+  const text = document.getElementById(textId);
+  if (!dot || !text) return;
+  dot.className  = `pulse-dot ${connected ? '' : 'dot-offline'}`;
+  text.textContent = connected ? onText : offText;
+}
+
+/* ==========================================================================
+   TASK SUBMISSION
+   ========================================================================== */
+async function handleTaskSubmit(e) {
+  e.preventDefault();
+
+  const prompt = document.getElementById('prompt-input')?.value.trim();
+  const env    = document.getElementById('env-select')?.value || 'development';
+  const ns     = document.getElementById('ns-input')?.value.trim()  || 'development';
+  if (!prompt) return;
+
+  const submitBtn = document.getElementById('task-submit-btn');
+  setLoading(submitBtn, true, 'Submitting...');
+
+  try {
+    const res = await window.api.createTask(prompt, ns, env);
+    activeTaskId = res.task_id;
+
+    // Show task header
+    show('active-task-container');
+    setText('active-task-id', res.task_id);
+    setTaskStatusBadge('RECEIVED');
+
+    renderPipelineStepper('RECEIVED', null);
+    lastAuditCount  = 0;
+    lastAuditTaskId = activeTaskId;
+
+    toast('Task submitted', `ID: ${res.task_id.substring(0, 12)}…`, 'success');
+    startTaskPolling(activeTaskId);
+    await refreshApprovals();
+  } catch (err) {
+    toast('Submission failed', err.message, 'error');
+  } finally {
+    setLoading(submitBtn, false, '<i class="fas fa-bolt"></i> <span class="btn-text">Send AI Instruction</span>');
+  }
+}
+
+/* ==========================================================================
+   TASK POLLING
+   ========================================================================== */
+const TERMINAL_STATES = new Set(['success', 'failed', 'rejected', 'rolled_back']);
+
+function startTaskPolling(taskId) {
+  if (pollInterval) clearInterval(pollInterval);
+  pollTask(taskId);  // immediate
+  pollInterval = setInterval(() => pollTask(taskId), 1400);
+}
+
+async function pollTask(taskId) {
+  try {
+    const task   = await window.api.getTask(taskId);
+    const status = (task.status || '').toLowerCase();
+
+    setTaskStatusBadge(task.status);
+    renderPipelineStepper(task.status, task.current_step);
+
+    // Refresh audit trail (only when new events arrive)
+    await refreshTaskAudit(taskId);
+
+    if (status === 'awaiting_approval') {
+      await refreshApprovals();
+    }
+
+    if (TERMINAL_STATES.has(status)) {
+      clearInterval(pollInterval);
+      pollInterval = null;
+      await refreshWorkloads();
+      const icons = { success: '🎉', failed: '❌', rejected: '🚫', rolled_back: '↩️' };
+      toast(
+        `Task ${status}`,
+        `${icons[status] || ''} Pipeline ${status}`,
+        status === 'success' ? 'success' : 'error',
+      );
+    }
+  } catch (err) {
+    console.error('Poll error:', err);
+  }
+}
+
+/* ==========================================================================
+   PIPELINE STEPPER RENDERING
+   ========================================================================== */
+function renderPipelineEmpty() {
+  const stepper = document.getElementById('pipeline-stepper');
+  if (!stepper) return;
+  stepper.innerHTML = `
+    <div class="pipeline-empty">
+      <div class="pipeline-empty-icon"><i class="fas fa-sitemap"></i></div>
+      <div class="pipeline-empty-title">No active pipeline</div>
+      <div class="pipeline-empty-desc">
+        Submit a natural-language instruction above to start the
+        15-stage LLD v1.1 deterministic safety pipeline.
+      </div>
+    </div>
+  `;
+}
+
+function renderPipelineStepper(status, currentStep) {
+  const stepper = document.getElementById('pipeline-stepper');
+  if (!stepper) return;
+
+  const normStatus = (status || '').toUpperCase();
+  const normStep   = (currentStep || normStatus).toUpperCase();
+
+  // Resolve the active stage index
+  let activeIdx = PIPELINE_STAGES.findIndex(s => s.id === normStep || s.id === normStatus);
+  if (normStatus === 'SUCCESS')            activeIdx = PIPELINE_STAGES.length - 1;
+  if (normStatus === 'AWAITING_APPROVAL')  activeIdx = 8; // CHECKING_POLICY gate
+
+  const rows = PIPELINE_STAGES.map((stage, idx) => {
+    let rowClass   = 'step-row';
+    let indicator  = String(idx + 1);
+
+    if (normStatus === 'SUCCESS' && idx === PIPELINE_STAGES.length - 1) {
+      rowClass  += ' step-success-final';
+      indicator  = '✓';
+    } else if (normStatus === 'SUCCESS' && idx < PIPELINE_STAGES.length - 1) {
+      rowClass  += ' step-passed';
+      indicator  = '✓';
+    } else if (normStatus === 'AWAITING_APPROVAL' && idx === 8) {
+      rowClass  += ' step-awaiting';
+      indicator  = '⏳';
+    } else if (normStatus === 'AWAITING_APPROVAL' && idx < 8) {
+      rowClass  += ' step-passed';
+      indicator  = '✓';
+    } else if (['FAILED', 'ROLLED_BACK', 'REJECTED'].includes(normStatus) && idx === activeIdx) {
+      rowClass  += ' step-failed';
+      indicator  = '✕';
+    } else if (idx < activeIdx) {
+      rowClass  += ' step-passed';
+      indicator  = '✓';
+    } else if (idx === activeIdx) {
+      rowClass  += ' step-current';
+      indicator  = '<i class="fas fa-circle-notch spin" style="font-size:0.8em"></i>';
+    } else {
+      rowClass  += ' step-pending';
+    }
+
+    return `
+      <div class="${rowClass}">
+        <div class="step-indicator">${indicator}</div>
+        <div class="step-info">
+          <div class="step-name">${stage.name}</div>
+          <div class="step-desc">${stage.desc}</div>
+        </div>
+      </div>`;
+  });
+
+  stepper.innerHTML = rows.join('');
+
+  // Auto-scroll to the active step
+  const activeRow = stepper.querySelector('.step-current, .step-awaiting, .step-success-final');
+  if (activeRow) {
+    activeRow.scrollIntoView({ behavior: 'smooth', block: 'nearest' });
+  }
+}
+
+function setTaskStatusBadge(status) {
+  const badge = document.getElementById('active-task-status');
+  if (!badge) return;
+  const cssKey = (status || '').toLowerCase().replace(/[^a-z_]/g, '_');
+  badge.className = `task-status-pill status-${cssKey}`;
+  badge.textContent = (status || '').toUpperCase();
+}
+
+/* ==========================================================================
+   AUDIT TRAIL
+   ========================================================================== */
+async function refreshTaskAudit(taskId) {
+  try {
+    const events    = await window.api.getTaskAudit(taskId);
+    const container = document.getElementById('audit-log-stream');
+    if (!container) return;
+
+    if (!events || events.length === 0) {
+      if (container.children.length === 0) {
+        container.innerHTML = '<div class="audit-empty">No audit events yet.</div>';
+      }
+      return;
+    }
+
+    // Only re-render if new events arrived
+    if (taskId === lastAuditTaskId && events.length === lastAuditCount) return;
+    lastAuditCount  = events.length;
+    lastAuditTaskId = taskId;
+
+    container.innerHTML = events.map(ev => {
+      const time = new Date(ev.timestamp).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit', second: '2-digit' });
+      const payloadStr = ev.payload ? JSON.stringify(ev.payload, null, 2) : '';
+      return `
+        <div class="audit-entry">
+          <div class="audit-entry-header">
+            <span class="audit-event-type">${ev.event_type}</span>
+            <span class="audit-meta">${time} · ${ev.actor}</span>
+          </div>
+          ${payloadStr ? `<div class="audit-payload">${escapeHtml(payloadStr)}</div>` : ''}
+        </div>`;
+    }).join('');
+
+    // Auto-scroll to newest entry
+    container.scrollTop = container.scrollHeight;
+  } catch (err) {
+    console.warn('Audit refresh failed:', err);
+  }
+}
+
+/* ==========================================================================
+   APPROVALS
+   ========================================================================== */
+async function refreshApprovals() {
+  try {
+    const list      = await window.api.listApprovals();
+    const container = document.getElementById('approval-cards-list');
+    const badge     = document.getElementById('pending-approval-count');
+
+    if (!container) return;
+
+    if (badge) {
+      badge.textContent = list.length;
+      badge.style.display = list.length > 0 ? 'inline-flex' : 'none';
+    }
+
+    if (!list || list.length === 0) {
+      container.innerHTML = `
+        <div class="no-approvals-state">
+          <i class="fas fa-shield-halved"></i>
+          <div>All operations within autonomous policy boundaries.</div>
+          <div style="margin-top: 4px; opacity: 0.6;">No pending approvals.</div>
+        </div>`;
+      return;
+    }
+
+    container.innerHTML = list.map(appr => `
+      <div class="approval-item">
+        <div class="approval-meta">
+          <span class="approval-id" title="Approval ID">${appr.approval_id}</span>
+          <span class="tag-high">PENDING</span>
+        </div>
+        <div class="approval-task-ref">
+          Task: <strong>${appr.task_id}</strong> · Action: <strong>${appr.action_id}</strong>
+        </div>
+        <div class="approval-reason">${escapeHtml(appr.reason)}</div>
+        <div class="approval-actions">
+          <button class="btn btn-success btn-sm" onclick="openApprovalModal(${JSON.stringify(appr.approval_id)}, ${JSON.stringify(appr.task_id)}, ${JSON.stringify(appr.reason)})">
+            <i class="fas fa-gavel"></i> Review Decision
+          </button>
+        </div>
+      </div>`).join('');
+  } catch (err) {
+    console.warn('Approvals refresh failed:', err);
+  }
+}
+
+window.openApprovalModal = (approvalId, taskId, reason) => {
+  approvalData = { approval_id: approvalId, task_id: taskId };
+
+  const details = document.getElementById('modal-approval-details');
+  if (details) {
+    details.innerHTML = `
+      <div style="font-family: var(--font-mono); font-size: 0.79rem; background: rgba(0,0,0,0.3); border-radius: 8px; padding: 12px; margin-bottom: 12px; display: flex; flex-direction: column; gap: 6px;">
+        <div><span style="color: var(--text-subtle);">Approval ID: </span><span style="color: var(--neon-cyan);">${escapeHtml(approvalId)}</span></div>
+        <div><span style="color: var(--text-subtle);">Task ID: </span><span style="color: var(--neon-blue);">${escapeHtml(taskId)}</span></div>
+      </div>
+      <div class="approval-reason">${escapeHtml(reason)}</div>`;
+  }
+
+  setVal('approval-comment', '');
+  openModal('approval-decision-modal');
+};
+
+async function handleApprove() {
+  if (!approvalData) return;
+  const comment = document.getElementById('approval-comment')?.value || '';
+  const btn = document.getElementById('modal-confirm-approve');
+  setLoading(btn, true, 'Approving...');
+  try {
+    await window.api.approveTask(approvalData.approval_id, window.api.userId, comment);
+    closeModal('approval-decision-modal');
+    activeTaskId = approvalData.task_id;
+    setText('active-task-id', activeTaskId);
+    show('active-task-container');
+    toast('Operation approved', 'Resuming execution pipeline…', 'success');
+    startTaskPolling(activeTaskId);
+    await refreshApprovals();
+  } catch (err) {
+    toast('Approval failed', err.message, 'error');
+  } finally {
+    setLoading(btn, false, '<i class="fas fa-check"></i> Approve & Resume');
+  }
+}
+
+async function handleReject() {
+  if (!approvalData) return;
+  const comment = document.getElementById('approval-comment')?.value || '';
+  const btn = document.getElementById('modal-confirm-reject');
+  setLoading(btn, true, 'Rejecting...');
+  try {
+    await window.api.rejectTask(approvalData.approval_id, window.api.userId, comment);
+    closeModal('approval-decision-modal');
+    activeTaskId = approvalData.task_id;
+    toast('Operation rejected', 'Task marked as rejected.', 'warning');
+    startTaskPolling(activeTaskId);
+    await refreshApprovals();
+  } catch (err) {
+    toast('Rejection failed', err.message, 'error');
+  } finally {
+    setLoading(btn, false, '<i class="fas fa-ban"></i> Reject Operation');
+  }
+}
+
+/* ==========================================================================
+   KUBERNETES WORKLOAD INSPECTOR
+   ========================================================================== */
+window.refreshWorkloads = async function () {
+  const container = document.getElementById('workloads-list');
+  if (!container) return;
+
+  // Skeleton loading state
+  container.innerHTML = `
+    <div class="skeleton skeleton-line sk-w-full"></div>
+    <div class="skeleton skeleton-line sk-w-3q"></div>
+    <div class="skeleton skeleton-line sk-w-half"></div>`;
+
+  try {
+    const workloads = await window.api.listWorkloads();
+
+    if (!workloads || workloads.length === 0) {
+      container.innerHTML = `
+        <div style="color: var(--text-subtle); padding: 16px; text-align: center; font-size: 0.78rem;">
+          <i class="fas fa-server" style="display:block; font-size: 1.4rem; margin-bottom: 8px; opacity: 0.3;"></i>
+          No active deployments detected in Minikube.
+        </div>`;
+      return;
+    }
+
+    container.innerHTML = workloads.map(w => {
+      const isReady = w.ready_replicas >= w.replicas;
+      return `
+        <div class="workload-item">
+          <div>
+            <div class="workload-name">${escapeHtml(w.name)}</div>
+            <div class="workload-meta">${escapeHtml(w.namespace)} · ${escapeHtml(w.image)}</div>
+          </div>
+          <span class="workload-status ${isReady ? 'ws-ready' : 'ws-progressing'}">
+            ${w.ready_replicas}/${w.replicas} ${isReady ? 'Ready' : 'Pending'}
+          </span>
+        </div>`;
+    }).join('');
+  } catch (err) {
+    container.innerHTML = `
+      <div style="color: var(--neon-rose); padding: 12px; font-size: 0.78rem; font-family: var(--font-mono);">
+        <i class="fas fa-exclamation-triangle"></i> ${escapeHtml(err.message)}
+      </div>`;
+  }
+};
+
+/* ==========================================================================
+   TOAST NOTIFICATION SYSTEM
+   ========================================================================== */
+function toast(title, message = '', type = 'info') {
+  const container = getOrCreateToastContainer();
+  const iconMap = {
+    success: 'fa-circle-check',
+    error:   'fa-circle-xmark',
+    warning: 'fa-triangle-exclamation',
+    info:    'fa-circle-info',
+  };
+
+  const el = document.createElement('div');
+  el.className = `toast toast-${type}`;
+  el.innerHTML = `
+    <div class="toast-icon"><i class="fas ${iconMap[type] || 'fa-circle-info'}"></i></div>
+    <div class="toast-body">
+      <div class="toast-title">${escapeHtml(title)}</div>
+      ${message ? `<div class="toast-msg">${escapeHtml(message)}</div>` : ''}
+    </div>`;
+
+  container.appendChild(el);
+
+  // Auto-dismiss after 4 seconds
+  setTimeout(() => {
+    el.classList.add('toast-out');
+    el.addEventListener('animationend', () => el.remove(), { once: true });
+    // Fallback remove
+    setTimeout(() => el.remove(), 400);
+  }, 4000);
+}
+
+function getOrCreateToastContainer() {
+  let c = document.getElementById('toast-container');
+  if (!c) {
+    c = document.createElement('div');
+    c.id = 'toast-container';
+    c.className = 'toast-container';
+    document.body.appendChild(c);
+  }
+  return c;
+}
+
+/* ==========================================================================
+   UTILITY HELPERS
+   ========================================================================== */
+function setVal(id, value) {
+  const el = document.getElementById(id);
+  if (el) el.value = value;
+}
+
+function setText(id, text) {
+  const el = document.getElementById(id);
+  if (el) el.textContent = text;
+}
+
+function show(id) {
+  const el = document.getElementById(id);
+  if (el) el.style.display = 'flex';
+}
+
+function openModal(id) {
+  document.getElementById(id)?.classList.add('active');
+}
+
+function closeModal(id) {
+  document.getElementById(id)?.classList.remove('active');
+}
+
+function bindModal(openBtnId, modalId, closeBtnId) {
+  document.getElementById(openBtnId)?.addEventListener('click', () => openModal(modalId));
+  document.getElementById(closeBtnId)?.addEventListener('click', () => closeModal(modalId));
+}
+
+function setLoading(btn, isLoading, restoreHTML) {
+  if (!btn) return;
+  btn.disabled = isLoading;
+  if (isLoading) {
+    btn._restoreHTML = btn.innerHTML;
+    btn.innerHTML = `<i class="fas fa-circle-notch spin"></i> ${restoreHTML}`;
+  } else {
+    btn.innerHTML = restoreHTML ?? btn._restoreHTML ?? restoreHTML;
+  }
+}
+
+function escapeHtml(str) {
+  if (str == null) return '';
+  return String(str)
+    .replace(/&/g, '&amp;')
+    .replace(/</g, '&lt;')
+    .replace(/>/g, '&gt;')
+    .replace(/"/g, '&quot;')
+    .replace(/'/g, '&#039;');
+}

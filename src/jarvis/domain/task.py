@@ -1,8 +1,13 @@
 from enum import StrEnum
-
-from pydantic import BaseModel, Field
-
-
+from typing import Annotated, Literal
+from pydantic import BaseModel, Field,model_validator
+from jarvis.domain.actions import (
+    ActionSchema,
+    DeploymentAction,
+    RollbackAction,
+    action_from_dict,
+)
+from jarvis.domain.policy import PolicyDecision
 class TaskState(StrEnum):
     """Lifecycle states for a Jarvis task."""
 
@@ -43,6 +48,43 @@ class TaskState(StrEnum):
 class InvalidTaskTransition(ValueError):
     """Raised when a task attempts an invalid state transition."""
 
+M1Action = Annotated[
+    DeploymentAction | RollbackAction,
+    Field(discriminator="action_type"),
+]
+
+class ExecutionContext(BaseModel):
+    """Durable context required to resume execution."""
+
+    actions: list[DeploymentAction | RollbackAction]
+    rollback_plan: list[DeploymentAction | RollbackAction] | None
+    policy_decision: PolicyDecision
+
+    @model_validator(mode="before")
+    @classmethod
+    def reconstruct_actions(cls, value):
+        if not isinstance(value, dict):
+            return value
+
+        actions = value.get("actions")
+        if actions is not None:
+            value["actions"] = [
+                action_from_dict(action) if isinstance(action, dict) else action
+                for action in actions
+            ]
+
+        rollback_plan = value.get("rollback_plan")
+        if rollback_plan is not None:
+            value["rollback_plan"] = [
+                action_from_dict(action)
+                if isinstance(action, dict)
+                else action
+                for action in rollback_plan
+            ]
+
+        return value
+
+
 
 class Task(BaseModel):
     """Domain representation of a Jarvis workflow task."""
@@ -54,6 +96,7 @@ class Task(BaseModel):
     current_step: str | None = None
     attempt: int = Field(default=0, ge=0)
     error: str | None = None
+    execution_context: ExecutionContext | None = None
 
     def transition_to(self, new_state: TaskState) -> None:
         """Transition the task to a valid next state."""

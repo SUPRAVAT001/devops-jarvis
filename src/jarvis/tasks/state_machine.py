@@ -1,4 +1,4 @@
-from jarvis.domain.task import Task, TaskState
+from jarvis.domain.task import ExecutionContext, Task, TaskState
 from jarvis.tasks.repository import (
     InMemoryTaskRepository,
     TaskRepository,
@@ -63,12 +63,15 @@ class TaskStateMachine:
         new_state: TaskState,*,
         tenant_id: str,
         reason: str | None = None,
+        execution_context: ExecutionContext | None = None,
     ) -> Task:
         task = self.get_task(task_id, tenant_id=tenant_id)
 
         previous_state = task.state
 
         task.transition_to(new_state)
+        if execution_context is not None:
+            task.execution_context = execution_context
 
         return self._repository.update(
             task,
