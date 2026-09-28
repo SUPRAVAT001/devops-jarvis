@@ -1,5 +1,5 @@
 /**
- * DevOps Jarvis — Main UI Controller v2.0
+ * DevOps Jarvis — Main UI Controller v3.0
  * Orchestrates all UI interactions: pipeline stepper, task polling,
  * approval workflow, audit stream, and workload inspector.
  */
@@ -8,31 +8,34 @@
    PIPELINE STAGE DEFINITIONS (LLD v1.1 State Machine)
    ========================================================================== */
 const PIPELINE_STAGES = [
-  { id: 'PARSING_INTENT',        name: '1. Parsing Intent',           desc: 'LLM extracts structured IntentSchema (Zone 0→1)' },
-  { id: 'INTENT_PARSED',         name: '2. Intent Validated',         desc: 'Pydantic validation confirms required attributes' },
-  { id: 'ASSESSING_REQUEST_RISK',name: '3. Intent Risk Assessment',   desc: 'Deterministic Stage 1 risk scorer' },
-  { id: 'REQUEST_RISK_ASSESSED', name: '4. Intent Risk Verified',     desc: 'Impact classified: Low / Medium / High' },
-  { id: 'PLANNING',              name: '5. Deterministic Planning',   desc: 'Generating declarative deployment & rollback plan' },
-  { id: 'PLAN_READY',            name: '6. Plan Ready',               desc: 'Idempotency key & workload spec generated' },
-  { id: 'ASSESSING_PLAN_RISK',   name: '7. Plan Risk Assessment',     desc: 'Deterministic Stage 2 plan risk scorer' },
-  { id: 'PLAN_RISK_ASSESSED',    name: '8. Plan Risk Evaluated',      desc: 'Surge, namespace & replicas reviewed' },
-  { id: 'CHECKING_POLICY',       name: '9. OPA Policy Gate',          desc: 'Rego policy: bounded-autonomy authority check' },
-  { id: 'POLICY_PASSED',         name: '10. Policy Clearance',        desc: 'Autonomous execution authorized' },
-  { id: 'SIMULATING',            name: '11. Environment Simulation',  desc: 'Dry-run preflight checks on target cluster' },
-  { id: 'SIMULATION_PASSED',     name: '12. Preflight Passed',        desc: 'Namespace quota & target readiness confirmed' },
-  { id: 'EXECUTING',             name: '13. Execution Controller',    desc: 'Immutable deployment rollout to Minikube' },
-  { id: 'VERIFYING',             name: '14. Post-Rollout Verify',     desc: 'Pod readiness & probe verification' },
-  { id: 'SUCCESS',               name: '15. Operational Success',     desc: 'Workload active & healthy in target namespace' },
+  { id: 'PARSING_INTENT',         name: '1. Parsing Intent',          desc: 'LLM extracts structured IntentSchema (Zone 0→1)' },
+  { id: 'INTENT_PARSED',          name: '2. Intent Validated',        desc: 'Pydantic validation confirms required attributes' },
+  { id: 'ASSESSING_REQUEST_RISK', name: '3. Intent Risk Assessment',  desc: 'Deterministic Stage 1 risk scorer' },
+  { id: 'REQUEST_RISK_ASSESSED',  name: '4. Intent Risk Verified',    desc: 'Impact classified: Low / Medium / High' },
+  { id: 'PLANNING',               name: '5. Deterministic Planning',  desc: 'Generating declarative deployment & rollback plan' },
+  { id: 'PLAN_READY',             name: '6. Plan Ready',              desc: 'Idempotency key & workload spec generated' },
+  { id: 'ASSESSING_PLAN_RISK',    name: '7. Plan Risk Assessment',    desc: 'Deterministic Stage 2 plan risk scorer' },
+  { id: 'PLAN_RISK_ASSESSED',     name: '8. Plan Risk Evaluated',     desc: 'Surge, namespace & replicas reviewed' },
+  { id: 'CHECKING_POLICY',        name: '9. OPA Policy Gate',         desc: 'Rego policy: bounded-autonomy authority check' },
+  { id: 'POLICY_PASSED',          name: '10. Policy Clearance',       desc: 'Autonomous execution authorized' },
+  { id: 'SIMULATING',             name: '11. Environment Simulation', desc: 'Dry-run preflight checks on target cluster' },
+  { id: 'SIMULATION_PASSED',      name: '12. Preflight Passed',       desc: 'Namespace quota & target readiness confirmed' },
+  { id: 'EXECUTING',              name: '13. Execution Controller',   desc: 'Immutable deployment rollout to Minikube' },
+  { id: 'VERIFYING',              name: '14. Post-Rollout Verify',    desc: 'Pod readiness & probe verification' },
+  { id: 'SUCCESS',                name: '15. Operational Success',    desc: 'Workload active & healthy in target namespace' },
 ];
 
 /* ==========================================================================
    STATE
    ========================================================================== */
-let activeTaskId    = null;
-let pollInterval    = null;
-let approvalData    = null;  // currently open approval modal data
-let lastAuditCount  = 0;
-let lastAuditTaskId = null;
+let activeTaskId      = null;
+let pollInterval      = null;
+let approvalData      = null;   // currently open approval modal data
+let lastAuditCount    = 0;
+let lastAuditTaskId   = null;
+let taskStartTime     = null;   // when the current task was submitted
+let stageStartTimes   = {};     // { stageId: timestamp }
+let lastActiveStageId = null;   // tracks stage transitions for timing
 
 /* ==========================================================================
    BOOTSTRAP
@@ -121,6 +124,14 @@ function setupEventListeners() {
       document.querySelectorAll('.modal-overlay.active').forEach(m => m.classList.remove('active'));
     }
   });
+
+  // Task ID copy-to-clipboard
+  document.getElementById('active-task-id')?.addEventListener('click', () => {
+    const id = document.getElementById('active-task-id')?.textContent;
+    if (id && id !== '—') {
+      navigator.clipboard.writeText(id).then(() => toast('Copied', 'Task ID copied to clipboard', 'info'));
+    }
+  });
 }
 
 /* ==========================================================================
@@ -192,7 +203,7 @@ function updateMonitor(dotId, textId, connected, onText, offText) {
   const dot  = document.getElementById(dotId);
   const text = document.getElementById(textId);
   if (!dot || !text) return;
-  dot.className  = `pulse-dot ${connected ? '' : 'dot-offline'}`;
+  dot.className  = `pulse-dot ${connected ? 'dot-green' : 'dot-offline'}`;
   text.textContent = connected ? onText : offText;
 }
 
@@ -212,16 +223,25 @@ async function handleTaskSubmit(e) {
 
   try {
     const res = await window.api.createTask(prompt, ns, env);
-    activeTaskId = res.task_id;
+    activeTaskId  = res.task_id;
+    taskStartTime = Date.now();
+    stageStartTimes   = {};
+    lastActiveStageId = null;
 
     // Show task header
     show('active-task-container');
-    setText('active-task-id', res.task_id);
+    renderTaskId(res.task_id);
     setTaskStatusBadge('RECEIVED');
 
     renderPipelineStepper('RECEIVED', null);
     lastAuditCount  = 0;
     lastAuditTaskId = activeTaskId;
+
+    // Clear audit log for the new task
+    const auditContainer = document.getElementById('audit-log-stream');
+    if (auditContainer) {
+      auditContainer.innerHTML = '<div class="audit-empty">Task submitted — awaiting pipeline events…</div>';
+    }
 
     toast('Task submitted', `ID: ${res.task_id.substring(0, 12)}…`, 'success');
     startTaskPolling(activeTaskId);
@@ -234,14 +254,33 @@ async function handleTaskSubmit(e) {
 }
 
 /* ==========================================================================
+   TASK ID DISPLAY
+   ========================================================================== */
+function renderTaskId(taskId) {
+  const el = document.getElementById('active-task-id');
+  if (!el) return;
+  // Show full UUID but truncate visually for readability
+  el.title        = taskId;
+  el.textContent  = taskId;
+  el.style.cursor = 'pointer';
+}
+
+/* ==========================================================================
    TASK POLLING
    ========================================================================== */
 const TERMINAL_STATES = new Set(['success', 'failed', 'rejected', 'rolled_back']);
 
 function startTaskPolling(taskId) {
   if (pollInterval) clearInterval(pollInterval);
-  pollTask(taskId);  // immediate
-  pollInterval = setInterval(() => pollTask(taskId), 1400);
+
+  // First poll almost immediately for fast feedback
+  setTimeout(() => pollTask(taskId), 200);
+
+  // Then poll every 1.4s with a small jitter to avoid thundering-herd
+  pollInterval = setInterval(() => {
+    const jitter = Math.random() * 200;
+    setTimeout(() => pollTask(taskId), jitter);
+  }, 1400);
 }
 
 async function pollTask(taskId) {
@@ -251,6 +290,9 @@ async function pollTask(taskId) {
 
     setTaskStatusBadge(task.status);
     renderPipelineStepper(task.status, task.current_step);
+
+    // Update elapsed time counter
+    updateElapsedDisplay();
 
     // Refresh audit trail (only when new events arrive)
     await refreshTaskAudit(taskId);
@@ -272,6 +314,18 @@ async function pollTask(taskId) {
     }
   } catch (err) {
     console.error('Poll error:', err);
+  }
+}
+
+/* ==========================================================================
+   ELAPSED TIME DISPLAY
+   ========================================================================== */
+function updateElapsedDisplay() {
+  if (!taskStartTime) return;
+  const elapsed = Math.floor((Date.now() - taskStartTime) / 1000);
+  const hint = document.querySelector('.task-pg-hint');
+  if (hint) {
+    hint.textContent = `Durable ExecutionContext · PostgreSQL · +${elapsed}s`;
   }
 }
 
@@ -302,16 +356,27 @@ function renderPipelineStepper(status, currentStep) {
 
   // Resolve the active stage index
   let activeIdx = PIPELINE_STAGES.findIndex(s => s.id === normStep || s.id === normStatus);
-  if (normStatus === 'SUCCESS')            activeIdx = PIPELINE_STAGES.length - 1;
-  if (normStatus === 'AWAITING_APPROVAL')  activeIdx = 8; // CHECKING_POLICY gate
+  if (normStatus === 'SUCCESS')           activeIdx = PIPELINE_STAGES.length - 1;
+  if (normStatus === 'AWAITING_APPROVAL') activeIdx = 8; // CHECKING_POLICY gate
+
+  // Track stage timing
+  const currentStageId = PIPELINE_STAGES[activeIdx]?.id || normStep;
+  if (currentStageId && currentStageId !== lastActiveStageId) {
+    stageStartTimes[currentStageId] = Date.now();
+    lastActiveStageId = currentStageId;
+  }
+
+  const isFailed = ['FAILED', 'ROLLED_BACK', 'REJECTED'].includes(normStatus);
 
   const rows = PIPELINE_STAGES.map((stage, idx) => {
-    let rowClass   = 'step-row';
-    let indicator  = String(idx + 1);
+    let rowClass  = 'step-row';
+    let indicator = String(idx + 1);
+    let duration  = '';
 
     if (normStatus === 'SUCCESS' && idx === PIPELINE_STAGES.length - 1) {
       rowClass  += ' step-success-final';
       indicator  = '✓';
+      duration   = formatDuration(stageStartTimes[stage.id]);
     } else if (normStatus === 'SUCCESS' && idx < PIPELINE_STAGES.length - 1) {
       rowClass  += ' step-passed';
       indicator  = '✓';
@@ -321,7 +386,7 @@ function renderPipelineStepper(status, currentStep) {
     } else if (normStatus === 'AWAITING_APPROVAL' && idx < 8) {
       rowClass  += ' step-passed';
       indicator  = '✓';
-    } else if (['FAILED', 'ROLLED_BACK', 'REJECTED'].includes(normStatus) && idx === activeIdx) {
+    } else if (isFailed && idx === activeIdx) {
       rowClass  += ' step-failed';
       indicator  = '✕';
     } else if (idx < activeIdx) {
@@ -330,17 +395,26 @@ function renderPipelineStepper(status, currentStep) {
     } else if (idx === activeIdx) {
       rowClass  += ' step-current';
       indicator  = '<i class="fas fa-circle-notch spin" style="font-size:0.8em"></i>';
+      duration   = stageStartTimes[stage.id]
+        ? `<span class="step-duration">${formatDuration(stageStartTimes[stage.id])}</span>`
+        : '';
     } else {
       rowClass  += ' step-pending';
     }
 
+    // Error annotation for failed stages
+    const errorNote = (isFailed && idx === activeIdx)
+      ? `<div class="step-error-label">Pipeline halted at this stage</div>` : '';
+
     return `
-      <div class="${rowClass}">
+      <div class="${rowClass}" role="listitem">
         <div class="step-indicator">${indicator}</div>
         <div class="step-info">
           <div class="step-name">${stage.name}</div>
           <div class="step-desc">${stage.desc}</div>
+          ${errorNote}
         </div>
+        ${duration && typeof duration === 'string' && duration.includes('step-duration') ? duration : ''}
       </div>`;
   });
 
@@ -351,6 +425,15 @@ function renderPipelineStepper(status, currentStep) {
   if (activeRow) {
     activeRow.scrollIntoView({ behavior: 'smooth', block: 'nearest' });
   }
+}
+
+function formatDuration(startTime) {
+  if (!startTime) return '';
+  const elapsed = Math.floor((Date.now() - startTime) / 1000);
+  if (elapsed < 60) return `${elapsed}s`;
+  const m = Math.floor(elapsed / 60);
+  const s = elapsed % 60;
+  return `${m}m${s}s`;
 }
 
 function setTaskStatusBadge(status) {
@@ -382,16 +465,28 @@ async function refreshTaskAudit(taskId) {
     lastAuditCount  = events.length;
     lastAuditTaskId = taskId;
 
-    container.innerHTML = events.map(ev => {
-      const time = new Date(ev.timestamp).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit', second: '2-digit' });
+    container.innerHTML = events.map((ev, idx) => {
+      const time       = new Date(ev.timestamp).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit', second: '2-digit' });
       const payloadStr = ev.payload ? JSON.stringify(ev.payload, null, 2) : '';
+      const hasPayload = Boolean(payloadStr);
+      const collapseId = `audit-payload-${idx}`;
+
+      const payloadBlock = hasPayload
+        ? `<details class="audit-payload-details">
+             <summary class="audit-payload-toggle">
+               <i class="fas fa-code"></i> Payload (${Object.keys(ev.payload || {}).length} keys)
+             </summary>
+             <div class="audit-payload">${escapeHtml(payloadStr)}</div>
+           </details>`
+        : '';
+
       return `
-        <div class="audit-entry">
+        <div class="audit-entry" role="log">
           <div class="audit-entry-header">
-            <span class="audit-event-type">${ev.event_type}</span>
-            <span class="audit-meta">${time} · ${ev.actor}</span>
+            <span class="audit-event-type">${escapeHtml(ev.event_type)}</span>
+            <span class="audit-meta">${time} · <span class="audit-actor">${escapeHtml(ev.actor)}</span></span>
           </div>
-          ${payloadStr ? `<div class="audit-payload">${escapeHtml(payloadStr)}</div>` : ''}
+          ${payloadBlock}
         </div>`;
     }).join('');
 
@@ -414,7 +509,7 @@ async function refreshApprovals() {
     if (!container) return;
 
     if (badge) {
-      badge.textContent = list.length;
+      badge.textContent   = list.length;
       badge.style.display = list.length > 0 ? 'inline-flex' : 'none';
     }
 
@@ -428,22 +523,33 @@ async function refreshApprovals() {
       return;
     }
 
-    container.innerHTML = list.map(appr => `
-      <div class="approval-item">
-        <div class="approval-meta">
-          <span class="approval-id" title="Approval ID">${appr.approval_id}</span>
-          <span class="tag-high">PENDING</span>
-        </div>
-        <div class="approval-task-ref">
-          Task: <strong>${appr.task_id}</strong> · Action: <strong>${appr.action_id}</strong>
-        </div>
-        <div class="approval-reason">${escapeHtml(appr.reason)}</div>
-        <div class="approval-actions">
-          <button class="btn btn-success btn-sm" onclick="openApprovalModal(${JSON.stringify(appr.approval_id)}, ${JSON.stringify(appr.task_id)}, ${JSON.stringify(appr.reason)})">
-            <i class="fas fa-gavel"></i> Review Decision
-          </button>
-        </div>
-      </div>`).join('');
+    container.innerHTML = list.map(appr => {
+      const shortApprId = appr.approval_id.substring(0, 8) + '…';
+      const shortTaskId = appr.task_id.substring(0, 8) + '…';
+      const reasonPreview = (appr.reason || '').substring(0, 120) + ((appr.reason || '').length > 120 ? '…' : '');
+
+      return `
+        <div class="approval-item" role="listitem">
+          <div class="approval-meta">
+            <span class="approval-id" title="${escapeHtml(appr.approval_id)}">${escapeHtml(shortApprId)}</span>
+            <span class="tag-high">PENDING</span>
+          </div>
+          <div class="approval-task-ref">
+            Task <span class="mono-id" title="${escapeHtml(appr.task_id)}">${escapeHtml(shortTaskId)}</span>
+            · Action <strong>${escapeHtml(appr.action_id)}</strong>
+          </div>
+          <div class="approval-reason">${escapeHtml(reasonPreview)}</div>
+          <div class="approval-actions">
+            <button
+              class="btn btn-success btn-sm"
+              onclick="openApprovalModal(${JSON.stringify(appr.approval_id)}, ${JSON.stringify(appr.task_id)}, ${JSON.stringify(appr.reason)})"
+              aria-label="Review approval decision"
+            >
+              <i class="fas fa-gavel"></i> Review Decision
+            </button>
+          </div>
+        </div>`;
+    }).join('');
   } catch (err) {
     console.warn('Approvals refresh failed:', err);
   }
@@ -454,10 +560,18 @@ window.openApprovalModal = (approvalId, taskId, reason) => {
 
   const details = document.getElementById('modal-approval-details');
   if (details) {
+    const shortApprId = approvalId.substring(0, 16) + '…';
+    const shortTaskId = taskId.substring(0, 16) + '…';
     details.innerHTML = `
-      <div style="font-family: var(--font-mono); font-size: 0.79rem; background: rgba(0,0,0,0.3); border-radius: 8px; padding: 12px; margin-bottom: 12px; display: flex; flex-direction: column; gap: 6px;">
-        <div><span style="color: var(--text-subtle);">Approval ID: </span><span style="color: var(--neon-cyan);">${escapeHtml(approvalId)}</span></div>
-        <div><span style="color: var(--text-subtle);">Task ID: </span><span style="color: var(--neon-blue);">${escapeHtml(taskId)}</span></div>
+      <div class="approval-modal-meta">
+        <div class="approval-modal-row">
+          <span class="approval-modal-label">Approval ID</span>
+          <span class="mono-id neon-cyan" title="${escapeHtml(approvalId)}">${escapeHtml(shortApprId)}</span>
+        </div>
+        <div class="approval-modal-row">
+          <span class="approval-modal-label">Task ID</span>
+          <span class="mono-id neon-blue" title="${escapeHtml(taskId)}">${escapeHtml(shortTaskId)}</span>
+        </div>
       </div>
       <div class="approval-reason">${escapeHtml(reason)}</div>`;
   }
@@ -475,7 +589,7 @@ async function handleApprove() {
     await window.api.approveTask(approvalData.approval_id, window.api.userId, comment);
     closeModal('approval-decision-modal');
     activeTaskId = approvalData.task_id;
-    setText('active-task-id', activeTaskId);
+    renderTaskId(activeTaskId);
     show('active-task-container');
     toast('Operation approved', 'Resuming execution pipeline…', 'success');
     startTaskPolling(activeTaskId);
@@ -532,16 +646,20 @@ window.refreshWorkloads = async function () {
     }
 
     container.innerHTML = workloads.map(w => {
-      const isReady = w.ready_replicas >= w.replicas;
+      const isReady    = w.ready_replicas >= w.replicas;
+      const statusPct  = w.replicas > 0 ? Math.round((w.ready_replicas / w.replicas) * 100) : 0;
+
       return `
-        <div class="workload-item">
-          <div>
+        <div class="workload-item" role="listitem">
+          <div class="workload-info">
             <div class="workload-name">${escapeHtml(w.name)}</div>
-            <div class="workload-meta">${escapeHtml(w.namespace)} · ${escapeHtml(w.image)}</div>
+            <div class="workload-meta">${escapeHtml(w.namespace)} · <span class="workload-image">${escapeHtml(w.image)}</span></div>
           </div>
-          <span class="workload-status ${isReady ? 'ws-ready' : 'ws-progressing'}">
-            ${w.ready_replicas}/${w.replicas} ${isReady ? 'Ready' : 'Pending'}
-          </span>
+          <div class="workload-right">
+            <span class="workload-status ${isReady ? 'ws-ready' : 'ws-progressing'}">
+              ${w.ready_replicas}/${w.replicas}${isReady ? ' ✓' : ''}
+            </span>
+          </div>
         </div>`;
     }).join('');
   } catch (err) {
@@ -579,7 +697,6 @@ function toast(title, message = '', type = 'info') {
   setTimeout(() => {
     el.classList.add('toast-out');
     el.addEventListener('animationend', () => el.remove(), { once: true });
-    // Fallback remove
     setTimeout(() => el.remove(), 400);
   }, 4000);
 }

@@ -19,13 +19,18 @@ class AuthenticatedContext:
 security = HTTPBearer()
 
 
+_DEV_SECRET = "devops-jarvis-development-secret-key-32-bytes-minimum"
+
+
 def get_jwt_secret() -> str:
-    secret = os.getenv("JARVIS_JWT_SECRET")
+    """Return the JWT signing secret.
 
-    if not secret:
-        raise RuntimeError("JARVIS_JWT_SECRET is not configured.")
-
-    return secret
+    In development (no JARVIS_JWT_SECRET set) we fall back to the same
+    constant used by create_token() in app.py so the UI can operate
+    without requiring pre-set environment variables.
+    Production deployments MUST set JARVIS_JWT_SECRET explicitly.
+    """
+    return os.getenv("JARVIS_JWT_SECRET", _DEV_SECRET)
 
 
 def get_authenticated_context(

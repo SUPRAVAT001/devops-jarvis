@@ -244,6 +244,11 @@ body::before {
   flex-shrink: 0;
 }
 
+.pulse-dot.dot-green {
+  background-color: var(--neon-green);
+  box-shadow: 0 0 7px var(--neon-green);
+}
+
 .pulse-dot.dot-amber {
   background-color: var(--neon-amber);
   box-shadow: 0 0 7px var(--neon-amber);
@@ -673,17 +678,31 @@ body::before {
   border-color: var(--border-dim);
 }
 
+.workload-info { flex: 1; min-width: 0; }
+.workload-right { flex-shrink: 0; }
+
 .workload-name {
   font-family: var(--font-mono);
   font-size: 0.8rem;
   color: var(--text-main);
   font-weight: 600;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
 }
 
 .workload-meta {
   font-size: 0.69rem;
   color: var(--text-muted);
   margin-top: 1px;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.workload-image {
+  color: var(--text-subtle);
+  font-family: var(--font-mono);
 }
 
 .workload-status {
@@ -742,6 +761,13 @@ body::before {
   font-size: 0.82rem;
   color: var(--neon-cyan);
   font-weight: 600;
+  cursor: pointer;
+  word-break: break-all;
+  transition: opacity var(--t-fast);
+}
+
+.task-id-value:hover {
+  opacity: 0.75;
 }
 
 .task-pg-hint {
@@ -950,6 +976,14 @@ body::before {
   flex-shrink: 0;
 }
 
+.step-error-label {
+  font-size: 0.69rem;
+  color: var(--neon-rose);
+  font-family: var(--font-mono);
+  margin-top: 3px;
+  font-weight: 600;
+}
+
 /* ==========================================================================
    RIGHT COLUMN
    ========================================================================== */
@@ -1060,6 +1094,43 @@ body::before {
   display: block;
 }
 
+/* Inline helpers */
+.mono-id {
+  font-family: var(--font-mono);
+  font-size: 0.72rem;
+}
+
+.neon-cyan { color: var(--neon-cyan); }
+.neon-blue  { color: var(--neon-blue); }
+
+/* Approval modal meta block */
+.approval-modal-meta {
+  background: rgba(0, 0, 0, 0.35);
+  border-radius: var(--r-sm);
+  padding: 10px 12px;
+  margin-bottom: 14px;
+  display: flex;
+  flex-direction: column;
+  gap: 5px;
+}
+
+.approval-modal-row {
+  display: flex;
+  gap: 10px;
+  align-items: baseline;
+  font-size: 0.78rem;
+  font-family: var(--font-mono);
+}
+
+.approval-modal-label {
+  color: var(--text-subtle);
+  font-size: 0.7rem;
+  text-transform: uppercase;
+  letter-spacing: 0.06em;
+  min-width: 80px;
+  flex-shrink: 0;
+}
+
 /* Audit Trail */
 .audit-card {
   flex: 1;
@@ -1131,6 +1202,39 @@ body::before {
   font-size: 0.68rem;
   line-height: 1.5;
   word-break: break-all;
+  white-space: pre-wrap;
+  margin-top: 6px;
+  padding: 6px 8px;
+  background: rgba(0,0,0,0.2);
+  border-radius: var(--r-xs);
+}
+
+.audit-payload-details {
+  margin-top: 4px;
+}
+
+.audit-payload-toggle {
+  font-size: 0.68rem;
+  color: var(--text-subtle);
+  cursor: pointer;
+  list-style: none;
+  display: flex;
+  align-items: center;
+  gap: 5px;
+  padding: 2px 0;
+  transition: color var(--t-fast);
+  font-family: var(--font-mono);
+}
+
+.audit-payload-toggle::-webkit-details-marker { display: none; }
+
+.audit-payload-toggle:hover {
+  color: var(--neon-cyan);
+}
+
+.audit-actor {
+  color: var(--neon-violet);
+  font-size: 0.64rem;
 }
 
 .audit-empty {

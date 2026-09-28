@@ -79,6 +79,7 @@ Verification & Deterministic Rollback (Autonomous rollback if verification fails
 | **M1-P9** | Continuous AI Evaluation Framework | **COMPLETED** | `tests/evaluation/` runner passing |
 | **M1-P10** | M1 Completion Gate Verification | **COMPLETED** | 284/284 tests passing with Postgres & Minikube |
 | **M1-P11** | Milestone 2 (M2) Observability & RCA Design | **COMPLETED** | `docs/01-architecture/M2-OBSERVABILITY-RCA-DESIGN.md` |
+| **M1-P12** | Frontend Audit, UX Refinement & Real K8s Deployment | **COMPLETED** | `docs/project/FRONTEND-E2E-VALIDATION-2026-09-28.md` |
 
 ---
 

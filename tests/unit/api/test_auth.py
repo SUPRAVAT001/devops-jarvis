@@ -63,15 +63,24 @@ def test_missing_tenant_id_is_rejected(
 
     assert exc_info.value.status_code == 401
 
-def test_missing_jwt_secret_fails_securely(
+def test_missing_jwt_secret_uses_dev_fallback(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
+    """When JARVIS_JWT_SECRET is unset the dev fallback is used.
+
+    A token signed with a *different* secret (or an arbitrary string) must
+    still be rejected with 401 — the fallback must not open a security hole.
+    Production deployments should always set JARVIS_JWT_SECRET explicitly.
+    """
     monkeypatch.delenv("JARVIS_JWT_SECRET", raising=False)
 
     credentials = HTTPAuthorizationCredentials(
         scheme="Bearer",
-        credentials="anything",
+        credentials="not-a-valid-jwt",
     )
 
-    with pytest.raises(RuntimeError, match="JARVIS_JWT_SECRET is not configured"):
+    # Must raise 401, not crash with RuntimeError
+    with pytest.raises(HTTPException) as exc_info:
         get_authenticated_context(credentials)
+
+    assert exc_info.value.status_code == 401

@@ -1,3 +1,5 @@
+from typing import Any
+
 from kubernetes import client, config
 from kubernetes.client.exceptions import ApiException
 from jarvis.execution.rollback_state import RollbackState, RollbackStateStore
@@ -22,7 +24,17 @@ class KubernetesExecutor:
         config.load_kube_config()
         self._apps_api = client.AppsV1Api()
         self._core_api = client.CoreV1Api()
+        self._api_client = client.ApiClient()
         self._rollback_state_store = rollback_state_store
+
+    def _serialize_deployment(self, deployment: Any) -> dict[str, Any]:
+        if hasattr(deployment, "to_dict"):
+            raw = deployment.to_dict()
+        elif isinstance(deployment, dict):
+            raw = deployment
+        else:
+            raw = deployment
+        return self._api_client.sanitize_for_serialization(raw)
 
     def execute(self, action: DeploymentAction | RollbackAction) -> ExecutionResult:
         """
@@ -51,7 +63,7 @@ class KubernetesExecutor:
                             f"{action.task_id}:{action.action_id}:{action.tenant_id}:rollback-state"
                         ),
                         workload_existed=True,
-                        deployment=existing_deployment.to_dict(),
+                        deployment=self._serialize_deployment(existing_deployment),
                     ),
                     tenant_id=action.tenant_id,
                 )
@@ -143,6 +155,16 @@ class KubernetesExecutor:
                 action.rollback_state_ref,
                 tenant_id=action.tenant_id,
             )
+
+            if rollback_state is None and f":{action.tenant_id}:" not in action.rollback_state_ref:
+                candidate_ref = action.rollback_state_ref.replace(
+                    ":rollback-state",
+                    f":{action.tenant_id}:rollback-state",
+                )
+                rollback_state = self._rollback_state_store.get(
+                    candidate_ref,
+                    tenant_id=action.tenant_id,
+                )
 
             if rollback_state is None:
                 raise ValueError(

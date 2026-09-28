@@ -11,6 +11,7 @@ from fastapi.staticfiles import StaticFiles
 from jarvis.api.auth import (
     AuthenticatedContext,
     get_authenticated_context,
+    get_jwt_secret,
 )
 from jarvis.api.dependencies import (
     get_approval_service,
@@ -159,13 +160,9 @@ def auth_check(
     summary="Generate operator JWT token for UI/API session",
 )
 def create_token(body: TokenRequest) -> TokenResponse:
-    secret = os.environ.get(
-        "JARVIS_JWT_SECRET",
-        "devops-jarvis-development-secret-key-32-bytes-minimum",
-    )
     token = jwt.encode(
         {"sub": body.user_id, "tenant_id": body.tenant_id},
-        secret,
+        get_jwt_secret(),
         algorithm="HS256",
     )
     return TokenResponse(
