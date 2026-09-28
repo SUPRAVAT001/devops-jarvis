@@ -6,9 +6,9 @@
 ---
 
 ```yaml
-GIT_COMMIT: 47d34fcd93d1c41249e858896eae12cc4f7c0fef (pending final clean commit)
+GIT_COMMIT: e382716 (feat: harden M1 control plane, normalize migrations, and add observability & evaluation foundation)
 GIT_BRANCH: main
-WORKTREE_CLEAN: PENDING_COMMIT (all changes verified and tested)
+WORKTREE_CLEAN: YES
 REMOTE_SYNC: PENDING_PUSH (origin: gitlab, github: github)
 PYTHON_VERSION: 3.14.4
 TEST_COUNT: 284
