@@ -83,6 +83,7 @@ Verification & Deterministic Rollback (Autonomous rollback if verification fails
 | **M1-P11** | Milestone 2 (M2) Observability & RCA Design | **COMPLETED** | `docs/01-architecture/M2-OBSERVABILITY-RCA-DESIGN.md` |
 | **M1-P12** | Frontend Audit, UX Refinement & Real K8s Deployment | **COMPLETED** | `docs/project/FRONTEND-E2E-VALIDATION-2026-09-28.md` |
 | **M1-P13** | Post-M1 Product Validation & Approval-Flow Checkpoint | **COMPLETED** | `docs/project/POST-M1-PRODUCT-VALIDATION-2026-09-30.md` |
+| **M1-P14** | Complete Frontend Product Build & Mock Service Layer | **COMPLETED** | `docs/project/FRONTEND-COMPLETE-2026-09-30.md` |
 
 ---
 
@@ -118,12 +119,13 @@ Verification & Deterministic Rollback (Autonomous rollback if verification fails
 ## 7. Known Limitations
 
 - **Minikube Dependency for Integration Tests:** Integration tests require a running Kubernetes cluster. Pure unit tests run independently without external infrastructure.
-- **Static Dashboard UI:** Basic operational dashboard in `web/` provides operational visibility; planned for full SPA upgrade in M2.
+- **Frontend Mode:** Frontend is 100% complete and fully functional with a clean service abstraction and mock service layer (`JarvisServiceMode = 'DEMO'`). Backend integration to connect FastAPI REST endpoints will proceed in controlled phases.
 
 ---
 
 ## 8. Next Milestone Roadmap
 
+- **Frontend FastAPI Integration:** Connect frontend service abstraction to real FastAPI endpoints (Auth, Health, Tasks, Approvals, Deployments, Activity) one by one.
 - **Milestone 2 (M2):** Observability Ingress, Log/Trace Correlation, Root Cause Analysis (RCA) Engine, and Controlled Remediation Proposals.
 - **Milestone 3 (M3):** Multi-Agent Specialization (Monitoring, RCA, Deployment, Incident Agents) communicating through typed contracts.
 
