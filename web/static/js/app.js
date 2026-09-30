@@ -1148,9 +1148,6 @@ document.addEventListener('DOMContentLoaded', () => {
     });
   });
 
-  // Task form submit
-  document.getElementById('task-form')?.addEventListener('submit', handleTaskFormSubmit);
-
   // Env select sync
   document.getElementById('env-select-visible')?.addEventListener('change', e => {
     Util.setVal('env-select', e.target.value);

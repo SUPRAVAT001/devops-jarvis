@@ -246,6 +246,11 @@
       }
       if (state === 'FAILED') {
         this._pushActivity('TASK_FAILED', task.prompt.slice(0, 60) + ' — failed', task.task_id, task.environment, 'failed', {});
+        if (task._scenario === 'exec-fail' && task._seq[task._seqIdx + 1] === 'ROLLED_BACK') {
+          task._seqIdx++;
+          task._timer = setTimeout(() => this._tick(id), 800);
+          return;
+        }
       }
       if (state === 'ROLLED_BACK') {
         this._pushActivity('TASK_ROLLED_BACK', task.prompt.slice(0, 60) + ' — rolled back', task.task_id, task.environment, 'failed', {});
