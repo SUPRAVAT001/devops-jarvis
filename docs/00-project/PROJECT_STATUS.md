@@ -1,10 +1,10 @@
 # DevOps Jarvis — Project Status & Engineering Ledger
 
-**Last Updated:** 2026-09-28  
+**Last Updated:** 2026-09-30  
 **Release:** Milestone 1 (M1) Hardened Control Plane  
 **Status:** GREEN FLAG — Production Ready Foundation  
 **Git Branch:** `main`  
-**Test Suite:** 284/284 Passed (100% pass rate)
+**Test Suite:** 285/285 Passed (100% pass rate)
 
 ---
 
@@ -18,6 +18,8 @@ Milestone 1 (M1 Hardening) has successfully stabilized the core control plane:
 - Task execution contexts are persisted, ensuring safe approval resume across restarts.
 - Typed read-only inspection boundary and deterministic action registry implemented.
 - Observability and continuous evaluation frameworks established.
+- Web control interface audited, enriched, and validated against Minikube.
+- Full Human-in-the-Loop (HITL) approval, rejection safety, and replay protection validated.
 
 ---
 
@@ -80,16 +82,17 @@ Verification & Deterministic Rollback (Autonomous rollback if verification fails
 | **M1-P10** | M1 Completion Gate Verification | **COMPLETED** | 284/284 tests passing with Postgres & Minikube |
 | **M1-P11** | Milestone 2 (M2) Observability & RCA Design | **COMPLETED** | `docs/01-architecture/M2-OBSERVABILITY-RCA-DESIGN.md` |
 | **M1-P12** | Frontend Audit, UX Refinement & Real K8s Deployment | **COMPLETED** | `docs/project/FRONTEND-E2E-VALIDATION-2026-09-28.md` |
+| **M1-P13** | Post-M1 Product Validation & Approval-Flow Checkpoint | **COMPLETED** | `docs/project/POST-M1-PRODUCT-VALIDATION-2026-09-30.md` |
 
 ---
 
 ## 4. Current Test & Quality Status
 
-- **Unit Tests:** 276 passed
+- **Unit Tests:** 277 passed
 - **Integration Tests:** 4 passed (against live Minikube and PostgreSQL)
 - **Evaluation Scenarios:** 4 passed
-- **Total Test Suite:** **284 passed, 0 failed, 1 warning**
-- **Test Duration:** ~8.6 seconds
+- **Total Test Suite:** **285 passed, 0 failed, 1 warning**
+- **Test Duration:** ~27 seconds (including live Minikube integration tests)
 
 ---
 

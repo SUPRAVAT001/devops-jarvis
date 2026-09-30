@@ -55,3 +55,14 @@ def test_critical_risk_requires_approval():
 
     assert decision.decision == PolicyDecisionType.REQUIRE_APPROVAL
     assert decision.policy == "critical-risk-requires-approval"
+
+
+def test_strict_change_management_requires_approval(monkeypatch):
+    monkeypatch.setenv("JARVIS_STRICT_CHANGE_MANAGEMENT", "true")
+    decision = PolicyEngine().evaluate(
+        make_risk(RiskLevel.LOW)
+    )
+
+    assert decision.decision == PolicyDecisionType.REQUIRE_APPROVAL
+    assert decision.policy == "strict-change-management"
+

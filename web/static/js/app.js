@@ -268,7 +268,18 @@ function renderTaskId(taskId) {
 /* ==========================================================================
    TASK POLLING
    ========================================================================== */
-const TERMINAL_STATES = new Set(['success', 'failed', 'rejected', 'rolled_back']);
+const TERMINAL_STATES = new Set([
+  'success',
+  'failed',
+  'rejected',
+  'rolled_back',
+  'simulation_failed',
+  'approval_expired',
+  'intent_failed',
+  'planning_failed',
+  'rollback_failed',
+  'cancelled',
+]);
 
 function startTaskPolling(taskId) {
   if (pollInterval) clearInterval(pollInterval);
@@ -358,6 +369,11 @@ function renderPipelineStepper(status, currentStep) {
   let activeIdx = PIPELINE_STAGES.findIndex(s => s.id === normStep || s.id === normStatus);
   if (normStatus === 'SUCCESS')           activeIdx = PIPELINE_STAGES.length - 1;
   if (normStatus === 'AWAITING_APPROVAL') activeIdx = 8; // CHECKING_POLICY gate
+  if (normStatus === 'APPROVED')          activeIdx = 9; // POLICY_PASSED
+  if (normStatus === 'SIMULATION_FAILED') activeIdx = 10; // SIMULATING preflight check
+  if (normStatus === 'REJECTED' && activeIdx < 0) activeIdx = 8; // Policy gate rejection
+  if (normStatus === 'PLANNING_FAILED')   activeIdx = 4;
+  if (normStatus === 'INTENT_FAILED')     activeIdx = 0;
 
   // Track stage timing
   const currentStageId = PIPELINE_STAGES[activeIdx]?.id || normStep;
@@ -366,7 +382,17 @@ function renderPipelineStepper(status, currentStep) {
     lastActiveStageId = currentStageId;
   }
 
-  const isFailed = ['FAILED', 'ROLLED_BACK', 'REJECTED'].includes(normStatus);
+  const isFailed = [
+    'FAILED',
+    'ROLLED_BACK',
+    'REJECTED',
+    'SIMULATION_FAILED',
+    'APPROVAL_EXPIRED',
+    'INTENT_FAILED',
+    'PLANNING_FAILED',
+    'ROLLBACK_FAILED',
+    'CANCELLED',
+  ].includes(normStatus);
 
   const rows = PIPELINE_STAGES.map((stage, idx) => {
     let rowClass  = 'step-row';
@@ -500,6 +526,8 @@ async function refreshTaskAudit(taskId) {
 /* ==========================================================================
    APPROVALS
    ========================================================================== */
+let cachedApprovals = {};
+
 async function refreshApprovals() {
   try {
     const list      = await window.api.listApprovals();
@@ -507,6 +535,9 @@ async function refreshApprovals() {
     const badge     = document.getElementById('pending-approval-count');
 
     if (!container) return;
+
+    cachedApprovals = {};
+    (list || []).forEach(a => { cachedApprovals[a.approval_id] = a; });
 
     if (badge) {
       badge.textContent   = list.length;
@@ -527,22 +558,27 @@ async function refreshApprovals() {
       const shortApprId = appr.approval_id.substring(0, 8) + '…';
       const shortTaskId = appr.task_id.substring(0, 8) + '…';
       const reasonPreview = (appr.reason || '').substring(0, 120) + ((appr.reason || '').length > 120 ? '…' : '');
+      const expiryText = appr.expires_at ? new Date(appr.expires_at).toLocaleTimeString() : 'N/A';
 
       return `
         <div class="approval-item" role="listitem">
           <div class="approval-meta">
             <span class="approval-id" title="${escapeHtml(appr.approval_id)}">${escapeHtml(shortApprId)}</span>
-            <span class="tag-high">PENDING</span>
+            <span class="tag-high">${escapeHtml((appr.status || 'PENDING').toUpperCase())}</span>
           </div>
           <div class="approval-task-ref">
             Task <span class="mono-id" title="${escapeHtml(appr.task_id)}">${escapeHtml(shortTaskId)}</span>
             · Action <strong>${escapeHtml(appr.action_id)}</strong>
           </div>
           <div class="approval-reason">${escapeHtml(reasonPreview)}</div>
+          <div style="font-size: 0.7rem; color: var(--text-subtle); margin: 6px 0 10px;">
+            <i class="fas fa-clock" style="margin-right: 4px;"></i>Expires: ${escapeHtml(expiryText)}
+            · <i class="fas fa-user" style="margin-left: 6px; margin-right: 4px;"></i>${escapeHtml(appr.requester_id || 'operator')}
+          </div>
           <div class="approval-actions">
             <button
               class="btn btn-success btn-sm"
-              onclick="openApprovalModal(${JSON.stringify(appr.approval_id)}, ${JSON.stringify(appr.task_id)}, ${JSON.stringify(appr.reason)})"
+              onclick="openApprovalModal(${JSON.stringify(appr.approval_id)})"
               aria-label="Review approval decision"
             >
               <i class="fas fa-gavel"></i> Review Decision
@@ -555,25 +591,68 @@ async function refreshApprovals() {
   }
 }
 
-window.openApprovalModal = (approvalId, taskId, reason) => {
-  approvalData = { approval_id: approvalId, task_id: taskId };
+window.openApprovalModal = (approvalId, taskIdFallback, reasonFallback) => {
+  const appr = cachedApprovals[approvalId] || {
+    approval_id: approvalId,
+    task_id: taskIdFallback || 'unknown',
+    action_id: 'deploy_workload',
+    tenant_id: window.api.tenantId,
+    requester_id: window.api.userId,
+    reason: reasonFallback || 'Human authorization required by operational policy.',
+    status: 'pending',
+    expires_at: null,
+  };
+
+  approvalData = { approval_id: appr.approval_id, task_id: appr.task_id };
 
   const details = document.getElementById('modal-approval-details');
   if (details) {
-    const shortApprId = approvalId.substring(0, 16) + '…';
-    const shortTaskId = taskId.substring(0, 16) + '…';
+    const expiresFormatted = appr.expires_at ? new Date(appr.expires_at).toLocaleString() : '1 hour window';
     details.innerHTML = `
       <div class="approval-modal-meta">
         <div class="approval-modal-row">
           <span class="approval-modal-label">Approval ID</span>
-          <span class="mono-id neon-cyan" title="${escapeHtml(approvalId)}">${escapeHtml(shortApprId)}</span>
+          <span class="mono-id neon-cyan" title="${escapeHtml(appr.approval_id)}">${escapeHtml(appr.approval_id)}</span>
         </div>
         <div class="approval-modal-row">
           <span class="approval-modal-label">Task ID</span>
-          <span class="mono-id neon-blue" title="${escapeHtml(taskId)}">${escapeHtml(shortTaskId)}</span>
+          <span class="mono-id neon-blue" title="${escapeHtml(appr.task_id)}">${escapeHtml(appr.task_id)}</span>
+        </div>
+        <div class="approval-modal-row">
+          <span class="approval-modal-label">Action</span>
+          <span class="mono-id" style="color: var(--neon-amber);">${escapeHtml(appr.action_id || 'deploy_workload')}</span>
+        </div>
+        <div class="approval-modal-row">
+          <span class="approval-modal-label">Requester</span>
+          <span class="mono-id">${escapeHtml(appr.requester_id || 'operator')}</span>
+        </div>
+        <div class="approval-modal-row">
+          <span class="approval-modal-label">Tenant</span>
+          <span class="mono-id">${escapeHtml(appr.tenant_id || window.api.tenantId)}</span>
+        </div>
+        <div class="approval-modal-row">
+          <span class="approval-modal-label">Status</span>
+          <span class="tag-high">${escapeHtml((appr.status || 'PENDING').toUpperCase())}</span>
+        </div>
+        <div class="approval-modal-row">
+          <span class="approval-modal-label">Expires At</span>
+          <span class="mono-id">${escapeHtml(expiresFormatted)}</span>
         </div>
       </div>
-      <div class="approval-reason">${escapeHtml(reason)}</div>`;
+      <div class="approval-reason" style="margin-top: 10px;">
+        <div style="font-weight: 600; margin-bottom: 4px; color: var(--neon-amber);">
+          <i class="fas fa-shield-halved"></i> Policy Clearance Required
+        </div>
+        <div>${escapeHtml(appr.reason)}</div>
+      </div>
+      <div style="margin-top: 10px; padding: 10px; background: rgba(56, 189, 248, 0.05); border: 1px solid rgba(56, 189, 248, 0.15); border-radius: var(--r-sm); font-size: 0.75rem; color: var(--text-subtle);">
+        <div style="color: var(--neon-cyan); font-weight: 600; margin-bottom: 3px;">
+          <i class="fas fa-rotate-left"></i> Safety Guarantees Active
+        </div>
+        <div>• ExecutionContext & Rollback plan persisted durably in PostgreSQL.</div>
+        <div>• Simulation preflight verification will run immediately upon approval.</div>
+        <div>• Rejection aborts pipeline with zero infrastructure mutations.</div>
+      </div>`;
   }
 
   setVal('approval-comment', '');
