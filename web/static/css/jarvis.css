@@ -1085,29 +1085,11 @@ input:focus, select:focus, textarea:focus, button:focus-visible {
 .infra-monitor-row:last-child { border-bottom: none; }
 .infra-monitor-name { color: var(--tx); font-weight: 500; display: flex; align-items: center; gap: 8px; }
 
-/* ── Dashboard greeting ──────────────────────────────────────────────────── */
-.greeting-section {
-  padding-bottom: 4px;
-}
-.greeting-text {
-  font-size: 20px;
-  font-weight: 700;
-  color: var(--tx);
-  letter-spacing: -.015em;
-}
-.greeting-sub { font-size: 13.5px; color: var(--mu); margin-top: 2px; }
-
 /* ── Scrollbars ──────────────────────────────────────────────────────────── */
 ::-webkit-scrollbar { width: 5px; height: 5px; }
 ::-webkit-scrollbar-track { background: transparent; }
 ::-webkit-scrollbar-thumb { background: var(--bd); border-radius: 99px; }
 ::-webkit-scrollbar-thumb:hover { background: var(--mu); }
-
-/* ── Responsive ──────────────────────────────────────────────────────────── */
-@media (max-width: 800px) {
-  #sidebar { display: none; }
-  #page-content { padding: 16px; }
-}
 
 /* ==========================================================================
    COMPONENT ADDITIONS v4.1
