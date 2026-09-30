@@ -53,6 +53,7 @@
 
 /* ── Reset ───────────────────────────────────────────────────────────────── */
 *, *::before, *::after { box-sizing: border-box; margin: 0; padding: 0; }
+[hidden] { display: none !important; }
 html { scroll-behavior: smooth; }
 body {
   background: var(--bg);
@@ -960,8 +961,7 @@ input:focus, select:focus, textarea:focus, button:focus-visible {
 .modal-overlay {
   position: fixed;
   inset: 0;
-  background: rgba(10,15,28,.5);
-  backdrop-filter: blur(2px);
+  background: rgba(10,15,28,.45);
   display: none;
   place-items: center;
   z-index: 999;
@@ -1152,7 +1152,23 @@ input:focus, select:focus, textarea:focus, button:focus-visible {
 .search-bar input { border: none; background: transparent; font-size: 13px; color: var(--tx); font-family: var(--font-sans); flex: 1; outline: none; min-width: 0; }
 
 /* Detail overlay */
-.detail-overlay { position: fixed; inset: 0; z-index: 200; background: rgba(15,23,42,.15); backdrop-filter: blur(2px); display: flex; align-items: flex-start; justify-content: flex-end; padding: 16px; }
+.detail-overlay {
+  position: fixed;
+  inset: 0;
+  z-index: 500;
+  background: rgba(15, 23, 42, 0.45);
+  display: none;
+  align-items: flex-start;
+  justify-content: flex-end;
+  padding: 16px;
+}
+.detail-overlay.active,
+.detail-overlay:not([hidden]) {
+  display: flex;
+}
+.detail-overlay[hidden] {
+  display: none !important;
+}
 .detail-panel { background: var(--pn); border-radius: var(--r-lg); box-shadow: var(--sh-modal); width: 420px; max-width: calc(100vw - 32px); max-height: calc(100vh - 32px); overflow-y: auto; }
 .detail-header { padding: 20px; border-bottom: 1px solid var(--bd); display: flex; align-items: flex-start; justify-content: space-between; gap: 12px; }
 .detail-title  { font-size: 17px; font-weight: 700; color: var(--tx); }

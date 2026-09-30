@@ -64,6 +64,10 @@ App.init = async function () {
     document.getElementById('demo-badge')?.removeAttribute('hidden');
   }
 
+  // Restore saved theme
+  const savedTheme = localStorage.getItem('jarvis_theme');
+  if (savedTheme === 'dark') document.documentElement.classList.add('dk');
+
   // Service event listeners
   JarvisService.on('task', task => {
     if (task.task_id === App.state.activeTaskId) {
@@ -142,6 +146,9 @@ const Nav = {
     document.querySelector(`.nav-item[data-page="${pageId}"]`)?.classList.add('active');
     Util.setText('header-page-title', PAGE_TITLES[pageId]);
     window.scrollTo(0, 0);
+
+    // Close any open overlays or drawers when switching pages
+    Pages.deployments?.closeDetail();
 
     // Mount page
     Pages[pageId]?.mount();
@@ -616,6 +623,7 @@ Pages.deployments = {
     const overlay = document.getElementById('depl-detail-overlay');
     if (!panel || !overlay) return;
     overlay.removeAttribute('hidden');
+    overlay.classList.add('active');
     panel.innerHTML = '<div style="padding:32px;text-align:center;color:var(--sub)"><i class="fas fa-circle-notch spin"></i> Loading…</div>';
     try {
       const d = await JarvisService.getDeployment(id);
@@ -654,7 +662,11 @@ Pages.deployments = {
   },
 
   closeDetail() {
-    document.getElementById('depl-detail-overlay')?.setAttribute('hidden', '');
+    const overlay = document.getElementById('depl-detail-overlay');
+    if (overlay) {
+      overlay.setAttribute('hidden', '');
+      overlay.classList.remove('active');
+    }
   },
 
   deployNew(name, env) {
@@ -882,6 +894,9 @@ const Modal = {
     document.querySelectorAll('.modal-overlay').forEach(o => {
       o.addEventListener('click', e => { if (e.target === o) o.classList.remove('active'); });
     });
+    document.getElementById('depl-detail-overlay')?.addEventListener('click', e => {
+      if (e.target.id === 'depl-detail-overlay') Pages.deployments.closeDetail();
+    });
   },
 
   open(id)  { document.getElementById(id)?.classList.add('active'); },
@@ -1025,6 +1040,15 @@ const Util = {
    GLOBAL EVENT WIRING (called from HTML onclick)
    ══════════════════════════════════════════════════════════════════════════ */
 
+// Expose modules globally
+window.App   = App;
+window.Nav   = Nav;
+window.Pages = Pages;
+window.Modal = Modal;
+window.Search = Search;
+window.Toast = Toast;
+window.Util  = Util;
+
 // Navigation
 window.navigate = (page) => Nav.navigate(page);
 
@@ -1080,8 +1104,22 @@ window.openSearch = () => Search.open();
 window.closeSearch = () => Search.close();
 window.searchQuery = (q) => Search.query(q);
 
-// Theme toggle
-window.toggleTheme = () => document.documentElement.classList.toggle('dk');
+// Theme toggle & select
+window.toggleTheme = () => {
+  const isDark = document.documentElement.classList.toggle('dk');
+  localStorage.setItem('jarvis_theme', isDark ? 'dark' : 'light');
+};
+window.setTheme = (theme) => {
+  if (theme === 'dark') {
+    document.documentElement.classList.add('dk');
+    localStorage.setItem('jarvis_theme', 'dark');
+    Toast.show('info', 'Theme updated', 'Dark theme enabled');
+  } else {
+    document.documentElement.classList.remove('dk');
+    localStorage.setItem('jarvis_theme', 'light');
+    Toast.show('info', 'Theme updated', 'Light theme enabled');
+  }
+};
 
 // Dashboard approval review
 window.reviewApproval = (id) => {

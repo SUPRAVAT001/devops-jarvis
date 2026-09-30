@@ -84,6 +84,7 @@ Verification & Deterministic Rollback (Autonomous rollback if verification fails
 | **M1-P12** | Frontend Audit, UX Refinement & Real K8s Deployment | **COMPLETED** | `docs/project/FRONTEND-E2E-VALIDATION-2026-09-28.md` |
 | **M1-P13** | Post-M1 Product Validation & Approval-Flow Checkpoint | **COMPLETED** | `docs/project/POST-M1-PRODUCT-VALIDATION-2026-09-30.md` |
 | **M1-P14** | Complete Frontend Product Build & Mock Service Layer | **COMPLETED** | `docs/project/FRONTEND-COMPLETE-2026-09-30.md` |
+| **M1-P15** | Full Frontend QA, Blur Diagnosis & Reference Verification | **COMPLETED** | `docs/project/FRONTEND-QA-REPORT-2026-09-30.md` |
 
 ---
 
