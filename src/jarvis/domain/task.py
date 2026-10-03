@@ -59,6 +59,13 @@ class ExecutionContext(BaseModel):
     actions: list[DeploymentAction | RollbackAction]
     rollback_plan: list[DeploymentAction | RollbackAction] | None
     policy_decision: PolicyDecision
+    incident_id: str | None = None
+    rca_analysis_id: str | None = None
+    proposal_id: str | None = None
+    intent: dict | None = None
+    risk_assessment: dict | None = None
+    cluster_id: str | None = None
+    cluster_name: str | None = None
 
     @model_validator(mode="before")
     @classmethod

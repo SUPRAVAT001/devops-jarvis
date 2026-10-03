@@ -1,29 +1,40 @@
+"""
+Execution Controller for DevOps Jarvis.
+
+Serves as the final deterministic control boundary before infrastructure execution.
+Coordinates action validation, tenant scoping, target cluster verification,
+policy enforcement, human approval gates, retry semantics, and idempotency caching.
+"""
+
 from typing import Protocol
 import re
 import time
 
-from aiohttp import request
-from jarvis.domain.task import TaskState
-from jarvis.tasks.repository import TaskRepository
-
-
-from jarvis.domain.actions import ActionType, DeploymentAction,RollbackAction
+from jarvis.cluster.repository import ClusterRepository
+from jarvis.domain.actions import ActionType, DeploymentAction, RollbackAction
 from jarvis.domain.approval import ApprovalRequest, ApprovalStatus
-from jarvis.domain.execution import ExecutionRequest, ExecutionResult
-from jarvis.domain.policy import PolicyDecisionType
-from jarvis.execution.idempotency import IdempotencyStore
+from jarvis.domain.cluster import Cluster, ClusterHealthStatus
 from jarvis.domain.execution import (
     ExecutionRequest,
     ExecutionResult,
     ExecutionStatus,
 )
+from jarvis.domain.policy import PolicyDecisionType
+from jarvis.domain.task import TaskState
+from jarvis.execution.idempotency import IdempotencyStore
+from jarvis.tasks.repository import TaskRepository
 
 
 class ActionExecutor(Protocol):
     """Interface implemented by infrastructure-specific executors."""
 
-    def execute(self, action: DeploymentAction | RollbackAction) -> ExecutionResult:
-        """Execute a validated deployment action."""
+    def execute(
+        self,
+        action: DeploymentAction | RollbackAction,
+        *,
+        cluster: Cluster | None = None,
+    ) -> ExecutionResult:
+        """Execute a validated deployment or rollback action."""
         ...
 
 
@@ -53,6 +64,8 @@ class ExecutionController:
         "payment-service",
         "nginx",
         "jarvis-demo",
+        "jarvis-nginx-development",
+        "jarvis-nginx-staging",
     }
 
     MAX_REPLICAS = 5
@@ -68,25 +81,33 @@ class ExecutionController:
         executor: ActionExecutor,
         idempotency_store: IdempotencyStore,
         task_repository: TaskRepository,
+        cluster_repository: ClusterRepository | None = None,
+        client_factory: Any | None = None,
     ) -> None:
         self._executor = executor
         self._idempotency_store = idempotency_store
         self._task_repository = task_repository
+        self._cluster_repository = cluster_repository
+        self._client_factory = client_factory
 
     def execute(
         self,
         request: ExecutionRequest,
         *,
         approval: ApprovalRequest | None = None,
+        cluster: Cluster | None = None,
     ) -> ExecutionResult:
         self._validate_action_type(request)
         self._validate_tenant(request)
         self._validate_task(request)
-        self._validate_target(request)
+        resolved_cluster = self._validate_target(request, cluster=cluster)
         self._validate_resources(request)
 
+        # Strengthen idempotency key with target cluster identity
+        idempotency_lookup_key = self._build_idempotency_key(request)
+
         cached_result = self._idempotency_store.get(
-            request.action.idempotency_key,
+            idempotency_lookup_key,
             tenant_id=request.tenant_id,
         )
 
@@ -106,7 +127,13 @@ class ExecutionController:
             if time.monotonic() >= execution_deadline:
                 break
 
-            result = self._executor.execute(request.action)
+            if resolved_cluster is not None:
+                try:
+                    result = self._executor.execute(request.action, cluster=resolved_cluster)
+                except TypeError:
+                    result = self._executor.execute(request.action)
+            else:
+                result = self._executor.execute(request.action)
 
             if result.status == ExecutionStatus.SUCCEEDED:
                 break
@@ -118,12 +145,25 @@ class ExecutionController:
                 break
 
         self._idempotency_store.save(
-            request.action.idempotency_key,
+            idempotency_lookup_key,
             result,
             tenant_id=request.tenant_id,
         )
 
         return result
+
+    @staticmethod
+    def _build_idempotency_key(request: ExecutionRequest) -> str:
+        """Strengthen idempotency key to include target cluster identity."""
+        raw_key = request.action.idempotency_key
+        cluster = request.action.cluster
+        if not cluster:
+            return raw_key
+
+        if f":{cluster}:" in raw_key or raw_key.startswith(f"{cluster}:"):
+            return raw_key
+
+        return f"{cluster}:{raw_key}"
 
     @classmethod
     def _validate_action_type(cls, request: ExecutionRequest) -> None:
@@ -137,7 +177,6 @@ class ExecutionController:
                 f"Action type '{request.action.action_type}' "
                 "is not allowed by the execution controller."
             )
-
 
     @staticmethod
     def _validate_tenant(request: ExecutionRequest) -> None:
@@ -169,22 +208,103 @@ class ExecutionController:
                 f"Task '{request.task_id}' is not in an executable state."
             )
 
-    @classmethod
-    def _validate_target(cls, request: ExecutionRequest) -> None:
+    def _validate_target(
+        self,
+        request: ExecutionRequest,
+        cluster: Cluster | None = None,
+    ) -> Cluster | None:
         action = request.action
+        target_cluster = cluster
 
-        if action.cluster not in cls.ALLOWED_CLUSTERS:
+        if target_cluster is None and self._cluster_repository is not None:
+            target_cluster = self._cluster_repository.get(
+                action.cluster,
+                tenant_id=request.tenant_id,
+            ) or self._cluster_repository.get_by_name(
+                action.cluster,
+                tenant_id=request.tenant_id,
+            )
+
+        if target_cluster is not None:
+            # Validate tenant isolation
+            if target_cluster.tenant_id != request.tenant_id:
+                raise PermissionError(
+                    f"Cross-tenant cluster access denied: cluster '{target_cluster.name}' "
+                    f"does not belong to tenant '{request.tenant_id}'."
+                )
+
+            # Validate cluster is enabled
+            if not target_cluster.enabled:
+                raise PermissionError(
+                    f"Cluster '{target_cluster.name}' ({target_cluster.cluster_id}) is disabled."
+                )
+
+            # Validate cluster health
+            if target_cluster.health_status == ClusterHealthStatus.UNHEALTHY:
+                raise PermissionError(
+                    f"Cluster '{target_cluster.name}' ({target_cluster.cluster_id}) is unhealthy."
+                )
+
+            # Validate namespace policy
+            if not target_cluster.is_namespace_permitted(action.namespace):
+                raise PermissionError(
+                    f"Namespace '{action.namespace}' is not permitted on cluster '{target_cluster.name}'."
+                )
+
+            # Validate action cluster identity matches
+            if action.cluster not in (target_cluster.name, target_cluster.cluster_id):
+                raise PermissionError(
+                    f"Action cluster '{action.cluster}' does not match authorized target cluster '{target_cluster.name}'."
+                )
+
+            # Validate cluster provider capabilities
+            self._validate_cluster_capabilities(target_cluster, action)
+
+            return target_cluster
+
+        # Fallback to single-cluster legacy validation if no cluster_repository is provided
+        if action.cluster not in self.ALLOWED_CLUSTERS:
             raise PermissionError(
                 f"Cluster '{action.cluster}' is not allowed "
                 "by the execution controller."
             )
 
-        if action.namespace not in cls.ALLOWED_NAMESPACES:
+        if action.namespace not in self.ALLOWED_NAMESPACES:
             raise PermissionError(
                 f"Namespace '{action.namespace}' is not allowed "
                 "by the execution controller."
             )
 
+        return None
+
+    def _validate_cluster_capabilities(
+        self,
+        cluster: Cluster,
+        action: DeploymentAction | RollbackAction,
+    ) -> None:
+        from jarvis.cluster.provider import get_default_provider_registry
+
+        caps = None
+        if self._client_factory is not None and hasattr(self._client_factory, "get_capabilities"):
+            try:
+                caps = self._client_factory.get_capabilities(cluster)
+            except Exception:
+                caps = None
+
+        if caps is None:
+            try:
+                provider = get_default_provider_registry().get(cluster.provider)
+                caps = provider.capabilities
+            except Exception:
+                # If provider is unsupported, fail closed
+                raise PermissionError(
+                    f"Cluster '{cluster.name}' uses unsupported provider '{cluster.provider}'."
+                )
+
+        if not caps.is_action_supported(action.action_type.value):
+            raise PermissionError(
+                f"Cluster '{cluster.name}' (provider '{cluster.provider}') does not support action '{action.action_type.value}'."
+            )
 
     @classmethod
     def _validate_resources(cls, request: ExecutionRequest) -> None:
@@ -218,7 +338,7 @@ class ExecutionController:
                 f"Requested replicas '{action.replicas}' exceed "
                 f"the maximum allowed value of {cls.MAX_REPLICAS}."
             )
-    
+
     @staticmethod
     def _validate_policy(request: ExecutionRequest) -> None:
         if request.policy_decision.decision == PolicyDecisionType.DENY:

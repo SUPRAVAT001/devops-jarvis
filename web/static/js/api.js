@@ -160,9 +160,33 @@ class JarvisApi {
     });
   }
 
-  // ── Kubernetes ─────────────────────────────────────────────────────────────
-  async listWorkloads() {
-    return this._fetch('/api/v1/kubernetes/workloads');
+  // ── Incidents, RCA & Remediation ──────────────────────────────────────────
+  async listIncidents() {
+    return this._fetch('/api/v1/incidents');
+  }
+
+  async getIncident(incidentId) {
+    return this._fetch(`/api/v1/incidents/${incidentId}`);
+  }
+
+  async getIncidentRCA(incidentId) {
+    return this._fetch(`/api/v1/incidents/${incidentId}/rca/latest`);
+  }
+
+  async triggerRCA(incidentId) {
+    return this._fetch(`/api/v1/incidents/${incidentId}/rca/analyze`, {
+      method: 'POST',
+    });
+  }
+
+  async listRemediations(incidentId) {
+    return this._fetch(`/api/v1/incidents/${incidentId}/remediations`);
+  }
+
+  async evaluateRemediation(incidentId, proposalId) {
+    return this._fetch(`/api/v1/incidents/${incidentId}/remediations/${proposalId}/evaluate`, {
+      method: 'POST',
+    });
   }
 }
 

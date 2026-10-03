@@ -31,9 +31,16 @@ const App = {
 const PAGE_TITLES = {
   dashboard:      'Dashboard',
   agent:          'AI Agent',
+  pipelines:      'CI/CD Pipelines',
   deployments:    'Deployments',
   infrastructure: 'Infrastructure',
-  activity:       'Activity',
+  containers:     'Containers & Kubernetes',
+  logs:           'AI Log Analysis',
+  monitoring:     'Monitoring & Alerts',
+  incidents:      'Incident Management',
+  automation:     'Automation',
+  security:       'Security',
+  integrations:   'Integrations',
   settings:       'Settings',
 };
 
@@ -755,50 +762,15 @@ Pages.infrastructure = {
   },
 };
 
-/* ── ACTIVITY ───────────────────────────────────────────────────────────── */
-Pages.activity = {
-  mount() { this.refresh(); },
-
-  async refresh() {
-    const el = document.getElementById('audit-log-stream');
-    if (!el) return;
-    el.innerHTML = '<div class="audit-empty"><i class="fas fa-circle-notch spin"></i> Loading…</div>';
-    try {
-      const events = await JarvisService.listActivity(App.state.actFilters);
-      if (!events.length) {
-        el.innerHTML = '<div class="audit-empty">No activity events found.</div>';
-        return;
-      }
-      el.innerHTML = events.map((ev, i) => {
-        const payStr = ev.payload && Object.keys(ev.payload).length
-          ? JSON.stringify(ev.payload, null, 2) : '';
-        return `
-          <div class="audit-entry">
-            <div class="audit-entry-header">
-              <span class="audit-event-type">${Util.escHtml(ev.event_type)}</span>
-              <span class="audit-meta">${Util.fmtTime(ev.timestamp)} · <span class="audit-actor">${Util.escHtml(ev.actor)}</span></span>
-            </div>
-            <div style="font-size:12.5px;color:var(--mu);margin-top:3px">${Util.escHtml(ev.summary || '')}</div>
-            <div style="font-size:11.5px;color:var(--sub);margin-top:2px">${Util.escHtml(ev.environment||'')}${ev.task_id ? ' · task:' + ev.task_id.slice(0,8) + '…' : ''}</div>
-            ${payStr ? `<details class="audit-payload-details"><summary class="audit-payload-toggle">Payload (${Object.keys(ev.payload).length} keys)</summary><div class="audit-payload">${Util.escHtml(payStr)}</div></details>` : ''}
-          </div>`;
-      }).join('');
-    } catch (err) {
-      el.innerHTML = Util.errorState('Failed to load activity: ' + err.message);
-    }
-  },
-
-  setFilter(key, val) {
-    App.state.actFilters[key] = val;
-    this.refresh();
-  },
-
-  setSearch(q) {
-    App.state.actFilters.search = q;
-    clearTimeout(this._st);
-    this._st = setTimeout(() => this.refresh(), 300);
-  },
-};
+/* ── NEW PAGES ──────────────────────────────────────────────────────────── */
+Pages.pipelines = { mount() {} };
+Pages.containers = { mount() {} };
+Pages.logs = { mount() {} };
+Pages.monitoring = { mount() {} };
+Pages.incidents = { mount() {} };
+Pages.automation = { mount() {} };
+Pages.security = { mount() {} };
+Pages.integrations = { mount() {} };
 
 /* ── SETTINGS ───────────────────────────────────────────────────────────── */
 Pages.settings = {
@@ -1092,9 +1064,6 @@ window.setDeployEnvFilter = (env) => Pages.deployments.setEnvFilter(env);
 window.deploymentSearch   = (q)   => Pages.deployments.setSearch(q);
 window.closeDeployDetail  = ()    => Pages.deployments.closeDetail();
 
-// Activity filters
-window.setActFilter  = (k, v) => Pages.activity.setFilter(k, v);
-window.activitySearch = (q)   => Pages.activity.setSearch(q);
 
 // Settings save
 window.handleSettingsSave = () => Pages.settings.save();

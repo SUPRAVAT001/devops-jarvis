@@ -1,0 +1,130 @@
+{
+  "suite": "DevOps Jarvis V2.1 -> M1 Control Plane Live Integration",
+  "url": "http://127.0.0.1:8000/",
+  "console_errors": [],
+  "uncaught_exceptions": [],
+  "failed_network_requests": [],
+  "network_traffic": [
+    {
+      "method": "GET",
+      "url": "http://127.0.0.1:8000/"
+    },
+    {
+      "method": "POST",
+      "url": "http://127.0.0.1:8000/api/v1/auth/token"
+    },
+    {
+      "method": "GET",
+      "url": "http://127.0.0.1:8000/api/v1/system/status"
+    },
+    {
+      "method": "GET",
+      "url": "http://127.0.0.1:8000/api/v1/kubernetes/workloads"
+    },
+    {
+      "method": "GET",
+      "url": "http://127.0.0.1:8000/api/v1/approvals"
+    },
+    {
+      "method": "GET",
+      "url": "http://127.0.0.1:8000/api/v1/incidents"
+    },
+    {
+      "method": "GET",
+      "url": "http://127.0.0.1:8000/api/v1/kubernetes/workloads"
+    },
+    {
+      "method": "POST",
+      "url": "http://127.0.0.1:8000/api/v1/tasks"
+    },
+    {
+      "method": "GET",
+      "url": "http://127.0.0.1:8000/api/v1/tasks/78bc9b9d-bbc4-4026-b6cc-2ee6ce67fb57"
+    },
+    {
+      "method": "GET",
+      "url": "http://127.0.0.1:8000/api/v1/tasks/78bc9b9d-bbc4-4026-b6cc-2ee6ce67fb57/audit"
+    },
+    {
+      "method": "GET",
+      "url": "http://127.0.0.1:8000/api/v1/kubernetes/workloads"
+    },
+    {
+      "method": "GET",
+      "url": "http://127.0.0.1:8000/api/v1/approvals"
+    },
+    {
+      "method": "POST",
+      "url": "http://127.0.0.1:8000/api/v1/tasks"
+    },
+    {
+      "method": "GET",
+      "url": "http://127.0.0.1:8000/api/v1/tasks/2722c694-6f8b-4971-8713-37999feec408"
+    },
+    {
+      "method": "GET",
+      "url": "http://127.0.0.1:8000/api/v1/approvals"
+    },
+    {
+      "method": "GET",
+      "url": "http://127.0.0.1:8000/api/v1/tasks/2722c694-6f8b-4971-8713-37999feec408"
+    },
+    {
+      "method": "GET",
+      "url": "http://127.0.0.1:8000/api/v1/approvals"
+    },
+    {
+      "method": "GET",
+      "url": "http://127.0.0.1:8000/api/v1/tasks/2722c694-6f8b-4971-8713-37999feec408"
+    },
+    {
+      "method": "GET",
+      "url": "http://127.0.0.1:8000/api/v1/approvals"
+    },
+    {
+      "method": "POST",
+      "url": "http://127.0.0.1:8000/api/v1/approvals/approval-a514ce3d-23bb-4af4-8438-6d52f0eaa4cf/approve"
+    },
+    {
+      "method": "GET",
+      "url": "http://127.0.0.1:8000/api/v1/approvals"
+    },
+    {
+      "method": "GET",
+      "url": "http://127.0.0.1:8000/api/v1/kubernetes/workloads"
+    },
+    {
+      "method": "GET",
+      "url": "http://127.0.0.1:8000/api/v1/tasks/2722c694-6f8b-4971-8713-37999feec408"
+    },
+    {
+      "method": "GET",
+      "url": "http://127.0.0.1:8000/api/v1/tasks/2722c694-6f8b-4971-8713-37999feec408/audit"
+    },
+    {
+      "method": "GET",
+      "url": "http://127.0.0.1:8000/api/v1/kubernetes/workloads"
+    },
+    {
+      "method": "GET",
+      "url": "http://127.0.0.1:8000/api/v1/approvals"
+    },
+    {
+      "method": "GET",
+      "url": "http://127.0.0.1:8000/api/v1/auth-check"
+    }
+  ],
+  "security_violations": [],
+  "steps_verified": {
+    "1_initial_load_and_auth": "PASS",
+    "2_system_status_telemetry": "PASS",
+    "3_workload_inspection": "PASS",
+    "3b_workload_refresh": "PASS",
+    "4_task_submission_and_autonomous_execution": "PASS",
+    "5a_awaiting_approval_pause": "PASS",
+    "5b_approval_resume_and_success": "PASS",
+    "6_settings_and_auth_check": "PASS",
+    "7_keyboard_palette": "PASS",
+    "8_security_and_console_clean": "PASS"
+  }
+}

@@ -49,3 +49,13 @@ class IntentSchema(BaseModel):
         ge=1,
         description="Requested replica count, if applicable.",
     )
+
+    cluster_name: str | None = Field(
+        default=None,
+        description="Explicit target cluster name or reference, if specified.",
+    )
+
+    cluster_id: str | None = Field(
+        default=None,
+        description="Explicit target cluster UUID, if specified.",
+    )

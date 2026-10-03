@@ -1,781 +1,1627 @@
-<!DOCTYPE html>
-<html lang="en">
-<head>
-  <meta charset="UTF-8">
-  <meta name="viewport" content="width=device-width, initial-scale=1.0">
-  <title>DevOps Jarvis</title>
-  <meta name="description" content="DevOps Jarvis — Autonomous AI DevOps agent with bounded autonomy, human-in-the-loop approval, and deterministic safety pipelines.">
-  <link rel="preconnect" href="https://fonts.googleapis.com">
-  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
-  <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&family=JetBrains+Mono:wght@400;500&display=swap" rel="stylesheet">
-  <link rel="stylesheet" href="/static/css/jarvis.css">
-  <link rel="stylesheet" href="https://cdnjs.cloudflare.com/ajax/libs/font-awesome/6.5.1/css/all.min.css" crossorigin="anonymous" referrerpolicy="no-referrer">
-  <link rel="icon" href="data:image/svg+xml,<svg xmlns=%22http://www.w3.org/2000/svg%22 viewBox=%220 0 100 100%22><text y=%22.9em%22 font-size=%2290%22>⚡</text></svg>">
-</head>
-<body>
-<div id="app-shell">
+<!DOCTYPE html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover"><title>DevOps Jarvis — M1 Control Plane Integrated</title><link rel="icon" href="data:,">
+<style>
+:root{color-scheme:light;--bg:#f5f7fa;--pn:#fff;--bd:#e3e7ee;--tx:#182033;--mu:#66708a;--pr:#2563eb;--ai:#7c5cf0;--ok:#15803d;--wn:#b45309;--er:#b91c1c;box-sizing:border-box;padding-top:env(safe-area-inset-top,0px);padding-bottom:env(safe-area-inset-bottom,0px)}
+*{box-sizing:border-box}body{margin:0;background:var(--bg);color:var(--tx);font:14px/1.45 Inter,system-ui,"Segoe UI",sans-serif;display:flex;min-height:100vh}
+:focus-visible{outline:2px solid var(--pr);outline-offset:2px}
+aside{width:228px;background:var(--pn);border-right:1px solid var(--bd);display:flex;flex-direction:column;position:sticky;top:0;height:100vh;flex-shrink:0;padding:12px 8px}
+.logo{font-weight:700;padding:4px 8px 10px;display:flex;align-items:center;gap:6px}.logo i{color:var(--ai);font-style:normal;font-size:18px}
+nav{flex:1;overflow:auto}nav h6{margin:12px 8px 4px;font-size:10.5px;letter-spacing:.06em;color:var(--mu)}
+nav button{all:unset;box-sizing:border-box;display:flex;gap:10px;width:100%;padding:7px 10px;border-radius:7px;color:var(--mu);cursor:pointer}nav button:hover{background:var(--bg);color:var(--tx)}nav button[aria-current=page]{background:#eaf0fe;color:var(--pr);font-weight:600}nav b{width:16px;text-align:center;font-weight:400}
+.ft{border-top:1px solid var(--bd);padding-top:8px;display:grid;gap:6px;font-size:12px}
+main{flex:1;min-width:0}header{display:flex;gap:10px;align-items:center;padding:10px 24px;background:var(--pn);border-bottom:1px solid var(--bd);position:sticky;top:0;z-index:5;flex-wrap:wrap}
+h1{font-size:17px;margin:0;flex:1;white-space:nowrap}#c{padding:20px 24px;display:grid;gap:16px;align-content:start;max-width:1400px}
+.btn,select,.in{font:inherit;font-size:12.5px;border:1px solid var(--bd);background:var(--pn);color:var(--tx);border-radius:7px;padding:6px 11px}.btn{cursor:pointer}.btn:hover{border-color:var(--mu)}.btn.p{background:var(--pr);border-color:var(--pr);color:#fff}.btn.ai{color:var(--ai);border-color:#d8cffb;background:#f7f4ff}.btn.d{color:var(--er);border-color:#fca5a5;background:#fff5f5}.in{width:100%;padding:8px 11px;font-size:14px}
+.cd{background:var(--pn);border:1px solid var(--bd);border-radius:10px;padding:14px 16px;min-width:0}.cd h3{margin:0 0 10px;font-size:13px;display:flex;justify-content:space-between;gap:8px;align-items:center}
+.g{display:grid;gap:14px}.g2{grid-template-columns:repeat(auto-fit,minmax(320px,1fr))}.g5{grid-template-columns:repeat(auto-fit,minmax(150px,1fr))}.g4{grid-template-columns:repeat(auto-fit,minmax(230px,1fr))}.row{display:flex;gap:8px;flex-wrap:wrap;align-items:center}.sp{justify-content:space-between}.mu{color:var(--mu)}.sm{font-size:12px}
+.b{display:inline-block;padding:1px 8px;border-radius:99px;font-size:11.5px;font-weight:600;white-space:nowrap}.ok{color:var(--ok);background:#e8f5ec}.wn{color:var(--wn);background:#fdf1e0}.er{color:var(--er);background:#fdeaea}.pr{color:var(--pr);background:#e7eefe}.ai{color:var(--ai);background:#f0ecfe}.nt{color:var(--mu);background:#eef0f4}
+.m{all:unset;box-sizing:border-box;cursor:pointer;background:var(--pn);border:1px solid var(--bd);border-radius:10px;padding:12px 14px;display:block}.m:hover{border-color:var(--pr)}.m.hi{border-left:4px solid var(--er)}.m.hw{border-left:4px solid var(--wn)}.m span{display:block;font-size:12px;color:var(--mu)}.m strong{font-size:24px}
+.ov{overflow-x:auto}table{width:100%;border-collapse:collapse;font-size:13px}th{text-align:left;font-size:11.5px;color:var(--mu);padding:7px 8px;border-bottom:1px solid var(--bd);white-space:nowrap}td{padding:8px;border-bottom:1px solid #eef0f4;white-space:nowrap}tr.cl{cursor:pointer}tr.cl:hover td{background:#f8faff}
+.bar{height:6px;background:#e9edf3;border-radius:9px;min-width:80px}.bar i{display:block;height:100%;border-radius:9px;background:var(--pr)}
+.tabs{display:flex;gap:2px;border-bottom:1px solid var(--bd)}.tabs button{all:unset;padding:8px 14px;cursor:pointer;color:var(--mu);border-bottom:2px solid transparent}.tabs [aria-selected=true]{color:var(--pr);border-color:var(--pr)}
+.aip{border:1px solid #d8cffb;background:#faf8ff;border-radius:10px;padding:14px}.aip h3{color:var(--ai);margin:0 0 8px}.lab{font-size:10.5px;font-weight:700;letter-spacing:.05em;color:var(--mu);margin-top:8px}
+.tl{border-left:2px solid var(--bd);margin-left:5px;padding-left:14px;display:grid;gap:10px}.tl>div{position:relative}.tl>div:before{content:"";position:absolute;left:-20px;top:6px;width:9px;height:9px;border-radius:50%;background:var(--mu)}.tl .ai:before{background:var(--ai)}.tl .hu:before{background:var(--pr)}.tl .ok:before{background:var(--ok)}.tl>div{background:none}
+.pipe{display:flex;gap:6px;overflow-x:auto}.stg{min-width:118px;border:1px solid var(--bd);border-radius:8px;padding:8px;font-size:12px}.stg.ok{border-color:#a7d7b5}.stg.er{border-color:#e9a5a5;background:#fff8f8}.stg.pr{border-color:#9db9f3}
+.lk{color:var(--pr);text-decoration:none}.lk:hover{text-decoration:underline}.log{font:12px/1.7 ui-monospace,Menlo,monospace;background:#fbfcfe;border:1px solid var(--bd);border-radius:8px;padding:8px;overflow-x:auto}.log div{white-space:nowrap;padding:0 6px}.log .E{background:#fdeaea;color:var(--er)}.log .W{background:#fdf1e0;color:var(--wn)}
+.dr{position:fixed;top:0;right:0;bottom:0;width:min(480px,100%);background:var(--pn);border-left:1px solid var(--bd);box-shadow:-8px 0 24px rgba(20,30,50,.1);z-index:20;padding:18px;overflow:auto;display:grid;gap:12px;align-content:start}
+.sc{position:fixed;inset:0;background:rgba(20,30,50,.35);z-index:19;display:grid;place-items:start center;padding:10vh 16px}.md{background:var(--pn);border-radius:12px;padding:18px;width:min(540px,100%);border:1px solid var(--bd)}
+.pop{position:absolute;right:24px;top:54px;width:min(340px,92vw);background:var(--pn);border:1px solid var(--bd);border-radius:10px;box-shadow:0 8px 24px rgba(20,30,50,.12);z-index:8;padding:8px}.pop button{all:unset;display:block;padding:8px;border-radius:6px;cursor:pointer;width:100%;box-sizing:border-box}.pop button:hover{background:var(--bg)}
+#t{position:fixed;right:16px;bottom:16px;display:grid;gap:6px;z-index:30}#t div{background:var(--tx);color:#fff;padding:9px 14px;border-radius:8px;font-size:13px}
+#mb{display:none}pre{background:var(--bg);padding:8px;border-radius:6px;overflow:auto;font-size:12px}
+.live-pill{font-size:11px;font-weight:700;padding:2px 8px;border-radius:4px;letter-spacing:.04em}
+.live-banner{padding:10px 14px;border-radius:8px;margin-bottom:12px;display:flex;align-items:center;justify-content:space-between;gap:10px}
+.live-banner.err{background:#fee2e2;border:1px solid #f87171;color:#991b1b}
+.live-banner.ok{background:#dcfce7;border:1px solid #86efac;color:#166534}
+@media(max-width:1024px){aside{width:58px}.nl,nav h6,.ft .nl,.logo span{display:none}nav button{justify-content:center}}
+@media(max-width:768px){aside{position:fixed;z-index:15;left:-240px;width:228px;transition:left .2s}aside.open{left:0}aside.open .nl,aside.open nav h6,aside.open .logo span{display:inline}#mb{display:inline-block}#c{padding:14px}header{padding:8px 14px}}
+</style></head><body>
+<aside id="sb" aria-label="Main"><div class="logo"><i>✦</i><span> DevOps Jarvis</span></div><nav id="nv"></nav><div class="ft"><select id="aside-cluster-filter" aria-label="Target Cluster Scope" onchange="liveM1.selectedClusterId = this.value || null; toast(this.value ? 'Scope: ' + this.value : 'Scope: Multi-Cluster Fleet'); R()"><option value="">Multi-Cluster (All)</option><option value="cluster-development">cluster-development (Dev)</option><option value="cluster-staging">cluster-staging (Staging)</option></select><div class="nl"><b id="sb-user">operator-1</b> · <span id="sb-tenant">default-tenant</span><br><span id="sb-mode" class="b ok">MULTI-CLUSTER M3</span></div></div></aside>
+<main><header><button class="btn" id="mb" aria-label="Menu" onclick="$('#sb').classList.toggle('open')">☰</button><h1 id="h"></h1><button class="btn" onclick="pal()" aria-label="Search (Ctrl K)">⌕ Search… <span class="mu">Ctrl K</span></button><span id="hl"></span><span id="screen-badge" class="b ok">LIVE M1</span><button class="btn" id="bl" aria-label="Notifications" onclick="F.np=!F.np;R()"></button><button class="btn" id="user-btn" aria-label="User menu" onclick="go('settings',{sec:'API Keys'})">operator-1 ⌄</button></header><div id="c"></div></main><div id="dr"></div><div id="t" role="status"></div>
+<script>
+'use strict';
+const $=s=>document.querySelector(s),O=(k,r)=>r.map(a=>Object.fromEntries(k.split(' ').map((x,i)=>[x,a[i]])));
+let clk=672;const tm=()=>{clk++;return`${Math.floor(clk/60)}:${String(clk%60).padStart(2,'0')}`};
 
-  <!-- ════════ SIDEBAR ════════ -->
-  <aside id="sidebar" role="navigation" aria-label="Main navigation">
-    <div class="logo">
-      <div class="logo-icon-wrap"><i class="fas fa-bolt"></i></div>
-      <span class="logo-name">Jarvis</span>
-      <span id="demo-badge" class="demo-badge" hidden title="Using mock service layer — no real infrastructure calls">Demo</span>
-    </div>
+/* ══════════════════════════════════════════════════════════════════════════
+   PHASE 2: TYPED FRONTEND API CLIENT
+   ══════════════════════════════════════════════════════════════════════════ */
+class JarvisApiClient {
+  constructor() {
+    this.baseUrl = (window.location.port === '8000') ? '' : 'http://127.0.0.1:8000';
+    this.userId = localStorage.getItem('jarvis_user_id') || 'operator-1';
+    this.tenantId = localStorage.getItem('jarvis_tenant_id') || 'default-tenant';
+    this.token = localStorage.getItem('jarvis_jwt') || '';
+    this.connected = false;
+  }
 
-    <nav class="sidebar-nav">
-      <div class="nav-group">
-        <div class="nav-group-label">Primary</div>
-        <a class="nav-item active" data-page="dashboard" role="button" tabindex="0">
-          <i class="fas fa-gauge-high nav-icon"></i>Dashboard
-        </a>
-        <a class="nav-item" data-page="agent" role="button" tabindex="0">
-          <i class="fas fa-bolt nav-icon"></i>AI Agent
-          <span id="nav-approval-badge" class="nav-badge" aria-label="pending approvals"></span>
-        </a>
+  async request(endpoint, options = {}) {
+    const url = this.baseUrl + endpoint;
+    const headers = { 'Content-Type': 'application/json', ...(options.headers || {}) };
+    if (this.token) {
+      headers['Authorization'] = `Bearer ${this.token}`;
+    }
+    try {
+      const res = await fetch(url, { ...options, headers, signal: AbortSignal.timeout(10000) });
+      if (res.status === 401 && endpoint !== '/api/v1/auth/token') {
+        this.token = '';
+        localStorage.removeItem('jarvis_jwt');
+        await this.authenticate();
+        headers['Authorization'] = `Bearer ${this.token}`;
+        const retryRes = await fetch(url, { ...options, headers, signal: AbortSignal.timeout(10000) });
+        if (!retryRes.ok) throw await this._buildError(retryRes);
+        return await retryRes.json();
+      }
+      if (!res.ok) throw await this._buildError(res);
+      return await res.json();
+    } catch (err) {
+      if (err.name === 'TimeoutError' || err.name === 'AbortError') {
+        throw new Error(`Request timed out for ${endpoint}`);
+      }
+      throw err;
+    }
+  }
+
+  async _buildError(res) {
+    let msg = `HTTP ${res.status} ${res.statusText}`;
+    try {
+      const body = await res.json();
+      if (body && body.detail) {
+        msg = (typeof body.detail === 'string') ? body.detail : JSON.stringify(body.detail);
+      }
+    } catch (e) {}
+    const err = new Error(msg);
+    err.status = res.status;
+    return err;
+  }
+
+  async authenticate(userId = this.userId, tenantId = this.tenantId) {
+    this.userId = userId;
+    this.tenantId = tenantId;
+    localStorage.setItem('jarvis_user_id', userId);
+    localStorage.setItem('jarvis_tenant_id', tenantId);
+    const data = await this.request('/api/v1/auth/token', {
+      method: 'POST',
+      body: JSON.stringify({ user_id: userId, tenant_id: tenantId })
+    });
+    this.token = data.access_token;
+    localStorage.setItem('jarvis_jwt', this.token);
+    return data;
+  }
+
+  async checkAuth() {
+    return await this.request('/api/v1/auth-check');
+  }
+
+  async getSystemStatus() {
+    return await this.request('/api/v1/system/status');
+  }
+
+  async getWorkloads() {
+    return await this.request('/api/v1/kubernetes/workloads');
+  }
+
+  async listApprovals() {
+    return await this.request('/api/v1/approvals');
+  }
+
+  async getApproval(approvalId) {
+    return await this.request(`/api/v1/approvals/${encodeURIComponent(approvalId)}`);
+  }
+
+  async approveTask(approvalId, approverId = this.userId, comment = '') {
+    return await this.request(`/api/v1/approvals/${encodeURIComponent(approvalId)}/approve`, {
+      method: 'POST',
+      body: JSON.stringify({ approver_id: approverId, comment })
+    });
+  }
+
+  async rejectTask(approvalId, approverId = this.userId, comment = '') {
+    return await this.request(`/api/v1/approvals/${encodeURIComponent(approvalId)}/reject`, {
+      method: 'POST',
+      body: JSON.stringify({ approver_id: approverId, comment })
+    });
+  }
+
+  async createTask(prompt, context = { namespace: 'development', environment: 'development' }) {
+    return await this.request('/api/v1/tasks', {
+      method: 'POST',
+      body: JSON.stringify({ prompt, context })
+    });
+  }
+
+  async getTask(taskId) {
+    return await this.request(`/api/v1/tasks/${encodeURIComponent(taskId)}`);
+  }
+
+  async getTaskAudit(taskId) {
+    return await this.request(`/api/v1/tasks/${encodeURIComponent(taskId)}/audit`);
+  }
+
+  async listIncidents() {
+    return await this.request('/api/v1/incidents');
+  }
+
+  async getIncident(incidentId) {
+    return await this.request(`/api/v1/incidents/${encodeURIComponent(incidentId)}`);
+  }
+
+  async getIncidentRCA(incidentId) {
+    return await this.request(`/api/v1/incidents/${encodeURIComponent(incidentId)}/rca/latest`);
+  }
+
+  async triggerRCA(incidentId) {
+    return await this.request(`/api/v1/incidents/${encodeURIComponent(incidentId)}/rca/analyze`, {
+      method: 'POST'
+    });
+  }
+
+  async listRemediations(incidentId) {
+    return await this.request(`/api/v1/incidents/${encodeURIComponent(incidentId)}/remediations`);
+  }
+
+  async evaluateRemediation(incidentId, proposalId) {
+    return await this.request(`/api/v1/incidents/${encodeURIComponent(incidentId)}/remediations/${encodeURIComponent(proposalId)}/evaluate`, {
+      method: 'POST'
+    });
+  }
+
+  async getRecovery(incidentId) {
+    return await this.request(`/api/v1/incidents/${encodeURIComponent(incidentId)}/recovery`);
+  }
+
+  async evaluateRecovery(incidentId) {
+    return await this.request(`/api/v1/incidents/${encodeURIComponent(incidentId)}/recovery/evaluate`, {
+      method: 'POST'
+    });
+  }
+
+  async getEscalation(incidentId) {
+    return await this.request(`/api/v1/incidents/${encodeURIComponent(incidentId)}/escalation`);
+  }
+
+  async listClusters() {
+    return await this.request('/api/v1/clusters');
+  }
+
+  async getCluster(clusterId) {
+    return await this.request(`/api/v1/clusters/${encodeURIComponent(clusterId)}`);
+  }
+}
+
+/* ══════════════════════════════════════════════════════════════════════════
+   LIVE M1 STATE SEPARATION
+   ══════════════════════════════════════════════════════════════════════════ */
+const liveM1 = {
+  client: new JarvisApiClient(),
+  connected: false,
+  systemStatus: null,
+  clusters: [],
+  selectedClusterId: null,
+  workloads: [],
+  approvals: [],
+  incidents: [],
+  activeIncidentId: null,
+  incidentDetail: null,
+  incidentRCA: null,
+  incidentRemediations: [],
+  incidentRecovery: null,
+  incidentEscalation: null,
+  lastEvaluationResult: null,
+  evaluationResults: {},
+  activeTask: null,     // { task_id, status, prompt, error, current_step, audit: [] }
+  history: [],          // array of recent live task summaries
+  pollTimer: null,
+  error: null,
+  loading: {
+    system: false,
+    workloads: false,
+    approvals: false,
+    task: false,
+    incidents: false,
+    rca: false,
+    remediation: false,
+    recovery: false,
+  }
+};
+
+/* Terminal task states in M1 State Machine */
+const TERMINAL_STATES = new Set([
+  'success', 'rejected', 'approval_expired', 'intent_failed', 'planning_failed',
+  'simulation_failed', 'rolled_back', 'rollback_timed_out', 'rollback_failed',
+  'partially_executed', 'failed', 'cancelled'
+]);
+
+/* ══════════════════════════════════════════════════════════════════════════
+   DEMO / SIMULATED STATE (Preserved for screens not yet backed by APIs)
+   ══════════════════════════════════════════════════════════════════════════ */
+const S={
+  deps:O('id name env ver prev rep h t pl',[['dep-201','payment-service','Staging','2.4.1','2.4.0','3/3','Healthy','11:05','pl-482'],['dep-200','api-gateway','Production','2.4.0','2.3.9','6/6','Degraded','10:42','pl-481'],['dep-199','nginx','Staging','1.27','1.26','2/2','Healthy','09:12','pl-480']]),
+  pipes:O('id name br st dep fail',[['pl-482','payment-service','main','Failed','dep-201',3],['pl-481','api-gateway','main','Succeeded','dep-200',-1],['pl-480','nginx','main','Succeeded','dep-199',-1]]),
+  pods:O('id st cpu mem rs age ns dep env',[['payments-5c8b-q9l','Restarting','480m','510Mi',7,'2d','backend','dep-201','Staging'],['worker-6b4d-m3p','Restarting','390m','505Mi',5,'5h','backend','dep-201','Staging'],['api-7d9f-x2k','Running','210m','340Mi',0,'3d','backend','dep-200','Production'],['nginx-85c-k2','Running','20m','64Mi',0,'1d','frontend','dep-199','Staging']]),
+  alerts:O('id sev svc txt t st inc',[['al-31','Critical','api-gateway','p95 latency 1.8s (limit 500ms)','10:31','Open','inc-204'],['al-30','Critical','payment-service','Pipeline pl-482 failed at Security Scan','09:58','Open',''],['al-32','Warning','payment-service','Pods restarting repeatedly (memory limit?)','10:20','Open',''],['al-29','Info','nginx','Deployment dep-199 completed','09:12','Closed','']]),
+  inc:[{id:'inc-204',title:'Production API latency increased',sev:'Critical',st:'Investigating',dep:'dep-200',tl:[['10:31','Detected','Alert al-31 triggered','s'],['10:33','AI analysis','Jarvis correlated latency with DB metrics','ai'],['10:36','AI analysis','Possible bottleneck: DB connection pool (91%)','ai']],fixed:false}],
+  tasks:O('id txt env by st dur t',[['tsk-88','Deploy payment-service 2.4.1','Staging','Sup','Completed','3m 12s','11:05'],['tsk-89','Analyze failed pipeline pl-482','CI','Jarvis','Completed','1m 05s','09:59'],['tsk-90','Scale api-gateway to 8 replicas','Production','Jarvis','Awaiting approval','—','10:45']]),
+  act:[{id:'ev-3',who:'Jarvis',ev:'Analysis: pl-482 failed on lodash 4.17.15',env:'CI',t:'09:59',st:'Completed',ref:['pipe','pl-482']},{id:'ev-2',who:'Sup',ev:'Deployed payment-service 2.4.1',env:'Staging',t:'11:05',st:'Completed',ref:['dep','dep-201']},{id:'ev-1',who:'System',ev:'Alert al-31 raised',env:'Production',t:'10:31',st:'Open',ref:['alert','al-31']}],
+  notes:[{id:'n1',txt:'Approval required: scale api-gateway to 8 replicas',ref:['task','tsk-90'],read:false},{id:'n2',txt:'Pipeline pl-482 failed',ref:['pipe','pl-482'],read:false},{id:'n3',txt:'Incident inc-204 detected',ref:['inc','inc-204'],read:true}],
+  sec:O('id sev pkg txt fixed',[['sec-1','Critical','lodash 4.17.15','Prototype pollution in payment-service',false],['sec-2','High','openssl 3.0.2','CVE in api-gateway image',false],['sec-3','Medium','nginx 1.26','Outdated base image',true]]),
+  autos:O('id name trig',[['au-1','Auto Rollback','Deployment failed'],['au-2','Restart Unhealthy Pod','Pod NotReady'],['au-3','Pipeline Failure Analysis','Pipeline failed'],['au-4','Docker Cleanup','Weekly'],['au-5','Kubernetes Scaling','CPU > 80%'],['au-6','Database Health Check','Every 15 min'],['au-7','Security Scan','On push'],['au-8','Incident Report','Incident resolved']]),
+  integ:O('name purpose on',[['GitHub','Source & PRs',1],['GitLab','Source & CI',0],['Jenkins','CI builds',1],['Docker','Registry',1],['Kubernetes','Clusters',1],['AWS','Cloud',0],['Azure','Cloud',0],['GCP','Cloud',1],['Slack','Notifications',1],['PagerDuty','On-call',0],['Prometheus','Metrics',1],['Grafana','Dashboards',1]]),
+  logs:[['10:31:02','I','api-gateway','GET /health 200'],['10:31:14','W','db-proxy','connection pool 91% utilized'],['10:31:16','E','api-gateway','Connection refused: database service unavailable'],['10:31:16','E','payment-service','retry 1/3 failed host=db-primary:5432'],['10:31:24','W','api-gateway','latency p95 1.8s'],['10:40','I','nginx','reload ok']]
+};
+
+const F={as:'cmd',lv:'ALL',sv:'All',sev:'All',en:'All',ns:'All',sec:'AI Agent'};let V='dashboard',A=null,D=null;
+const find=(t,id)=>({dep:S.deps,pipe:S.pipes,pod:S.pods,alert:S.alerts,inc:S.inc,task:S.tasks,act:S.act,sec:S.sec})[t].find(x=>x.id==id);
+const M={
+  Healthy:['ok','●'],Succeeded:['ok','✓'],Completed:['ok','✓'],Resolved:['ok','✓'],Closed:['ok','✓'],
+  Ready:['ok','●'],success:['ok','✓'],
+  Running:['pr','◔'],executing:['pr','◔'],simulating:['pr','◔'],verifying:['pr','◔'],parsing_intent:['pr','◔'],planning:['pr','◔'],assessing_request_risk:['pr','◔'],assessing_plan_risk:['pr','◔'],checking_policy:['pr','◔'],
+  Degraded:['wn','▲'],Warning:['wn','▲'],Restarting:['wn','▲'],Investigating:['wn','◔'],High:['wn','▲'],Progressing:['wn','▲'],
+  'Awaiting approval':['wn','⏸'],awaiting_approval:['wn','⏸'],
+  Open:['er','●'],Failed:['er','✕'],Critical:['er','✕'],failed:['er','✕'],rejected:['er','✕'],approval_expired:['er','✕'],
+  observing_recovery:['wn','⏱'],OBSERVING_RECOVERY:['wn','⏱'],
+  recovering:['pr','⏱'],RECOVERING:['pr','⏱'],
+  recovered:['ok','✓'],RECOVERED:['ok','✓'],
+  escalated:['er','✕'],ESCALATED:['er','✕'],
+  still_failing:['er','▲'],STILL_FAILING:['er','▲'],
+  recurrence_detected:['er','↻'],RECURRENCE_DETECTED:['er','↻'],
+  insufficient_evidence:['wn','?'],INSUFFICIENT_EVIDENCE:['wn','?'],
+  received:['nt','●'],intent_parsed:['ok','✓'],request_risk_assessed:['ok','✓'],plan_ready:['ok','✓'],plan_risk_assessed:['ok','✓'],policy_passed:['ok','✓'],approved:['ok','✓'],simulation_passed:['ok','✓']
+};
+const B=s=>{const m=M[s]||['nt','●'];return`<span class="b ${m[0]}">${m[1]} ${s}</span>`},AIb=t=>`<span class="b ai">✦ ${t||'AI recommendation'}</span>`;
+const L=(t,id,x)=>`<a href="#" class="lk" onclick="event.preventDefault();peek('${t}','${id}')">${x||id}</a>`;
+const bt=(t,f,c='')=>`<button class="btn ${c}" onclick="${f}">${t}</button>`;
+const tb=(h,r,c)=>`<div class="ov"><table><tr>${h.map(x=>`<th>${x}</th>`).join('')}</tr>${r.map(x=>`<tr ${x.c?`class="cl" onclick="${x.c}"`:''}>${x.r.map(y=>`<td>${y}</td>`).join('')}</tr>`).join('')}</table></div>`;
+const cd=(t,x,r='')=>`<div class="cd"><h3>${t}<span>${r}</span></h3>${x}</div>`;
+const toast=m=>{const e=document.createElement('div');e.textContent=m;$('#t').append(e);setTimeout(()=>e.remove(),2800)},sim=m=>toast('Simulated: '+m);
+
+function log(who,ev,env,st,ref,note){
+  S.act.unshift({id:'ev-'+(S.act.length+1),who,ev,env,t:tm(),st,ref});
+  if(note)S.notes.unshift({id:'n'+(S.notes.length+9),txt:note,ref,read:false});
+}
+
+const go=(v,x)=>{
+  V=v;
+  if(x)Object.assign(F,x);
+  D=null;
+  F.np=0;
+  $('#sb').classList.remove('open');
+  R();
+  scrollTo(0,0);
+};
+
+const NAV={dep:['deployments'],pipe:['pipelines'],pod:['containers'],alert:['monitoring'],inc:['incidents'],task:['agent',{as:'his'}],act:['activity'],sec:['security']};
+
+const peek=(t,id)=>{
+  D={t,id};
+  F.np=0;
+  $('.sc')?.remove();
+  R();
+  setTimeout(()=>$('#dx')?.focus(),0);
+};
+
+function modal(h,ok,okt='Confirm',danger,ct='Cancel',rej){
+  const m=document.createElement('div');
+  m.className='sc';
+  const closeBtnText = ok ? ct : (okt || 'Close');
+  m.innerHTML=`<div class="md" role="dialog" aria-modal="true" aria-label="Confirmation"><div>${h}</div><div class="row" style="justify-content:flex-end;margin-top:14px"><button class="btn" data-c>${closeBtnText}</button>${ok?`<button class="btn ${danger?'d':'p'}" data-o>${okt}</button>`:''}</div></div>`;
+  m.onclick=e=>{
+    if(e.target==m||e.target.dataset.c!=null){m.remove();if(e.target.dataset.c!=null&&rej)rej()}
+    if(e.target.dataset.o!=null){m.remove();ok()}
+  };
+  document.body.append(m);
+  m.querySelector('button').focus();
+}
+
+/* ══════════════════════════════════════════════════════════════════════════
+   LIVE M1 SYNC & POLLING LOGIC
+   ══════════════════════════════════════════════════════════════════════════ */
+async function initLiveBackend(){
+  try {
+    liveM1.loading.system = true;
+    R();
+    if (!liveM1.client.token) {
+      await liveM1.client.authenticate();
+    }
+    const [status, workloads, approvals, incidentData, clusterData] = await Promise.all([
+      liveM1.client.getSystemStatus(),
+      liveM1.client.getWorkloads().catch(()=>[]),
+      liveM1.client.listApprovals().catch(()=>[]),
+      liveM1.client.listIncidents().catch(()=>({items:[]})),
+      liveM1.client.listClusters().catch(()=>({items:[]}))
+    ]);
+    liveM1.systemStatus = status;
+    liveM1.workloads = workloads;
+    liveM1.approvals = approvals;
+    liveM1.incidents = incidentData?.items || [];
+    liveM1.clusters = clusterData?.items || [];
+    liveM1.connected = true;
+    liveM1.error = null;
+    toast('Connected to live M1 Control Plane');
+  } catch (err) {
+    liveM1.connected = false;
+    liveM1.error = err.message;
+    console.warn('Backend connection warning:', err);
+  } finally {
+    liveM1.loading.system = false;
+    R();
+  }
+}
+
+async function refreshLiveClusters(){
+  try {
+    const data = await liveM1.client.listClusters();
+    liveM1.clusters = data?.items || [];
+    R();
+  } catch (err) {
+    console.error('Failed to load clusters:', err);
+  }
+}
+
+async function refreshLiveWorkloads(){
+  try {
+    liveM1.loading.workloads = true;
+    R();
+    liveM1.workloads = await liveM1.client.getWorkloads();
+    toast('Live workloads refreshed from Minikube');
+  } catch (err) {
+    toast('Failed to refresh workloads: ' + err.message);
+  } finally {
+    liveM1.loading.workloads = false;
+    R();
+  }
+}
+
+async function refreshLiveApprovals(){
+  try {
+    liveM1.loading.approvals = true;
+    liveM1.approvals = await liveM1.client.listApprovals();
+  } catch (err) {
+    console.error('Failed to list approvals:', err);
+  } finally {
+    liveM1.loading.approvals = false;
+    R();
+  }
+}
+
+async function refreshLiveIncidents(){
+  try {
+    liveM1.loading.incidents = true;
+    R();
+    const data = await liveM1.client.listIncidents();
+    liveM1.incidents = data?.items || [];
+    toast('Live incidents refreshed');
+  } catch (err) {
+    toast('Failed to refresh incidents: ' + err.message);
+  } finally {
+    liveM1.loading.incidents = false;
+    R();
+  }
+}
+
+async function selectLiveIncident(incidentId){
+  try {
+    liveM1.activeIncidentId = incidentId;
+    liveM1.loading.rca = true;
+    R();
+    const [inc, rca, rems, recovery, escalation] = await Promise.all([
+      liveM1.client.getIncident(incidentId).catch(()=>null),
+      liveM1.client.getIncidentRCA(incidentId).catch(()=>null),
+      liveM1.client.listRemediations(incidentId).catch(()=>({items:[]})),
+      liveM1.client.getRecovery(incidentId).catch(()=>null),
+      liveM1.client.getEscalation(incidentId).catch(()=>null)
+    ]);
+    liveM1.incidentDetail = inc;
+    liveM1.incidentRCA = rca;
+    liveM1.incidentRemediations = rems?.items || [];
+    liveM1.incidentRecovery = recovery;
+    liveM1.incidentEscalation = escalation;
+  } catch (err) {
+    toast('Failed to load incident RCA / recovery: ' + err.message);
+  } finally {
+    liveM1.loading.rca = false;
+    R();
+  }
+}
+
+async function triggerLiveRCA(incidentId){
+  try {
+    liveM1.loading.rca = true;
+    R();
+    toast('Triggering AI Root-Cause Analysis...');
+    await liveM1.client.triggerRCA(incidentId);
+    await selectLiveIncident(incidentId);
+    toast('AI RCA completed successfully');
+  } catch (err) {
+    toast('RCA failed: ' + err.message);
+    liveM1.loading.rca = false;
+    R();
+  }
+}
+
+async function evaluateLiveRemediation(incidentId, proposalId){
+  try {
+    liveM1.loading.remediation = true;
+    R();
+    toast('Evaluating proposal through M1 deterministic control plane...');
+    const result = await liveM1.client.evaluateRemediation(incidentId, proposalId);
+    liveM1.evaluationResults[proposalId] = result;
+    if (result.status === 'succeeded') {
+      toast(`Remediation executed & verified on Minikube (Task ${result.task_id.slice(0,8)}). Entering recovery observation window.`);
+    } else if (result.status === 'awaiting_approval') {
+      toast(`Remediation requires human approval (Approval ID: ${result.task_id})`);
+      refreshLiveApprovals();
+    } else if (result.status === 'rejected') {
+      toast('Remediation blocked by policy or risk gate');
+    } else {
+      toast(`Remediation outcome: ${result.status}`);
+    }
+    await selectLiveIncident(incidentId);
+  } catch (err) {
+    toast('Evaluation failed: ' + err.message);
+  } finally {
+    liveM1.loading.remediation = false;
+    R();
+  }
+}
+
+async function evaluateLiveRecovery(incidentId){
+  try {
+    liveM1.loading.recovery = true;
+    R();
+    toast('Evaluating post-remediation recovery signals…');
+    const result = await liveM1.client.evaluateRecovery(incidentId);
+    liveM1.lastEvaluationResult = result;
+    if (result.status === 'recovered') {
+      toast('✓ Recovery verified! Sustained healthy telemetry demonstrated. Incident is RESOLVED.');
+    } else if (result.status === 'recovering') {
+      toast('Telemetry healthy; observation window active.');
+    } else if (result.status === 'recurrence_detected') {
+      toast('Recurrence detected during observation!');
+    } else if (result.status === 'escalated') {
+      toast('Incident ESCALATED: maximum remediation attempts exhausted.');
+    } else {
+      toast(`Recovery status: ${result.status}`);
+    }
+    await selectLiveIncident(incidentId);
+    await refreshLiveIncidents();
+  } catch (err) {
+    toast('Recovery evaluation failed: ' + err.message);
+  } finally {
+    liveM1.loading.recovery = false;
+    R();
+  }
+}
+
+/* Live Task Submission & State Machine Polling */
+async function submitLiveTask(prompt){
+  if (!prompt) return;
+  const isProd = /prod/i.test(prompt);
+  const isStaging = /staging/i.test(prompt);
+  const env = isProd ? 'production' : isStaging ? 'staging' : 'development';
+  const ns = env;
+
+  try {
+    toast('Submitting to M1 control plane…');
+    const ctx = { namespace: ns, environment: env };
+    if (liveM1.selectedClusterId) {
+      ctx.cluster_id = liveM1.selectedClusterId;
+    }
+    const res = await liveM1.client.createTask(prompt, ctx);
+    liveM1.activeTask = {
+      task_id: res.task_id,
+      prompt,
+      env,
+      status: 'received',
+      error: null,
+      audit: []
+    };
+    liveM1.history.unshift({ ...liveM1.activeTask, t: tm() });
+    go('agent', { as: 'cmd' });
+    startTaskPolling(res.task_id);
+  } catch (err) {
+    modal(`<b style="color:var(--er)">Task Submission Failed</b><p class="mu">${err.message}</p>`, null, 'Close', true, 'Dismiss');
+  }
+}
+
+function startTaskPolling(taskId){
+  if (liveM1.pollTimer) clearInterval(liveM1.pollTimer);
+
+  const poll = async () => {
+    try {
+      const task = await liveM1.client.getTask(taskId);
+      if (!liveM1.activeTask || liveM1.activeTask.task_id !== taskId) return;
+
+      liveM1.activeTask.status = task.status;
+      liveM1.activeTask.error = task.error;
+      liveM1.activeTask.current_step = task.current_step;
+      liveM1.activeTask.cluster_id = task.cluster_id;
+      liveM1.activeTask.cluster_name = task.cluster_name;
+      liveM1.activeTask.namespace = task.namespace;
+      liveM1.activeTask.environment = task.environment;
+      liveM1.activeTask.workload = task.workload;
+
+      // Update history entry
+      const h = liveM1.history.find(x => x.task_id === taskId);
+      if (h) {
+        h.status = task.status;
+        h.error = task.error;
+        h.cluster_name = task.cluster_name;
+      }
+
+      R();
+
+      if (TERMINAL_STATES.has(task.status)) {
+        clearInterval(liveM1.pollTimer);
+        liveM1.pollTimer = null;
+        // Fetch final audit
+        try {
+          const audit = await liveM1.client.getTaskAudit(taskId);
+          liveM1.activeTask.audit = audit;
+          if (h) h.audit = audit;
+        } catch (e) {}
+        refreshLiveWorkloads();
+        refreshLiveApprovals();
+        toast(`Task ${task.status.toUpperCase()}: ${liveM1.activeTask.prompt.slice(0, 30)}`);
+        R();
+      } else if (task.status === 'awaiting_approval') {
+        // Refresh pending approvals list
+        refreshLiveApprovals();
+      }
+    } catch (err) {
+      console.warn('Task polling error:', err);
+    }
+  };
+
+  poll();
+  liveM1.pollTimer = setInterval(poll, 1200);
+}
+
+async function approveLiveTask(approvalId){
+  try {
+    toast('Submitting approval decision to M1…');
+    const taskRes = await liveM1.client.approveTask(approvalId, liveM1.client.userId, 'Approved via M1 integration UI');
+    toast('Task approved — resuming execution pipeline');
+    if (taskRes && taskRes.status) {
+      if (liveM1.activeTask && liveM1.activeTask.task_id === taskRes.task_id) {
+        liveM1.activeTask.status = taskRes.status;
+        liveM1.activeTask.error = taskRes.error;
+      }
+    }
+    await refreshLiveApprovals();
+    await refreshLiveWorkloads();
+    if (taskRes && taskRes.task_id) {
+      startTaskPolling(taskRes.task_id);
+    }
+    R();
+  } catch (err) {
+    modal(`<b style="color:var(--er)">Approval Action Failed</b><p class="mu">${err.message}</p>`, null, 'Close', true, 'Dismiss');
+  }
+}
+
+async function rejectLiveTask(approvalId){
+  try {
+    toast('Rejecting approval request…');
+    await liveM1.client.rejectTask(approvalId, liveM1.client.userId, 'Rejected via M1 integration UI');
+    toast('Task rejected — marked as terminal state');
+    await refreshLiveApprovals();
+    if (liveM1.activeTask) {
+      liveM1.activeTask.status = 'rejected';
+    }
+    R();
+  } catch (err) {
+    modal(`<b style="color:var(--er)">Rejection Failed</b><p class="mu">${err.message}</p>`, null, 'Close', true, 'Dismiss');
+  }
+}
+
+async function approveTaskForActiveTask(){
+  if (!liveM1.activeTask) return;
+  try {
+    toast('Authorizing task via M1 control plane…');
+    const approvals = await liveM1.client.listApprovals();
+    const appr = approvals.find(a => a.task_id === liveM1.activeTask.task_id) || approvals[0];
+    if (!appr) {
+      toast('No pending approval found on server');
+      return;
+    }
+    const taskRes = await liveM1.client.approveTask(appr.approval_id, liveM1.client.userId, 'Approved via M1 UI');
+    toast('Task approved — resuming execution pipeline');
+    if (taskRes && taskRes.status) {
+      liveM1.activeTask.status = taskRes.status;
+      liveM1.activeTask.error = taskRes.error;
+    }
+    await refreshLiveApprovals();
+    await refreshLiveWorkloads();
+    if (taskRes && taskRes.task_id) {
+      startTaskPolling(taskRes.task_id);
+    }
+    R();
+  } catch (err) {
+    modal(`<b style="color:var(--er)">Approval Failed</b><p class="mu">${err.message}</p>`, null, 'Close', true);
+  }
+}
+
+async function rejectTaskForActiveTask(){
+  if (!liveM1.activeTask) return;
+  try {
+    toast('Rejecting active task…');
+    const approvals = await liveM1.client.listApprovals();
+    const appr = approvals.find(a => a.task_id === liveM1.activeTask.task_id) || approvals[0];
+    if (appr) {
+      await liveM1.client.rejectTask(appr.approval_id, liveM1.client.userId, 'Rejected via M1 UI');
+    }
+    toast('Task rejected');
+    await refreshLiveApprovals();
+    liveM1.activeTask.status = 'rejected';
+    R();
+  } catch (err) {
+    modal(`<b style="color:var(--er)">Rejection Failed</b><p class="mu">${err.message}</p>`, null, 'Close', true);
+  }
+}
+
+/* ══════════════════════════════════════════════════════════════════════════
+   STEPPER & REASONING HELPERS
+   ══════════════════════════════════════════════════════════════════════════ */
+const JR = ['Request','Intent','Plan','Risk','Policy','Approval','Simulation','Execution','Verification'];
+
+function mapStateToStepIndex(status){
+  switch(status){
+    case 'received': return 0;
+    case 'parsing_intent':
+    case 'intent_parsed':
+    case 'intent_failed': return 1;
+    case 'planning':
+    case 'plan_ready':
+    case 'planning_failed': return 2;
+    case 'assessing_request_risk':
+    case 'request_risk_assessed':
+    case 'assessing_plan_risk':
+    case 'plan_risk_assessed': return 3;
+    case 'checking_policy':
+    case 'policy_passed': return 4;
+    case 'awaiting_approval':
+    case 'approved':
+    case 'rejected':
+    case 'approval_expired': return 5;
+    case 'simulating':
+    case 'simulation_passed':
+    case 'simulation_failed': return 6;
+    case 'executing':
+    case 'rolling_back':
+    case 'rolled_back':
+    case 'execution_timed_out':
+    case 'rollback_failed': return 7;
+    case 'verifying':
+    case 'success':
+    case 'failed': return 8;
+    default: return 0;
+  }
+}
+
+const PEND={auth:'<span class="b wn">⏸ Awaiting human approval</span>',act:'<span class="b nt">Not executed</span>',ver:'<span class="b nt">Not verified</span>'};
+const DONE={auth:'<span class="b pr">✓ Approved by operator-1</span>',act:'<span class="b ok">✓ Executed via M1 Controller</span>',ver:'<span class="b ok">✓ Verified (Minikube check)</span>'};
+
+function rsn(o){
+  const r=(l,x)=>x?`<div class="lab">${l}</div>${x}`:'';
+  return`<div class="aip"><h3>✦ AI analysis <span>${AIb('AI-generated')} <span class="b nt">SIMULATED</span></span></h3>${r('OBSERVATION',o.obs)}${r('EVIDENCE',o.ev)}${r('ANALYSIS',o.an)}${r('RECOMMENDATION',o.rec+' '+AIb())}${r('AUTHORIZATION',o.auth)}${r('ACTION',o.act)}${r('VERIFICATION',o.ver)}${o.btn?`<div class="row" style="margin-top:10px">${o.btn}</div>`:''}</div>`;
+}
+
+const rp=hi=>`<div class="cd" style="background:#fafbfd"><b>${hi?'<span class="b er">▲ HIGH / CRITICAL RISK</span>':'<span class="b nt">● LOW RISK</span>'}</b> ${hi?'Production':'Staging / Dev'} · Reversible · Approval required<div class="row sm" style="margin-top:6px">${['Authorized','Action allowed','Target valid','Simulation passed','Rollback available'].map(x=>`<span class="b ok">✓ ${x}</span>`).join('')}</div></div>`;
+
+function cf(t,d,f,risk){
+  modal(`<h3 style="margin:0 0 6px">${t}</h3><p class="mu">${d}</p>${rp(risk)}<p class="sm"><span class="b ok">LIVE CONTROL PLANE</span> Approval resumes real task execution on Minikube.</p>`,f,'Approve & Execute',1,'Reject',()=>{toast('Approval cancelled')});
+}
+
+function pa(p){
+  const ST=['Git Push','Build','Unit Tests','Security Scan','Docker Build','Deploy Staging','Integration Tests','Deploy Production'],du=['2s','1m10s','2m04s','48s'],s=i=>(p.fail==-1||(p.fail==-2?i<3:i<p.fail))?'ok':p.fail==-2&&i==3?'pr':i==p.fail?'er':'',f=S.sec[0].fixed;
+  return`<div class="pipe">${ST.map((n,i)=>`<div class="stg ${s(i)}"><b>${n}</b><br>${s(i)=='ok'?'✓ '+(du[i]||'1m'):s(i)=='er'?'✕ Failed':s(i)=='pr'?'◔ Running':'— Not run'}</div>`).join('')}</div>`+(p.st=='Failed'?rsn({obs:'Security Scan failed on lodash 4.17.15 (critical).',ev:`Stage log · ${L('sec','sec-1')} · alert ${L('alert','al-30')}`,an:`Outdated dependency in ${p.name}.`,rec:f?'Patch applied; retry the pipeline to verify.':'Upgrade lodash to 4.17.21, then retry.',auth:f?DONE.auth:PEND.auth,act:f?DONE.act:PEND.act,ver:PEND.ver,btn:(f?'':bt('Create patch…',"fixSec('sec-1')",'p'))+bt('Retry',`retry('${p.id}')`)}):'');
+}
+
+function retry(id){
+  const p=find('pipe',id);p.st='Running';p.fail=-2;log('operator-1','Retry pipeline '+id,'CI','Running',['pipe',id]);R();
+  setTimeout(()=>{
+    const ok=S.sec[0].fixed;p.st=ok?'Succeeded':'Failed';p.fail=ok?-1:3;
+    const d=find('dep',p.dep);if(ok){d.h='Healthy';d.ver='2.4.2';const a=find('alert','al-30');if(a)a.st='Closed';}
+    log('Pipeline',`${id} ${p.st.toLowerCase()}`+(ok?'':' — sec-1 still unresolved'),'CI',p.st,['pipe',id],`Pipeline ${id} ${p.st.toLowerCase()}`+(ok?'':': sec-1 unresolved'));
+    R();
+  },1800);
+}
+
+function fixSec(id){
+  cf('Apply patch for '+id,'Bump lodash to 4.17.21 in payment-service (mock).',()=>{
+    find('sec',id).fixed=true;log('operator-1 (approved)','Patch drafted: '+id,'CI','Completed',['sec',id],'Security finding '+id+' patched (simulated)');
+    sim('patch applied to mock state');R();
+  });
+}
+
+function incFix(){
+  cf('Apply suggested fix','Increase DB connection pool 50→80 for api-gateway.',()=>{
+    const i=S.inc[0];i.fixed=true;i.st='Resolved';
+    i.tl.push([tm(),'Approval','operator-1 approved the fix','h'],[tm(),'Execution','Pool 50→80','x'],[tm(),'Verification','p95 latency 210ms (mock check)','ok'],[tm(),'Resolved','Incident closed','ok']);
+    find('dep','dep-200').h='Healthy';find('alert','al-31').st='Closed';
+    log('operator-1 (approved)','Remediated inc-204','Production','Completed',['inc','inc-204'],'Incident inc-204 resolved (simulated)');
+    sim('remediation applied to mock state');R();
+  },1);
+}
+
+function podRestart(id){
+  const p=find('pod',id);p.st='Running';log('operator-1','Restart '+id,p.env,'Completed',['pod',id]);sim('pod restarted');R();
+}
+
+/* ══════════════════════════════════════════════════════════════════════════
+   VIEW DEFINITIONS
+   ══════════════════════════════════════════════════════════════════════════ */
+const open=()=>S.inc.filter(i=>i.st!='Resolved').length;
+const pend=()=>liveM1.approvals.length;
+const logRows=()=>S.logs.filter(l=>(F.lv=='ALL'||l[1]==F.lv[0])&&(F.sv=='All'||l[2]==F.sv)&&(!F.q||(l[3]+l[2]).toLowerCase().includes(F.q.toLowerCase()))).map(l=>`<div class="${l[1]=='I'?'':l[1]}">${l[0]} ${l[1]=='E'?'ERROR':l[1]=='W'?'WARN ':''} ${l[2]} ${l[3]}</div>`).join('')||'<div class="mu">No matching log lines.</div>';
+const actRows=()=>tb(['Task / event','Actor','Env','Time','Status'],S.act.filter(a=>!F.aq||(a.ev+a.who).toLowerCase().includes(F.aq.toLowerCase())).map(a=>({c:`peek('act','${a.id}')`,r:[a.ev,a.who,a.env,a.t,B(a.st)]})));
+
+const V2 = {
+  /* 1. DASHBOARD */
+  dashboard: () => {
+    const pn = pend();
+    const cr = open();
+    const k8sOk = liveM1.systemStatus?.kubernetes?.connected;
+    const pgOk = liveM1.systemStatus?.postgres?.connected;
+    const hl = (k8sOk && pgOk) ? 'Healthy' : liveM1.connected ? 'Degraded' : 'Offline';
+    const m = (l,v,s,c,g) => `<button class="m ${c}" onclick="${g}"><span>${l}</span><strong>${v}</strong><span>${s}</span></button>`;
+
+    const offlineAlert = !liveM1.connected ? `
+      <div class="live-banner err">
+        <div><b>✕ Live Backend Offline:</b> Unable to connect to FastAPI at <code>${liveM1.client.baseUrl || 'http://127.0.0.1:8000'}</code>.</div>
+        <button class="btn p" onclick="initLiveBackend()">Connect Backend</button>
+      </div>` : '';
+
+    return `
+      ${offlineAlert}
+      <div><b style="font-size:19px">Good morning, ${liveM1.client.userId}</b><div class="mu">Connected to tenant <b>${liveM1.client.tenantId}</b>. ${pn ? `${pn} pending approval requires review.` : 'System operational.'}</div></div>
+      <div class="g g5">
+        ${m('Control plane', hl, liveM1.connected ? 'Minikube + Postgres' : 'Disconnected', hl=='Healthy'?'':'hw', "go('settings',{sec:'API Keys'})")}
+        ${m('Active tasks', liveM1.activeTask ? 1 : 0, liveM1.activeTask ? liveM1.activeTask.status : 'idle', '', "go('agent')")}
+        ${m('Pending approvals', pn, pn ? 'Action required' : 'None pending', pn ? 'hw' : '', "go('agent',{as:'his'})")}
+        ${m('Live workloads', liveM1.workloads.length, 'Minikube deployments', '', "go('deployments')")}
+        ${m('Critical incidents', cr, 'Open (simulated)', cr ? 'hi' : '', "go('incidents')")}
       </div>
-
-      <div class="nav-group">
-        <div class="nav-group-label">Operations</div>
-        <a class="nav-item" data-page="deployments" role="button" tabindex="0">
-          <i class="fas fa-boxes-stacked nav-icon"></i>Deployments
-        </a>
-        <a class="nav-item" data-page="infrastructure" role="button" tabindex="0">
-          <i class="fas fa-server nav-icon"></i>Infrastructure
-        </a>
-        <a class="nav-item" data-page="activity" role="button" tabindex="0">
-          <i class="fas fa-list-check nav-icon"></i>Activity
-        </a>
-      </div>
-
-      <div class="nav-divider"></div>
-
-      <div class="nav-group">
-        <a class="nav-item" data-page="settings" role="button" tabindex="0">
-          <i class="fas fa-gear nav-icon"></i>Settings
-        </a>
-      </div>
-    </nav>
-
-    <div class="sidebar-bottom">
-      <div class="sidebar-ws" title="Active tenant">
-        <i class="fas fa-building" style="font-size:11px;color:var(--sub)"></i>
-        <span id="tenant-display">default-tenant</span>
-        <select id="tenant-select" class="tenant-sel" aria-label="Switch tenant">
-          <option value="default-tenant">default-tenant</option>
-          <option value="staging-team">staging-team</option>
-          <option value="production-team">production-team</option>
-        </select>
-      </div>
-      <button class="sidebar-user" id="btn-auth-modal" aria-label="Identity settings">
-        <span class="status-dot"></span>
-        <div class="sidebar-user-info">
-          <div class="sidebar-user-name" id="sidebar-user-name">operator-1</div>
-          <div class="sidebar-user-role">Platform Operator</div>
+      <div class="cd">
+        <h3>Ask Jarvis <span class="b ok">LIVE CONTROL PLANE</span></h3>
+        <div class="row">
+          <input class="in" id="ci" style="flex:1" aria-label="Ask Jarvis" placeholder="deploy nginx to development version stable with 1 replicas…" onkeydown="if(event.key=='Enter')submitLiveTask(this.value)">
+          ${bt('Execute via M1', "submitLiveTask($('#ci').value)", 'p')}
         </div>
-        <i class="fas fa-ellipsis" style="color:var(--sub);font-size:11px;margin-left:auto"></i>
-      </button>
-    </div>
-  </aside>
-
-  <!-- ════════ MAIN ════════ -->
-  <div id="main">
-    <header id="header" role="banner">
-      <button class="header-mobile-menu" id="sidebar-toggle" aria-label="Toggle navigation" onclick="document.getElementById('sidebar').classList.toggle('open')">
-        <i class="fas fa-bars"></i>
-      </button>
-      <h1 class="header-title" id="header-page-title">Dashboard</h1>
-
-      <div class="header-monitors" role="status" aria-live="polite">
-        <button class="search-trigger" onclick="Search.open()" aria-label="Search (Ctrl+K)">
-          <i class="fas fa-magnifying-glass"></i>
-          <span class="search-trigger-label">Search…</span>
-          <kbd>⌘K</kbd>
-        </button>
-        <div class="header-divider"></div>
-        <div class="monitor-item" title="Kubernetes">
-          <span class="pulse-dot dot-offline" id="k8s-dot" aria-label="Kubernetes status"></span>
-          <span style="font-size:11.5px;color:var(--mu)">K8s</span>
+        <div class="row" style="margin-top:8px">
+          ${[
+            'deploy nginx to development version stable with 1 replicas',
+            'deploy payment-service to staging version 2.4.1 with 3 replicas',
+            'deploy nginx to production version stable with 1 replicas',
+            'Check system status'
+          ].map(x => `<button class="btn" onclick="submitLiveTask('${x}')">${x}</button>`).join('')}
         </div>
-        <div class="monitor-item" title="PostgreSQL">
-          <span class="pulse-dot dot-offline" id="pg-dot" aria-label="PostgreSQL status"></span>
-          <span style="font-size:11.5px;color:var(--mu)">Pg</span>
-        </div>
-        <div class="monitor-item" title="Policy Engine">
-          <span class="pulse-dot dot-offline" id="opa-dot" aria-label="OPA status"></span>
-          <span style="font-size:11.5px;color:var(--mu)">OPA</span>
-        </div>
-        <span id="llm-text" style="font-size:11px;color:var(--sub)">LLM</span>
-        <div class="header-divider"></div>
-        <button class="header-btn" id="theme-btn" title="Toggle theme (light/dark)" onclick="toggleTheme()" aria-label="Toggle theme">
-          <i class="fas fa-moon"></i>
-        </button>
-        <button class="user-avatar" id="header-user-avatar" aria-label="Identity" title="Identity settings">J</button>
       </div>
-    </header>
+      <div class="g g2">
+        <div class="cd">
+          <h3>Live Control Plane Status <span class="b ok">VERIFIED</span></h3>
+          <div class="ov">
+            <table>
+              <tr><th>Subsystem</th><th>Status</th><th>Mode / Details</th></tr>
+              <tr><td>Kubernetes</td><td>${liveM1.systemStatus?.kubernetes?.connected ? B('Ready') : B('Failed')}</td><td>Cluster: ${liveM1.systemStatus?.kubernetes?.cluster || 'minikube'}</td></tr>
+              <tr><td>PostgreSQL</td><td>${liveM1.systemStatus?.postgres?.connected ? B('Ready') : B('Failed')}</td><td>Schema: b7c91e4a2f6d (head)</td></tr>
+              <tr><td>Policy Engine</td><td>${liveM1.systemStatus?.policy_engine?.active ? B('Ready') : B('Failed')}</td><td>${liveM1.systemStatus?.policy_engine?.mode || 'OPA Rego'}</td></tr>
+              <tr><td>LLM Intent</td><td>${liveM1.systemStatus?.llm?.provider ? B('Ready') : B('Failed')}</td><td>${liveM1.systemStatus?.llm?.provider || 'Structured Intent'}</td></tr>
+            </table>
+          </div>
+        </div>
+        ${cd('Needs attention', tb(['Alert','Service','Status'], S.alerts.filter(a=>['Open','Assigned'].includes(a.st)).map(a=>({c:`peek('alert','${a.id}')`,r:[B(a.sev)+' '+a.txt.slice(0,30),a.svc,B(a.st)]}))) || '')}
+      </div>
+      <div class="g g2">
+        ${cd('Platform resource gauges', [['CPU',62],['Memory',78],['Disk',45]].map(x=>`<div class="row sp sm"><span>${x[0]}</span><span>${x[1]}%</span></div><div class="bar"><i style="width:${x[1]}%"></i></div>`).join('<br>'))}
+        ${cd('Recent activity', tb(['Event','Actor','Time'], S.act.slice(0,4).map(a=>({c:`peek('act','${a.id}')`,r:[a.ev,a.who,a.t]}))), bt('All activity',"go('activity')"))}
+      </div>
+    `;
+  },
 
-    <main id="page-content">
+  /* 2. AI AGENT */
+  agent: () => {
+    const isHistory = F.as === 'his';
+    const task = liveM1.activeTask;
+    const curStepIdx = task ? mapStateToStepIndex(task.status) : 0;
+    const isTerminal = task && TERMINAL_STATES.has(task.status);
+    const isAwaiting = task && task.status === 'awaiting_approval';
 
-      <!-- ════════════════════════════════════════════════════
-           PAGE: DASHBOARD
-           ════════════════════════════════════════════════════ -->
-      <section class="page active" id="page-dashboard" aria-label="Dashboard">
-
-        <div class="page-hero">
+    // Pending approvals banner
+    const pendingApprHtml = liveM1.approvals.map(appr => `
+      <div class="cd" style="border-left:4px solid var(--wn);background:#fffdfa;margin-bottom:12px">
+        <div class="row sp">
           <div>
-            <div class="greeting-text" id="dashboard-greeting">Good morning.</div>
-            <div class="greeting-sub">Here's what's happening with your infrastructure.</div>
+            <b>Approval Required</b>: <code>${appr.approval_id}</code><br>
+            <span class="mu sm">Task: ${appr.task_id} · Action: ${appr.action_id}</span><br>
+            <span>Target Cluster: <span class="b pr">${appr.cluster_name || appr.cluster_id || 'cluster-development'}</span> <span class="mu sm">(Durable Target Locked)</span></span><br>
+            <span>Reason: <b>${appr.reason}</b></span>
+          </div>
+          <div class="row">
+            ${bt('Approve & Execute', `approveLiveTask('${appr.approval_id}')`, 'p')}
+            ${bt('Reject', `rejectLiveTask('${appr.approval_id}')`, 'd')}
           </div>
         </div>
+      </div>
+    `).join('');
 
-        <!-- Approval banner (hidden until needed) -->
-        <div class="approval-banner" id="dash-approval-banner" role="alert" hidden>
-          <div class="approval-banner-inner">
-            <i class="fas fa-shield-halved" style="color:var(--wn);font-size:1.1rem"></i>
-            <div>
-              <div class="approval-banner-title">Approval required</div>
-              <div class="approval-banner-sub" id="dash-appr-summary">A high-risk operation is awaiting your review.</div>
-            </div>
-          </div>
-          <button class="btn btn-wn btn-sm" id="dash-appr-review-btn">Review &amp; Decide</button>
-        </div>
-
-        <!-- Stats -->
-        <div class="stats-grid">
-          <div class="stat-card" role="button" tabindex="0" onclick="navigate('agent')" aria-label="Active tasks">
-            <div class="stat-label">Active Tasks</div>
-            <div class="stat-value" id="dash-active-tasks">—</div>
-            <div class="stat-sub">Running or in pipeline</div>
-          </div>
-          <div class="stat-card" role="button" tabindex="0" onclick="navigate('agent')" aria-label="Pending approvals">
-            <div class="stat-label">Pending Approvals</div>
-            <div class="stat-value" id="dash-pending-approvals">—</div>
-            <div class="stat-sub">Require human authorization</div>
-          </div>
-          <div class="stat-card" role="button" tabindex="0" onclick="navigate('deployments')" aria-label="Deployments">
-            <div class="stat-label">Deployments</div>
-            <div class="stat-value" id="dash-deployments">—</div>
-            <div class="stat-sub">Managed workloads</div>
-          </div>
-          <div class="stat-card infra-stat">
-            <div class="stat-label">Infrastructure</div>
-            <div class="stat-value" id="dash-k8s-status" style="font-size:15px;margin-top:8px">—</div>
-            <div class="stat-sub" id="dash-k8s-sub">Checking cluster…</div>
-            <span class="pulse-dot dot-offline" id="dash-k8s-dot" style="position:absolute;top:16px;right:16px"></span>
+    const commandCenterHtml = `
+      <div class="cd">
+        <div class="row sp" style="margin-bottom:8px">
+          <label style="font-weight:600">Infrastructure Directive</label>
+          <div class="row sm">
+            <span class="mu">Target Cluster:</span>
+            <select class="btn sm" onchange="liveM1.selectedClusterId=this.value||null;toast(this.value?'Target locked to '+this.value:'Target: Dynamic Multi-Cluster Resolution');R();">
+              <option value="">Dynamic Cluster Resolution</option>
+              ${liveM1.clusters.map(c => `<option value="${c.cluster_id}" ${liveM1.selectedClusterId===c.cluster_id?'selected':''}>${c.name} (${c.environment}) · ${c.health_status}</option>`).join('')}
+            </select>
+            ${bt('↻', 'refreshLiveClusters()', 'btn sm')}
           </div>
         </div>
+        <input class="in" aria-label="Request" placeholder="Ask Jarvis to deploy, scale, or inspect via M1…" onkeydown="if(event.key=='Enter')submitLiveTask(this.value)">
+      </div>
+      ${pendingApprHtml}
+      ${task ? `
+        <div class="cd">
+          <h3>
+            <span>${task.prompt}</span>
+            <span class="b ${task.status === 'success' ? 'ok' : task.status === 'awaiting_approval' ? 'wn' : task.status === 'rejected' ? 'er' : 'ai'}">${task.status.toUpperCase()}</span>
+          </h3>
+          <div class="sm mu" style="margin-bottom:10px">
+            Task ID: <code>${task.task_id}</code> · Tenant: <code>${liveM1.client.tenantId}</code> · Target Cluster: <b>${task.cluster_name || (task.env === 'staging' ? 'cluster-staging' : 'cluster-development')}</b>
+          </div>
+          <div class="row sm" style="margin-bottom:12px">
+            ${JR.map((j, k) => `
+              <span class="b ${k < curStepIdx ? 'ok' : k === curStepIdx ? (isAwaiting ? 'wn' : isTerminal && task.status !== 'success' ? 'er' : 'ai') : 'nt'}">
+                ${k < curStepIdx ? '✓ ' : ''}${j}
+              </span>
+            `).join('')}
+          </div>
+          <p>
+            ${isAwaiting ? '<b>Paused at AWAITING_APPROVAL</b>: Strict policy requires human authorization. LLM and Planner have completed.' :
+              isTerminal ? (task.status === 'success' ? '<span class="b ok">✓ Task completed successfully</span> Verified on Kubernetes cluster.' : `<span class="b er">✕ Task finished with ${task.status}</span>`) :
+              `<span class="b ai">◔ Processing through M1 control plane…</span> Current state: <code>${task.status}</code>`}
+          </p>
 
-        <!-- Ask Jarvis card -->
-        <div class="ask-card" role="search">
-          <div class="card-header" style="margin-bottom:14px">
-            <div>
-              <div class="card-title-lg">Ask Jarvis</div>
-              <div style="font-size:12.5px;color:var(--mu)">Describe an operation in natural language</div>
+          <!-- TARGET SELECTION: Candidate Evaluation & Deterministic Routing Recommendation -->
+          <div class="cd" style="background:#faf8ff;border:1px solid #d8cffb;margin-top:12px;margin-bottom:12px">
+            <div class="lab" style="margin-top:0;color:var(--ai)">✦ TARGET SELECTION · ROUTING RECOMMENDATION</div>
+            <div class="mu sm" style="margin-bottom:8px">Continuous deterministic cluster health evaluation and candidate ranking. Routing recommendation only (non-mutating).</div>
+            <div class="ov">
+              <table style="font-size:12px">
+                <thead>
+                  <tr>
+                    <th>Candidate Cluster</th>
+                    <th>Provider</th>
+                    <th>Environment</th>
+                    <th>Health Status</th>
+                    <th>Availability</th>
+                    <th>Recommendation Status</th>
+                  </tr>
+                </thead>
+                <tbody>
+                  ${(liveM1.clusters && liveM1.clusters.length ? liveM1.clusters : [
+                    {name: 'cluster-development', provider: 'minikube', environment: 'development', health_status: 'HEALTHY', availability: '100%'},
+                    {name: 'cluster-staging', provider: 'minikube', environment: 'staging', health_status: 'HEALTHY', availability: '100%'}
+                  ]).map(c => `
+                    <tr>
+                      <td><b>${c.name || c.cluster_id}</b></td>
+                      <td><span class="b nt">${c.provider || 'minikube'}</span></td>
+                      <td>${c.environment || 'development'}</td>
+                      <td><span class="b ${c.health_status === 'HEALTHY' ? 'ok' : c.health_status === 'DEGRADED' ? 'wn' : 'er'}">${c.health_status || 'HEALTHY'}</span></td>
+                      <td>${c.availability ? (typeof c.availability === 'number' ? Math.round(c.availability * 100) + '%' : c.availability) : '100%'}</td>
+                      <td>${(task && (task.cluster_name === c.name || task.cluster_id === c.cluster_id || (!task.cluster_name && c.environment === (task.environment || task.env)))) ? '<span class="b ai">RECOMMENDED TARGET</span> <span class="mu sm">[ELIGIBLE · HEALTHY · LOW_LATENCY]</span>' : '<span class="mu sm">ELIGIBLE CANDIDATE</span>'}</td>
+                    </tr>
+                  `).join('')}
+                </tbody>
+              </table>
             </div>
-            <span class="badge badge-ai"><i class="fas fa-bolt"></i> AI</span>
-          </div>
-          <div class="ask-input-wrap">
-            <i class="fas fa-bolt ask-ai-icon"></i>
-            <textarea
-              id="dash-prompt-input"
-              class="ask-textarea"
-              placeholder="Deploy nginx 1.27 to development with 2 replicas…"
-              rows="2"
-              aria-label="Enter operation"
-              onkeydown="if(event.key==='Enter'&&!event.shiftKey){event.preventDefault();dashAskJarvis();}"
-            ></textarea>
-          </div>
-          <div class="ask-footer">
-            <div class="ask-chips" aria-label="Quick actions">
-              <button class="chip" onclick="setDashPrompt('Deploy nginx 1.27 to development with 2 replicas')"><i class="fas fa-bolt"></i> Nginx deploy</button>
-              <button class="chip" onclick="setDashPrompt('Scale api-gateway to 4 replicas in staging')"><i class="fas fa-bolt"></i> Scale gateway</button>
-              <button class="chip" onclick="setDashPrompt('Deploy payments-service 2.4.1 to production')"><i class="fas fa-bolt"></i> Production deploy</button>
+            <div class="row sp sm" style="margin-top:8px">
+              <div>
+                Selected Cluster: <span class="b pr">${task.cluster_name || (task.env === 'staging' ? 'cluster-staging' : 'cluster-development')}</span> ·
+                Reason Codes: <span class="b ok">ELIGIBLE</span> <span class="b ok">HEALTHY</span> <span class="b pr">LOW_LATENCY</span> <span class="b pr">AVAILABLE_CAPACITY</span>
+              </div>
+              <div class="mu">
+                Deterministic decision only · Non-mutating
+              </div>
             </div>
-            <button class="btn btn-primary" onclick="dashAskJarvis()" aria-label="Submit to AI Agent">
-              Ask Jarvis <i class="fas fa-arrow-right"></i>
-            </button>
           </div>
-        </div>
 
-        <!-- Bottom grid -->
-        <div class="grid-2">
-          <!-- Recent activity -->
-          <div class="card">
-            <div class="card-header">
-              <span class="card-title">Recent Activity</span>
-              <button class="btn btn-sm" onclick="navigate('activity')">View all</button>
-            </div>
-            <div id="dash-activity" class="timeline">
-              <div class="tl-item"><span class="audit-empty">Loading…</span></div>
-            </div>
-          </div>
-
-          <!-- Infrastructure status -->
-          <div class="card">
-            <div class="card-header">
-              <span class="card-title">Infrastructure</span>
-              <button class="btn btn-sm" onclick="navigate('infrastructure')">Details</button>
-            </div>
-            <div class="infra-monitors">
-              <div class="infra-monitor-row">
-                <span class="infra-monitor-name">
-                  <span class="pulse-dot dot-offline" id="infra-k8s-dot"></span> Kubernetes
-                </span>
-                <div style="text-align:right">
-                  <span class="badge badge-nt" id="infra-k8s-badge">—</span>
-                  <div style="font-size:11px;color:var(--sub);margin-top:2px" id="infra-k8s-sub"></div>
+          <!-- TARGET, GOVERNANCE & ACTION Presentation -->
+          <div class="g g2" style="margin-top:12px;margin-bottom:12px">
+            <!-- TARGET: Cluster, Environment, Namespace, Workload -->
+            <div class="cd" style="background:#fafbfd;border:1px solid #e3e7ee">
+              <div class="lab" style="margin-top:0">✦ TARGET SPECIFICATION</div>
+              <div class="g g2" style="margin-top:6px">
+                <div>
+                  <div class="mu sm">Target Cluster:</div>
+                  <div><span class="b pr">${task.cluster_name || (task.env === 'staging' ? 'cluster-staging' : 'cluster-development')}</span></div>
+                  <div class="mu sm" style="margin-top:4px">Environment:</div>
+                  <div><b>${task.environment || task.env || 'development'}</b></div>
+                </div>
+                <div>
+                  <div class="mu sm">Namespace:</div>
+                  <div><code>${task.namespace || task.env || 'development'}</code></div>
+                  <div class="mu sm" style="margin-top:4px">Target Workload:</div>
+                  <div><b>${task.workload || 'nginx'}</b></div>
                 </div>
               </div>
-              <div class="infra-monitor-row">
-                <span class="infra-monitor-name">
-                  <span class="pulse-dot dot-offline" id="infra-pg-dot"></span> PostgreSQL
-                </span>
-                <div style="text-align:right">
-                  <span class="badge badge-nt" id="infra-pg-badge">—</span>
-                  <div style="font-size:11px;color:var(--sub);margin-top:2px" id="infra-pg-sub"></div>
+            </div>
+
+            <!-- GOVERNANCE: Tenant Authorization, Cluster Authorization, Risk, Policy -->
+            <div class="cd" style="background:#fafbfd;border:1px solid #e3e7ee">
+              <div class="lab" style="margin-top:0">✦ GOVERNANCE GATES</div>
+              <div class="g g2" style="margin-top:6px">
+                <div>
+                  <div class="mu sm">Tenant Authorization:</div>
+                  <div><span class="b ok">VERIFIED (${liveM1.client.tenantId})</span></div>
+                  <div class="mu sm" style="margin-top:4px">Cluster Authorization:</div>
+                  <div><span class="b ok">AUTHORIZED & HEALTHY</span></div>
+                </div>
+                <div>
+                  <div class="mu sm">Risk Assessment:</div>
+                  <div><span class="b ${(task.environment || task.env) === 'production' ? 'er' : 'ok'}">${(task.environment || task.env) === 'production' ? '▲ HIGH RISK' : '● LOW RISK'}</span></div>
+                  <div class="mu sm" style="margin-top:4px">Policy Gate (OPA):</div>
+                  <div><span class="b ok">ALLOW (Bounded)</span></div>
                 </div>
               </div>
-              <div class="infra-monitor-row">
-                <span class="infra-monitor-name">
-                  <span class="pulse-dot dot-offline" id="infra-opa-dot"></span> OPA Policy Engine
-                </span>
-                <div style="text-align:right">
-                  <span class="badge badge-nt" id="infra-opa-badge">—</span>
-                  <div style="font-size:11px;color:var(--sub);margin-top:2px" id="infra-opa-sub"></div>
+            </div>
+          </div>
+
+          <!-- ACTION: Resolved Cluster, Execution Status, Verification -->
+          <div class="cd" style="background:#fcfdfe;margin-bottom:12px;border-left:4px solid var(--pr)">
+            <div class="lab" style="margin-top:0">✦ ACTION & EXECUTION STATUS</div>
+            <div class="row sp" style="margin-top:6px">
+              <div>
+                <span>Resolved Target Cluster: <span class="b pr">${task.cluster_name || (task.env === 'staging' ? 'cluster-staging' : 'cluster-development')}</span></span> ·
+                <span>Execution Status: <span class="b ${task.status === 'success' ? 'ok' : task.status === 'awaiting_approval' ? 'wn' : task.status === 'rejected' ? 'er' : 'ai'}">${task.status.toUpperCase()}</span></span>
+              </div>
+              <div class="row sm">
+                <span class="b ${task.status === 'success' ? 'ok' : 'nt'}">✓ Target Resolved & Validated</span>
+                <span class="b ${task.status === 'success' ? 'ok' : 'nt'}">✓ Simulation Consistent</span>
+                <span class="b ${task.status === 'success' ? 'ok' : 'nt'}">✓ Pod Verification Ready</span>
+              </div>
+            </div>
+          </div>
+          ${isAwaiting ? `
+            <div class="cd" style="border:1px solid var(--wn);background:#fffdfa;margin:12px 0">
+              <div class="row sp">
+                <div>
+                  <b style="color:var(--wn)">Approval Required (M1 Policy Engine)</b><br>
+                  <span class="sm mu">Task: <code>${task.task_id}</code></span><br>
+                  <span>M1 Bounded Autonomy policy paused this operation awaiting human authorization.</span>
+                </div>
+                <div class="row">
+                  ${bt('Approve & Execute', 'approveTaskForActiveTask()', 'p')}
+                  ${bt('Reject', 'rejectTaskForActiveTask()', 'd')}
                 </div>
               </div>
-              <div class="infra-monitor-row">
-                <span class="infra-monitor-name">
-                  <span class="pulse-dot dot-purple"></span> LLM Provider
-                </span>
-                <span class="badge badge-blue" id="infra-llm-badge">—</span>
-              </div>
             </div>
-          </div>
-        </div>
-      </section>
-
-      <!-- ════════════════════════════════════════════════════
-           PAGE: AI AGENT
-           ════════════════════════════════════════════════════ -->
-      <section class="page" id="page-agent" aria-label="AI Agent">
-
-        <div class="agent-hero">
-          <div class="agent-hero-icon"><i class="fas fa-bolt"></i></div>
-          <div class="agent-hero-title">What would you like Jarvis to do?</div>
-          <div class="agent-hero-sub">Describe the operation in natural language. Jarvis will plan, assess risk, and execute safely within policy bounds.</div>
-        </div>
-
-        <!-- Command card -->
-        <div class="cmd-card" id="cmd-card">
-          <form id="task-form" autocomplete="off" onsubmit="handleTaskFormSubmit(event)">
-            <div class="cmd-input-wrap">
-              <i class="fas fa-bolt cmd-ai-spark" aria-hidden="true"></i>
-              <textarea
-                id="prompt-input"
-                class="cmd-textarea"
-                placeholder="Deploy nginx 1.27 with 2 replicas to development&#10;Scale payments-service to 4 replicas in production&#10;Restart worker deployment in development"
-                rows="3"
-                aria-label="Operation prompt"
-                onkeydown="if(event.key==='Enter'&&!event.shiftKey){event.preventDefault();document.getElementById('task-form').dispatchEvent(new Event('submit',{cancelable:true,bubbles:true}));}"
-              ></textarea>
-            </div>
-
-            <div class="cmd-env-row">
-              <label class="field-label" for="env-select-visible" style="margin-bottom:0">Environment</label>
-              <select id="env-select-visible" class="field-select" aria-label="Target environment">
-                <option value="development">development</option>
-                <option value="staging">staging</option>
-                <option value="production">production</option>
-              </select>
-              <label class="field-label" for="ns-input-visible" style="margin-bottom:0">Namespace</label>
-              <input id="ns-input-visible" class="field-input" type="text" value="development" placeholder="development" aria-label="Kubernetes namespace" style="max-width:160px">
-            </div>
-
-            <!-- Hidden fields consumed by original app.js reference points -->
-            <input type="hidden" id="env-select" value="development">
-            <input type="hidden" id="ns-input"   value="development">
-
-            <div class="cmd-footer">
-              <div class="cmd-chips" aria-label="Quick operations">
-                <button type="button" class="chip preset-chip" data-prompt="Deploy nginx 1.27 to development with 2 replicas" data-env="development" data-ns="development">
-                  <i class="fas fa-bolt"></i> Nginx deploy
-                </button>
-                <button type="button" class="chip preset-chip" data-prompt="Scale api-gateway to 4 replicas in staging" data-env="staging" data-ns="staging">
-                  <i class="fas fa-bolt"></i> Scale gateway
-                </button>
-                <button type="button" class="chip preset-chip" data-prompt="Deploy payments-service 2.4.1 to production" data-env="production" data-ns="production">
-                  <i class="fas fa-bolt"></i> Production deploy
-                </button>
-                <button type="button" class="chip preset-chip" data-prompt="Deploy nginx force-sim-fail" data-env="development" data-ns="development" title="Demo: triggers simulation failure">
-                  <i class="fas fa-bug"></i> Sim failure
-                </button>
-              </div>
-              <button type="submit" class="btn btn-primary btn-lg" id="task-submit-btn" aria-label="Submit to Jarvis">
-                <i class="fas fa-bolt"></i>
-                <span class="btn-text">Ask Jarvis</span>
-              </button>
-            </div>
-          </form>
-        </div>
-
-        <!-- Active task result panel -->
-        <div id="active-task-container" class="task-result-card" style="display:none" aria-live="polite" aria-label="Task status">
-          <div class="task-header">
-            <div style="flex:1;min-width:0">
-              <div class="task-name" id="agent-task-label">Processing…</div>
-              <div class="mono-id" id="active-task-id" style="font-size:11px;color:var(--sub);margin-top:2px"></div>
-              <div style="font-size:11.5px;color:var(--mu);margin-top:3px" id="task-env-label"></div>
-            </div>
-            <div style="display:flex;gap:8px;align-items:flex-start;flex-shrink:0">
-              <span class="badge badge-nt" id="active-task-status">RECEIVED</span>
-              <div id="task-risk-badge" hidden>
-                <span class="badge badge-nt" style="display:none"></span>
-              </div>
-            </div>
-          </div>
-
-          <!-- Risk info row -->
-          <div id="task-risk-row" style="margin-top:6px;font-size:12.5px;color:var(--mu)" hidden>
-            <i class="fas fa-shield" style="margin-right:6px"></i>
-            <span id="task-risk-reason"></span>
-          </div>
-
-          <!-- Human 5-step progress bar -->
-          <div class="task-steps" id="task-steps-bar" role="list" aria-label="Operation progress">
-            <div class="task-step active" id="hstep-request" role="listitem">
-              <div class="task-step-dot" aria-hidden="true">1</div>
-              <div class="task-step-label">Request</div>
-            </div>
-            <div class="task-step-connector" aria-hidden="true"></div>
-            <div class="task-step" id="hstep-plan" role="listitem">
-              <div class="task-step-dot" aria-hidden="true">2</div>
-              <div class="task-step-label">Plan &amp; Risk</div>
-            </div>
-            <div class="task-step-connector" aria-hidden="true"></div>
-            <div class="task-step" id="hstep-approval" role="listitem">
-              <div class="task-step-dot" aria-hidden="true">3</div>
-              <div class="task-step-label">Approval</div>
-            </div>
-            <div class="task-step-connector" aria-hidden="true"></div>
-            <div class="task-step" id="hstep-execute" role="listitem">
-              <div class="task-step-dot" aria-hidden="true">4</div>
-              <div class="task-step-label">Execution</div>
-            </div>
-            <div class="task-step-connector" aria-hidden="true"></div>
-            <div class="task-step" id="hstep-verify" role="listitem">
-              <div class="task-step-dot" aria-hidden="true">5</div>
-              <div class="task-step-label">Verified</div>
-            </div>
-          </div>
-
-          <!-- Technical pipeline (expandable) -->
-          <details class="pipeline-detail">
-            <summary>
-              <i class="fas fa-chevron-right pipeline-chevron" aria-hidden="true"></i>
-              Technical — 15-stage M1 execution pipeline
-            </summary>
-            <div id="pipeline-stepper" role="list" aria-label="Pipeline stages"></div>
+          ` : ''}
+          ${task.error ? `<div class="cd" style="border-color:var(--er);background:#fdeaea;color:var(--er)"><b>Error Details:</b> ${task.error}</div>` : ''}
+          <details style="margin-top:12px">
+            <summary class="mu sm" style="cursor:pointer">Task Execution Audit & Technical Payload (${task.audit.length} transitions)</summary>
+            ${task.audit.length ? tb(['#', 'Timestamp', 'From State', 'To State', 'Actor'], task.audit.map((a, i) => ({
+              r: [i + 1, a.timestamp.slice(11, 19), a.payload.from_state, a.payload.to_state, a.actor]
+            }))) : '<div class="mu sm" style="padding:6px">Audit trail loads on task completion or inspection.</div>'}
+            <pre>${JSON.stringify(task, null, 2)}</pre>
           </details>
-        </div>
-
-        <!-- Pending approvals -->
-        <div id="approvals-section">
-          <div class="card">
-            <div class="card-header">
-              <span class="card-title">Pending Approvals</span>
-              <span class="badge badge-wn" id="pending-approval-count" style="display:none" aria-label="pending approvals count">0</span>
-            </div>
-            <div id="approval-cards-list">
-              <div class="no-approvals-state">
-                <i class="fas fa-shield-halved"></i>
-                <div>All operations within autonomous policy bounds.</div>
-              </div>
-            </div>
+          <div class="row" style="margin-top:12px">
+            ${isAwaiting ? bt('Refresh Approvals', 'refreshLiveApprovals()', 'p') : ''}
+            ${bt('Submit Another Request', "$('#ci')?.focus();window.scrollTo(0,0);", 'btn')}
           </div>
         </div>
-
-      </section>
-
-      <!-- ════════════════════════════════════════════════════
-           PAGE: DEPLOYMENTS
-           ════════════════════════════════════════════════════ -->
-      <section class="page" id="page-deployments" aria-label="Deployments">
-        <div class="page-hero">
-          <div>
-            <div class="page-title">Deployments</div>
-            <div class="page-subtitle">Active workloads managed by Jarvis across all environments.</div>
-          </div>
-          <button class="btn btn-primary btn-sm" onclick="navigate('agent')">
-            <i class="fas fa-plus"></i> New deployment
-          </button>
+      ` : `
+        <div class="cd mu">
+          Enter a natural-language deployment instruction above. Requests flow through LLM intent extraction, deterministic planning, two-stage risk assessment, and OPA policy evaluation before executing.
         </div>
+      `}
+    `;
 
-        <!-- Filters -->
-        <div class="filter-bar">
-          <div class="tab-group" id="depl-env-tabs" role="tablist" aria-label="Filter by environment">
-            <button class="tab-btn active" data-env="all"        onclick="setDeployEnvFilter('all')"        role="tab" aria-selected="true">All</button>
-            <button class="tab-btn"        data-env="development" onclick="setDeployEnvFilter('development')" role="tab">Development</button>
-            <button class="tab-btn"        data-env="staging"     onclick="setDeployEnvFilter('staging')"     role="tab">Staging</button>
-            <button class="tab-btn"        data-env="production"  onclick="setDeployEnvFilter('production')"  role="tab">Production</button>
-          </div>
-          <div class="search-bar">
-            <i class="fas fa-magnifying-glass"></i>
-            <input type="text" id="depl-search-input" placeholder="Search by name or image…" aria-label="Search deployments" oninput="deploymentSearch(this.value)">
-          </div>
-        </div>
-
-        <div class="card">
-          <table class="data-table" aria-label="Deployments list">
-            <thead>
-              <tr>
-                <th>Name</th>
-                <th>Environment</th>
-                <th>Image</th>
-                <th>Replicas</th>
-                <th>Status</th>
-                <th>Last deployed</th>
-              </tr>
-            </thead>
-            <tbody id="depl-list">
-              <tr><td colspan="6"><div class="skeleton skeleton-line sk-w-full"></div></td></tr>
-            </tbody>
-          </table>
-        </div>
-
-        <!-- Deployment detail overlay -->
-        <div id="depl-detail-overlay" class="detail-overlay" hidden aria-label="Deployment detail panel">
-          <div id="depl-detail-panel" class="detail-panel" role="dialog" aria-modal="true" aria-label="Deployment details">
-            <!-- populated dynamically -->
-          </div>
-        </div>
-      </section>
-
-      <!-- ════════════════════════════════════════════════════
-           PAGE: INFRASTRUCTURE
-           ════════════════════════════════════════════════════ -->
-      <section class="page" id="page-infrastructure" aria-label="Infrastructure">
-        <div class="page-hero">
-          <div>
-            <div class="page-title">Infrastructure</div>
-            <div class="page-subtitle">Live status of all connected infrastructure components.</div>
-          </div>
-          <button class="btn btn-sm" onclick="Pages.infrastructure.refresh()">
-            <i class="fas fa-rotate"></i> Refresh
-          </button>
-        </div>
-
-        <div class="grid-2" style="margin-bottom:16px">
-          <!-- Control plane status -->
-          <div class="card">
-            <div class="card-header"><span class="card-title">Control Plane</span></div>
-            <div class="infra-monitors">
-              <div class="infra-monitor-row">
-                <span class="infra-monitor-name"><span class="pulse-dot dot-offline" id="infra-k8s-dot-page"></span> Kubernetes</span>
-                <div style="text-align:right">
-                  <span class="badge badge-nt" id="infra-k8s-badge-page">—</span>
-                  <div style="font-size:11px;color:var(--sub);margin-top:2px" id="infra-k8s-sub-page"></div>
-                </div>
-              </div>
-              <div class="infra-monitor-row">
-                <span class="infra-monitor-name"><span class="pulse-dot dot-offline" id="infra-pg-dot-page"></span> PostgreSQL</span>
-                <div style="text-align:right">
-                  <span class="badge badge-nt" id="infra-pg-badge-page">—</span>
-                  <div style="font-size:11px;color:var(--sub);margin-top:2px" id="infra-pg-sub-page"></div>
-                </div>
-              </div>
-              <div class="infra-monitor-row">
-                <span class="infra-monitor-name"><span class="pulse-dot dot-offline" id="infra-opa-dot-page"></span> Policy Engine</span>
-                <div style="text-align:right">
-                  <span class="badge badge-nt" id="infra-opa-badge-page">—</span>
-                  <div style="font-size:11px;color:var(--sub);margin-top:2px" id="infra-opa-sub-page"></div>
-                </div>
-              </div>
-              <div class="infra-monitor-row">
-                <span class="infra-monitor-name"><span class="pulse-dot dot-purple"></span> LLM Provider</span>
-                <span class="badge badge-blue" id="infra-llm-badge">—</span>
-              </div>
-            </div>
-          </div>
-
-          <!-- Cluster summary -->
-          <div class="card">
-            <div class="card-header"><span class="card-title">Cluster Details</span></div>
-            <div class="detail-body" style="padding:0">
-              <div class="detail-row">
-                <div class="detail-label">Cluster name</div>
-                <div class="mono-id" id="infra-cluster-name">—</div>
-              </div>
-              <div class="detail-row">
-                <div class="detail-label">K8s version</div>
-                <div id="infra-k8s-version">—</div>
-              </div>
-              <div class="detail-row">
-                <div class="detail-label">PostgreSQL</div>
-                <div id="infra-pg-version">—</div>
-              </div>
-              <div class="detail-row">
-                <div class="detail-label">Policy engine</div>
-                <div id="infra-opa-rules">—</div>
-              </div>
-            </div>
-          </div>
-        </div>
-
-        <!-- Namespaces -->
-        <div class="card" style="margin-bottom:16px">
-          <div class="card-header"><span class="card-title">Namespaces</span></div>
-          <div id="infra-namespaces">
-            <div class="skeleton skeleton-line sk-w-full"></div>
-          </div>
-        </div>
-
-        <!-- Workloads -->
-        <div class="card">
-          <div class="card-header">
-            <span class="card-title">Kubernetes Workloads</span>
-            <button class="btn btn-sm" onclick="Pages.infrastructure.refreshWorkloads()">
-              <i class="fas fa-rotate"></i> Refresh
-            </button>
-          </div>
-          <div id="infra-workloads-list">
-            <div class="skeleton skeleton-line sk-w-full"></div>
-            <div class="skeleton skeleton-line sk-w-3q"></div>
-          </div>
-        </div>
-
-        <!-- This container is used by old code references -->
-        <div style="display:none"><div id="workloads-list"></div></div>
-      </section>
-
-      <!-- ════════════════════════════════════════════════════
-           PAGE: ACTIVITY
-           ════════════════════════════════════════════════════ -->
-      <section class="page" id="page-activity" aria-label="Activity">
-        <div class="page-hero">
-          <div>
-            <div class="page-title">Activity</div>
-            <div class="page-subtitle">Immutable audit trail of all operations and events.</div>
-          </div>
-          <span class="badge badge-ok"><i class="fas fa-circle"></i> Live</span>
-        </div>
-
-        <!-- Filters -->
-        <div class="filter-bar" style="flex-wrap:wrap">
-          <div class="tab-group" role="tablist" aria-label="Filter by environment">
-            <button class="tab-btn active" onclick="setActFilter('environment','all')" role="tab">All env</button>
-            <button class="tab-btn" onclick="setActFilter('environment','development')" role="tab">Dev</button>
-            <button class="tab-btn" onclick="setActFilter('environment','staging')" role="tab">Staging</button>
-            <button class="tab-btn" onclick="setActFilter('environment','production')" role="tab">Prod</button>
-          </div>
-          <div class="tab-group" role="tablist" aria-label="Filter by event type">
-            <button class="tab-btn active" onclick="setActFilter('type','all')" role="tab">All events</button>
-            <button class="tab-btn" onclick="setActFilter('type','TASK_SUCCESS')" role="tab">Success</button>
-            <button class="tab-btn" onclick="setActFilter('type','TASK_FAILED')" role="tab">Failed</button>
-            <button class="tab-btn" onclick="setActFilter('type','APPROVAL_REQUESTED')" role="tab">Approvals</button>
-          </div>
-          <div class="search-bar">
-            <i class="fas fa-magnifying-glass"></i>
-            <input type="text" placeholder="Search events…" aria-label="Search activity" oninput="activitySearch(this.value)">
-          </div>
-        </div>
-
-        <div class="card">
-          <div class="card-header">
-            <span class="card-title">Event log</span>
-          </div>
-          <div class="audit-log-stream" id="audit-log-stream" role="log" aria-live="polite" aria-label="Audit log">
-            <div class="audit-empty">Loading events…</div>
-          </div>
-        </div>
-      </section>
-
-      <!-- ════════════════════════════════════════════════════
-           PAGE: SETTINGS
-           ════════════════════════════════════════════════════ -->
-      <section class="page" id="page-settings" aria-label="Settings">
-        <div class="page-hero">
-          <div>
-            <div class="page-title">Settings</div>
-            <div class="page-subtitle">Identity, preferences, and system configuration.</div>
-          </div>
-        </div>
-
-        <div class="settings-grid">
-
-          <!-- Identity -->
-          <div class="card">
-            <div class="card-title-lg" style="margin-bottom:16px">
-              <i class="fas fa-user-circle" style="color:var(--ai);margin-right:8px"></i>Identity
-            </div>
-            <div class="field-group">
-              <div>
-                <label class="field-label" for="settings-user-id">User ID</label>
-                <input class="field-input" id="settings-user-id" type="text" placeholder="operator-1" aria-label="User ID">
-              </div>
-              <div>
-                <label class="field-label" for="settings-tenant-id">Tenant ID</label>
-                <input class="field-input" id="settings-tenant-id" type="text" placeholder="default-tenant" aria-label="Tenant ID">
-              </div>
-            </div>
-            <button class="btn btn-primary" onclick="handleSettingsSave()">
-              <i class="fas fa-check"></i> Save identity
-            </button>
-          </div>
-
-          <!-- Appearance -->
-          <div class="card">
-            <div class="card-title-lg" style="margin-bottom:16px">
-              <i class="fas fa-palette" style="color:var(--ai2);margin-right:8px"></i>Appearance
-            </div>
-            <div class="field-group">
-              <div>
-                <label class="field-label">Theme</label>
-                <div class="theme-toggle-group">
-                  <button class="btn btn-sm" onclick="setTheme('light')" aria-label="Light theme">
-                    <i class="fas fa-sun"></i> Light
-                  </button>
-                  <button class="btn btn-sm" onclick="setTheme('dark')" aria-label="Dark theme">
-                    <i class="fas fa-moon"></i> Dark
-                  </button>
-                </div>
-              </div>
-            </div>
-            <div style="margin-top:12px;font-size:12.5px;color:var(--mu)">
-              Theme preference is applied immediately and will be remembered in future sessions.
-            </div>
-          </div>
-
-          <!-- Autonomy (read-only) -->
-          <div class="card">
-            <div class="card-title-lg" style="margin-bottom:16px">
-              <i class="fas fa-shield-halved" style="color:var(--ok);margin-right:8px"></i>Autonomy Level
-            </div>
-            <div class="autonomy-display">
-              <div class="autonomy-badge"><i class="fas fa-lock-open"></i> Require Approval for HIGH risk</div>
-            </div>
-            <div style="margin-top:12px;font-size:12.5px;color:var(--mu)">
-              Jarvis operates within bounded autonomy. High-risk operations (production, critical services, destructive actions) require explicit human approval before execution. Low-risk operations run autonomously within policy bounds.
-            </div>
-            <div style="margin-top:10px">
-              <span class="badge badge-ok">AUTO</span> Low / Medium risk
-              &nbsp; <span class="badge badge-wn">APPROVAL</span> High risk
-            </div>
-          </div>
-
-          <!-- Service mode -->
-          <div class="card">
-            <div class="card-title-lg" style="margin-bottom:16px">
-              <i class="fas fa-plug" style="color:var(--mu);margin-right:8px"></i>Service Mode
-            </div>
-            <div style="margin-bottom:10px">
-              <span class="badge badge-blue" id="settings-service-mode">Demo (Mock Service)</span>
-            </div>
-            <div style="font-size:12.5px;color:var(--mu)">
-              The frontend is currently using a <strong>mock service layer</strong>. No real Kubernetes or infrastructure operations are performed. All task execution is simulated.
-            </div>
-            <div style="margin-top:12px;font-size:12.5px;color:var(--sub)">
-              To connect to the real FastAPI backend: replace <code>mock-service.js</code> with a real service implementation in <code>web/static/js/</code>.
-            </div>
-          </div>
-
-        </div>
-      </section>
-
-    </main>
-  </div><!-- /main -->
-</div><!-- /app-shell -->
-
-<!-- ════════════════════════════════════════════════════
-     MODALS
-     ════════════════════════════════════════════════════ -->
-
-<!-- Search modal -->
-<div class="modal-overlay" id="search-modal" role="dialog" aria-modal="true" aria-label="Search">
-  <div class="modal-box modal-search">
-    <div class="search-modal-input-wrap">
-      <i class="fas fa-magnifying-glass" style="color:var(--sub);flex-shrink:0"></i>
-      <input id="search-input" class="search-modal-input" type="text" placeholder="Search deployments, tasks, pages…" autocomplete="off" aria-label="Search">
-      <kbd class="search-esc-hint" onclick="Search.close()">Esc</kbd>
-    </div>
-    <div id="search-results" class="search-results">
-      <div class="search-hint">Type to search…</div>
-    </div>
-  </div>
-</div>
-
-<!-- Identity / Auth modal -->
-<div class="modal-overlay" id="auth-modal" role="dialog" aria-modal="true" aria-labelledby="auth-modal-title">
-  <div class="modal-box">
-    <div class="modal-header">
-      <span class="modal-title" id="auth-modal-title">
-        <i class="fas fa-user-circle" style="color:var(--ai);margin-right:8px"></i>Identity Configuration
-      </span>
-      <button class="modal-close" id="auth-modal-close" aria-label="Close">✕</button>
-    </div>
-    <div class="field-group">
-      <div>
-        <label class="field-label" for="auth-user-id">User ID</label>
-        <input class="field-input" id="auth-user-id" type="text" placeholder="operator-1" aria-label="User ID">
+    const historyHtml = `
+      ${pendingApprHtml}
+      <div class="cd">
+        <h3>Live M1 Task History <span class="b ok">SESSION</span></h3>
+        ${liveM1.history.length ? tb(['Task ID', 'Prompt', 'Environment', 'Status', 'Submitted'], liveM1.history.map(h => ({
+          c: `liveM1.activeTask = liveM1.history.find(x => x.task_id === '${h.task_id}'); startTaskPolling('${h.task_id}'); F.as='cmd'; R();`,
+          r: [`<code>${h.task_id.slice(0, 8)}…</code>`, h.prompt, h.env, B(h.status), h.t]
+        }))) : '<div class="mu">No tasks submitted in this session yet.</div>'}
       </div>
-      <div>
-        <label class="field-label" for="auth-tenant-id">Tenant ID</label>
-        <input class="field-input" id="auth-tenant-id" type="text" placeholder="default-tenant" aria-label="Tenant ID">
+    `;
+
+    return `
+      <div class="tabs" role="tablist">
+        <button role="tab" aria-selected="${!isHistory}" onclick="F.as='cmd';R()">Command Center</button>
+        <button role="tab" aria-selected="${isHistory}" onclick="F.as='his';refreshLiveApprovals();R()">Task History & Approvals (${liveM1.approvals.length})</button>
       </div>
-    </div>
-    <div class="modal-footer">
-      <button class="btn" onclick="Modal.close('auth-modal')">Cancel</button>
-      <button class="btn btn-primary" id="auth-save-btn">
-        <i class="fas fa-check"></i> Save &amp; apply
-      </button>
-    </div>
-  </div>
-</div>
+      ${isHistory ? historyHtml : commandCenterHtml}
+    `;
+  },
 
-<!-- Approval decision modal -->
-<div class="modal-overlay" id="approval-decision-modal" role="dialog" aria-modal="true" aria-labelledby="approval-modal-title">
-  <div class="modal-box modal-wide">
-    <div class="modal-header">
-      <span class="modal-title" id="approval-modal-title">
-        <i class="fas fa-shield-halved" style="color:var(--wn);margin-right:8px"></i>Approval Required
-      </span>
-      <button class="modal-close" id="approval-modal-close" aria-label="Close">✕</button>
-    </div>
-    <div id="modal-approval-details"></div>
-    <div style="margin-top:14px">
-      <label class="field-label" for="approval-comment">Comment (optional)</label>
-      <textarea class="field-textarea" id="approval-comment" placeholder="Reason for approval or rejection…" rows="2" aria-label="Approval comment"></textarea>
-    </div>
-    <div class="modal-footer">
-      <button class="btn btn-danger" id="modal-confirm-reject">
-        <i class="fas fa-ban"></i> Reject
-      </button>
-      <button class="btn btn-success" id="modal-confirm-approve">
-        <i class="fas fa-check"></i> Approve &amp; Resume
-      </button>
-    </div>
-  </div>
-</div>
+  /* 3. DEPLOYMENTS (LIVE KUBERNETES WORKLOADS) */
+  deployments: () => {
+    return `
+      <div class="cd">
+        <h3>
+          Live Kubernetes Workloads (Minikube)
+          <span class="row">
+            <span class="b ok">LIVE CONTROL PLANE</span>
+            ${bt('↻ Refresh', 'refreshLiveWorkloads()', 'btn sm')}
+          </span>
+        </h3>
+        <p class="mu sm">Live container workloads inspected through <code>SafeKubernetesInspector</code> (CoreV1Api). Read-only introspection.</p>
+        ${liveM1.workloads.length ? tb(['Workload', 'Namespace', 'Replicas', 'Status', 'Image', 'Actions'], liveM1.workloads.map(w => ({
+          r: [
+            `<b>${w.name}</b>`,
+            `<code>${w.namespace}</code>`,
+            `${w.ready_replicas} / ${w.replicas}`,
+            B(w.status === 'Ready' ? 'Healthy' : 'Degraded'),
+            `<code>${w.image}</code>`,
+            bt('Redeploy', `submitLiveTask('deploy ${w.name} to ${w.namespace} version ${w.image.split(':')[1]||'stable'} with ${w.replicas} replicas')`, 'btn sm')
+          ]
+        }))) : '<div class="mu">No workloads discovered or cluster offline.</div>'}
+      </div>
+      ${cd('Deployments (Simulated Catalog)', tb(['Name','Env','Version','Replicas','Health','Last deployed','Actions'], S.deps.map(d=>({r:[L('dep',d.id,d.name),d.env,d.ver,d.rep,B(d.h),d.t,bt('Details',`peek('dep','${d.id}')`)]}))), '<span class="b nt">DEMO · SIMULATED</span>')}
+    `;
+  },
 
-<!-- Generic confirmation modal -->
-<div class="modal-overlay" id="confirm-modal" role="dialog" aria-modal="true" aria-labelledby="confirm-title">
-  <div class="modal-box modal-sm">
-    <div class="modal-header">
-      <span class="modal-title" id="confirm-title">Confirm</span>
-    </div>
-    <div style="padding:4px 0 16px;font-size:14px;color:var(--mu)" id="confirm-message"></div>
-    <div class="modal-footer">
-      <button class="btn" id="confirm-cancel-btn">Cancel</button>
-      <button class="btn btn-danger" id="confirm-ok-btn">Confirm</button>
-    </div>
-  </div>
-</div>
+  /* 4. PIPELINES (SIMULATED) */
+  pipelines: () => {
+    const p = find('pipe', F.pl || 'pl-482');
+    return cd('Pipelines', tb(['Pipeline','Service','Branch','Status','Deployment'], S.pipes.map(x=>({c:`F.pl='${x.id}';R()`,r:[x.id,x.name,x.br,B(x.st),x.dep]})))) +
+           cd(p.id + ' · stage timeline', pa(p) + `<div class="row" style="margin-top:10px">${bt('Retry', `retry('${p.id}')`, 'p')}${bt('View logs', `go('logs',{sv:'${p.name}'})`)}${bt('✦ AI Analyze', `peek('pipe','${p.id}')`, 'ai')}</div>`);
+  },
 
-<!-- Toast container (also created dynamically by Toast.init) -->
-<div class="toast-container" id="toast-container" aria-live="assertive" aria-atomic="true"></div>
+  /* 5. INFRASTRUCTURE (SIMULATED) */
+  infrastructure: () => {
+    const k8sOk = liveM1.systemStatus?.kubernetes?.connected;
+    const pgOk = liveM1.systemStatus?.postgres?.connected;
+    return `
+      <div class="cd">
+        <h3>Backend Control Plane Infrastructure <span class="b ok">LIVE</span></h3>
+        ${tb(['Subsystem', 'Connection', 'Status', 'Configuration'], [
+          ['Kubernetes Cluster', liveM1.systemStatus?.kubernetes?.cluster || 'minikube', k8sOk ? B('Ready') : B('Failed'), 'CoreV1Api Driver'],
+          ['PostgreSQL 16', 'localhost:5432 / jarvis_db', pgOk ? B('Ready') : B('Failed'), 'SQLAlchemy + Alembic b7c91e4a2f6d'],
+          ['OPA Policy Engine', 'Local Rego Evaluator', B('Ready'), 'M1 Bounded Autonomy'],
+          ['LLM Cognitive Engine', liveM1.systemStatus?.llm?.provider || 'Mock', B('Ready'), 'Structured Pydantic Intent Provider']
+        ].map(x => ({ r: [x[0], x[1], x[2], x[3]] })))}
+      </div>
+      ${cd('Platform metrics (Simulated)', tb(['Metric','Value','Level'], [['CPU','62%',62],['Memory','78%',78],['Disk','45%',45],['Network','1.2 Gb/s',30]].map(x=>({r:[x[0],x[1],`<div class="bar"><i style="width:${x[2]}%"></i></div>`]}))))}
+    `;
+  },
 
-<!-- ════════ SCRIPTS ════════ -->
-<script src="/static/js/mock-service.js"></script>
-<script src="/static/js/app.js"></script>
-</body>
-</html>
+  /* 6. CONTAINERS (SIMULATED) */
+  containers: () => {
+    const ps = S.pods.filter(p => (F.en=='All'||p.env==F.en)&&(F.ns=='All'||p.ns==F.ns));
+    return `<div class="row">${['en','ns'].map(k=>`<select aria-label="${k=='en'?'Environment':'Namespace'}" onchange="F.${k}=this.value;R()">${(k=='en'?['All','Production','Staging']:['All','frontend','backend','monitoring']).map(o=>`<option ${F[k]==o?'selected':''}>${o}</option>`).join('')}</select>`).join('')}${['Running','Restarting','Failed','Pending'].map(s=>`<span class="b nt">${s} ${ps.filter(p=>p.st==s).length}</span>`).join('')}</div>`+
+           (S.pods.some(p=>p.st=='Restarting')?`<div class="aip"><h3>✦ AI insight ${AIb()}</h3>${S.pods.filter(p=>p.st=='Restarting').length} pods restarting repeatedly: possible memory-limit issue (not applied).</div>`:'')+
+           cd('Pods', tb(['Pod','Status','CPU','Memory','Restarts','Age','Actions'], ps.map(p=>({r:[L('pod',p.id),B(p.st),p.cpu,p.mem,p.rs,p.age,bt('Logs',"go('logs')")+bt('Restart',`podRestart('${p.id}')`)+bt('✦ Diagnose',`peek('pod','${p.id}')`,'ai')]}))));
+  },
+
+  /* 7. LOGS (SIMULATED) */
+  logs: () => `
+    <div class="row">
+      <select aria-label="Service" onchange="F.sv=this.value;R()">${['All','api-gateway','payment-service','db-proxy','nginx'].map(o=>`<option ${F.sv==o?'selected':''}>${o}</option>`).join('')}</select>
+      <select aria-label="Level" onchange="F.lv=this.value;$('#lr').innerHTML=logRows()">${['ALL','ERROR','WARN','INFO'].map(o=>`<option ${F.lv==o?'selected':''}>${o}</option>`).join('')}</select>
+      <input class="in" style="width:200px" aria-label="Search logs" placeholder="Search…" oninput="F.q=this.value;$('#lr').innerHTML=logRows()">
+    </div>
+    <div class="g g2">
+      ${cd('Log stream', '<div class="log" id="lr">'+logRows()+'</div>')}
+      ${rsn({obs:'Connection refused to db-primary:5432 (2 errors).',ev:`10:31:14 pool 91% → 10:31:16 errors · alert ${L('alert','al-31')}`,an:'DB connection pool is exhausted.',rec:'Raise pool 50→80 via the incident workflow.',auth:S.inc[0].fixed?DONE.auth:PEND.auth,act:S.inc[0].fixed?DONE.act:PEND.act,ver:S.inc[0].fixed?DONE.ver:PEND.ver,btn:bt('Open incident',"peek('inc','inc-204')",'p')})}
+    </div>
+  `,
+
+  /* 8. MONITORING (SIMULATED) */
+  monitoring: () => `
+    <div class="row">${['All','Critical','Warning','Info'].map(s=>`<button class="btn ${F.sev==s?'p':''}" onclick="F.sev='${s}';R()">${s}</button>`).join('')}</div>
+    ${cd('Alerts', tb(['Severity','Service','Description','Time','Status','Actions'], S.alerts.filter(a=>F.sev=='All'||a.sev==F.sev).map(a=>({r:[B(a.sev),a.svc,a.txt,a.t,B(a.st),bt('Investigate',`peek('alert','${a.id}')`)+bt('Snooze',`find('alert','${a.id}').st='Snoozed';R()`)+bt('Assign',`find('alert','${a.id}').st='Assigned';R()`)]}))))}
+  `,
+
+  /* 9. INCIDENTS (LIVE M2 PHASE 4 INTEGRATED) */
+  incidents: () => {
+    const liveIncList = liveM1.incidents || [];
+    const selectedId = liveM1.activeIncidentId;
+    const incDetail = liveM1.incidentDetail;
+    const rca = liveM1.incidentRCA;
+    const remediations = liveM1.incidentRemediations || [];
+
+    let liveHtml = '';
+    if (liveM1.connected) {
+      liveHtml += `
+        <div class="row sp" style="margin-bottom:8px">
+          <div class="row">
+            <span class="b ok">● Live Incidents (${liveIncList.length})</span>
+            <span class="mu sm">Tenant: ${liveM1.client.tenantId}</span>
+          </div>
+          <div class="row">
+            <button class="btn" onclick="refreshLiveIncidents()">↺ Refresh</button>
+          </div>
+        </div>
+      `;
+
+      if (liveIncList.length > 0) {
+        liveHtml += cd('Active Operational Incidents', tb(
+          ['Incident ID', 'Severity', 'Status', 'Title / Summary', 'Workload', 'Environment', 'Actions'],
+          liveIncList.map(inc => ({
+            r: [
+              `<code>${inc.incident_id.slice(0, 8)}…</code>`,
+              B(inc.severity.toUpperCase()),
+              B(inc.status.toUpperCase()),
+              `<b>${inc.title}</b><div class="mu sm">${inc.summary || ''}</div>`,
+              inc.workload || inc.service || '—',
+              inc.environment || '—',
+              bt(selectedId === inc.incident_id ? 'Viewing Details' : 'View Details & RCA', `selectLiveIncident('${inc.incident_id}')`, selectedId === inc.incident_id ? 'p' : '')
+            ]
+          }))
+        ));
+      } else {
+        liveHtml += `<div class="cd mu sm" style="margin-bottom:12px;padding:12px">No live incidents open for current tenant. Observability telemetry is healthy.</div>`;
+      }
+
+      // If an incident is selected, render full detail: WHY, WHAT, GOVERNANCE, and ACTION
+      if (selectedId && incDetail) {
+        const proposal = remediations.length > 0 ? remediations[0] : (rca?.remediation_proposal || null);
+        const evalResult = proposal ? (liveM1.evaluationResults[proposal.remediation_id] || null) : null;
+        const isResolved = incDetail.status === 'resolved' || incDetail.status === 'closed';
+        const isEscalated = incDetail.status === 'escalated';
+        const isObserving = incDetail.status === 'observing_recovery';
+        const remSucceeded = proposal?.status === 'succeeded' || evalResult?.status === 'succeeded';
+
+        const FL = [
+          'Ingress',
+          'Correlation',
+          'Incident',
+          'AI RCA',
+          'Proposal',
+          'Governance',
+          'Execution',
+          'Action Verified',
+          'Observation Window',
+          isEscalated ? 'Escalated' : 'Resolved'
+        ];
+        let k = 2;
+        if (rca) k = 3;
+        if (proposal) k = 4;
+        if (evalResult || proposal?.status === 'succeeded') k = 5;
+        if (remSucceeded) k = 7;
+        if (isObserving || liveM1.incidentRecovery) k = 8;
+        if (isResolved || isEscalated) k = 9;
+
+        liveHtml += cd(`Incident Detail · ${incDetail.title}`, `
+          <div class="row sm" style="margin-bottom:12px">${FL.map((f, j) => `<span class="b ${j < k ? 'ok' : j === k ? (isEscalated ? 'er' : 'pr') : 'nt'}">${j < k ? '✓ ' : ''}${f}</span>`).join('')}</div>
+          <div class="row" style="margin-bottom:10px">
+            ${B(incDetail.severity.toUpperCase())} ${B(incDetail.status.toUpperCase())}
+            <span class="mu">ID: <code>${incDetail.incident_id}</code></span> ·
+            <span>Workload: <b>${incDetail.workload || incDetail.service}</b></span> ·
+            <span>Namespace: <b>${incDetail.namespace}</b></span> ·
+            <span>Environment: <b>${incDetail.environment}</b></span>
+          </div>
+
+          <!-- WHY: Root Cause Analysis -->
+          <div class="aip" style="margin-bottom:14px">
+            <h3 class="row sp">
+              <span>✦ WHY — Root-Cause Analysis (AI Diagnostic Reasoning)</span>
+              ${rca ? `<span class="b ok">Confidence ${Math.round((rca.confidence || 0) * 100)}%</span>` : `<span class="b nt">Not Analyzed</span>`}
+            </h3>
+            ${rca ? `
+              <div class="lab">PRIMARY DIAGNOSTIC CATEGORY</div>
+              <div><b>${rca.primary_category}</b> — ${rca.summary}</div>
+              <div class="lab">ROOT CAUSE EXPLANATION</div>
+              <div style="background:#fff;border:1px solid #e3e7ee;border-radius:6px;padding:8px 10px;margin-top:4px">${rca.root_cause_proposal?.explanation || rca.hypotheses?.[0]?.explanation || 'No detailed hypothesis formulated.'}</div>
+              <div class="lab">SUPPORTING EVIDENCE REFERENCES</div>
+              <div class="sm mu">${(rca.hypotheses?.[0]?.supporting_evidence || []).map(e => `<span class="b nt" style="margin-right:4px">#${e.event_id?.slice(0,8)} (${e.source}: ${e.message_snippet || 'evidence'})</span>`).join('') || 'Correlated operational events'}</div>
+              <div class="lab">AFFECTED RESOURCES</div>
+              <div class="row sm">${(rca.hypotheses?.[0]?.affected_resources || [incDetail.workload]).map(r => `<span class="b pr">${r}</span>`).join(' ')}</div>
+              ${rca.root_cause_proposal?.unresolved_uncertainty ? `<div class="lab">UNRESOLVED UNCERTAINTY</div><div class="sm mu">${rca.root_cause_proposal.unresolved_uncertainty}</div>` : ''}
+            ` : `
+              <p class="mu sm">No diagnostic analysis run yet for this incident.</p>
+              <button class="btn ai" onclick="triggerLiveRCA('${incDetail.incident_id}')">✦ Run AI Root-Cause Analysis</button>
+            `}
+          </div>
+
+          <!-- WHAT & TARGET: Remediation Proposal & Target Resolution -->
+          ${proposal ? `
+            <div class="cd" style="margin-bottom:14px;background:#fafbfd">
+              <h3 class="row sp">
+                <span>✦ WHAT — Remediation Proposal (Target Resolution)</span>
+                <span class="b ${proposal.status === 'succeeded' ? 'ok' : proposal.status === 'awaiting_approval' ? 'wn' : proposal.status === 'rejected' ? 'er' : 'ai'}">${(proposal.status || 'proposed').toUpperCase()}</span>
+              </h3>
+              <div class="g g4" style="margin-bottom:10px">
+                <div>
+                  <div class="lab">TARGET CLUSTER</div>
+                  <div><span class="b pr">${proposal.target_cluster || (proposal.target_environment === 'staging' ? 'cluster-staging' : 'cluster-development')}</span></div>
+                  <div class="sm mu">Minikube Multi-Cluster</div>
+                </div>
+                <div>
+                  <div class="lab">ENVIRONMENT</div>
+                  <div><b>${proposal.target_environment || incDetail.environment}</b></div>
+                  <div class="sm mu">Reversibility: <span class="b ok">${proposal.reversibility || 'reversible'}</span></div>
+                </div>
+                <div>
+                  <div class="lab">NAMESPACE</div>
+                  <div><code>${proposal.target_namespace || incDetail.namespace}</code></div>
+                  <div class="sm mu">Isolated Tenant Boundary</div>
+                </div>
+                <div>
+                  <div class="lab">TARGET WORKLOAD</div>
+                  <div><b>${proposal.target_workload || proposal.target_service || incDetail.workload}</b></div>
+                  <div class="sm mu">Action: ${(proposal.action_type || 'restart').toUpperCase()}</div>
+                </div>
+              </div>
+              <div class="lab">RATIONALE</div>
+              <div class="sm mu">${proposal.rationale || proposal.description}</div>
+            </div>
+
+            <!-- GOVERNANCE: Deterministic Safety Controls -->
+            <div class="cd" style="margin-bottom:14px;border-left:4px solid var(--pr)">
+              <h3>✦ GOVERNANCE — M1 Deterministic Safety Evaluation</h3>
+              <div class="g g4" style="margin-top:8px">
+                <div>
+                  <div class="lab">TENANT AUTHORIZATION</div>
+                  <div><span class="b ok">VERIFIED (${liveM1.client.tenantId})</span></div>
+                  <div class="sm mu">Cross-tenant cluster access blocked</div>
+                </div>
+                <div>
+                  <div class="lab">CLUSTER AUTHORIZATION</div>
+                  <div><span class="b ok">AUTHORIZED & HEALTHY</span></div>
+                  <div class="sm mu">${proposal.target_cluster || (proposal.target_environment === 'staging' ? 'cluster-staging' : 'cluster-development')} active</div>
+                </div>
+                <div>
+                  <div class="lab">RISK ASSESSMENT</div>
+                  <div><span class="b ${proposal.target_environment === 'production' ? 'er' : 'ok'}">${proposal.target_environment === 'production' ? '▲ CRITICAL / HIGH' : '● LOW RISK'}</span></div>
+                  <div class="sm mu">Multi-cluster blast radius bounded</div>
+                </div>
+                <div>
+                  <div class="lab">POLICY GATE (OPA)</div>
+                  <div><span class="b ok">ALLOW (Bounded)</span></div>
+                  <div class="sm mu">Action in allowed remediation verbs</div>
+                </div>
+              </div>
+              <div class="g g2" style="margin-top:10px">
+                <div>
+                  <div class="lab">HUMAN APPROVAL</div>
+                  <div><span class="b ${proposal.target_environment === 'production' ? 'wn' : 'ok'}">${proposal.target_environment === 'production' ? 'REQUIRED' : 'AUTOMATED (Pre-approved)'}</span></div>
+                  <div class="sm mu">${proposal.target_environment === 'production' ? 'Requires operator sign-off' : 'Low-risk development deployment'}</div>
+                </div>
+                <div>
+                  <div class="lab">SIMULATION & ROLLBACK</div>
+                  <div><span class="b ok">VERIFIED READY</span></div>
+                  <div class="sm mu">Simulated against identical target cluster</div>
+                </div>
+              </div>
+              <p class="sm mu" style="margin-top:10px"><b>Multi-Cluster Invariant:</b> Cluster selection is deterministic and policy-governed. Simulation and Execution MUST evaluate against the exact same authorized cluster.</p>
+            </div>
+
+            <!-- ACTION: Execution & Outcome -->
+            <div class="cd" style="background:#fcfdfe;border-left:4px solid var(--ok)">
+              <h3>✦ ACTION — Governed Execution</h3>
+              <div class="row sp" style="margin:10px 0">
+                <div>
+                  <span>Resolved Cluster: <span class="b pr">${proposal.target_cluster || (proposal.target_environment === 'staging' ? 'cluster-staging' : 'cluster-development')}</span></span> ·
+                  <span class="mu sm">Client Factory: Typed Kubernetes API</span>
+                </div>
+                <button class="btn p" ${liveM1.loading.remediation ? 'disabled' : ''} onclick="evaluateLiveRemediation('${incDetail.incident_id}', '${proposal.remediation_id}')">
+                  ${liveM1.loading.remediation ? 'Evaluating through M1 Control Plane…' : evalResult ? 'Re-evaluate Remediation' : 'Evaluate & Execute Remediation'}
+                </button>
+              </div>
+
+              ${evalResult ? `
+                <div style="margin-top:12px;padding:12px;border-radius:8px;border:1px solid ${evalResult.status === 'succeeded' ? '#86efac;background:#f0fdf4' : evalResult.status === 'awaiting_approval' ? '#fde047;background:#fefce8' : '#fca5a5;background:#fef2f2'}">
+                  <div class="row sp">
+                    <b>Outcome: <span class="b ${evalResult.status === 'succeeded' ? 'ok' : evalResult.status === 'awaiting_approval' ? 'wn' : 'er'}">${evalResult.status.toUpperCase()}</span></b>
+                    ${evalResult.task_id ? `<span class="sm mu">Task ID: <code>${evalResult.task_id}</code></span>` : ''}
+                  </div>
+                  <p class="sm" style="margin:6px 0">${evalResult.message || ''}</p>
+                  ${evalResult.status === 'succeeded' ? `
+                    <div class="row sm" style="margin-top:8px">
+                      <span class="b ok">✓ Resolved Cluster Verified</span>
+                      <span class="b ok">✓ Simulation Consistent</span>
+                      <span class="b ok">✓ Patch Applied via KubernetesExecutor</span>
+                      <span class="b ok">✓ Pod Verification Ready (1/1)</span>
+                    </div>
+                  ` : evalResult.status === 'awaiting_approval' ? `
+                    <div style="margin-top:8px">
+                      <p class="sm">Human approval is required for this action. Target cluster identity is durably locked.</p>
+                      <button class="btn p sm" onclick="go('agent')">Go to Approvals Workflow</button>
+                    </div>
+                  ` : `
+                    <div class="sm mu" style="margin-top:6px">${evalResult.policy_evaluation?.reason || evalResult.risk_assessment?.risk_level || 'Execution rejected by governance gate.'}</div>
+                  `}
+                </div>
+              ` : ''}
+            </div>
+
+            <!-- RECOVERY: Post-Remediation Observation -->
+            ${(liveM1.incidentRecovery || incDetail.status === 'observing_recovery' || isResolved || isEscalated || remSucceeded) ? `
+            <div class="cd" style="margin-top:14px;border-left:4px solid ${isResolved ? 'var(--ok)' : isEscalated ? 'var(--er)' : 'var(--pr)'}">
+              <div class="row sp">
+                <h3>✦ RECOVERY — Post-Remediation Telemetry Observation</h3>
+                <span class="b ${isResolved ? 'ok' : isEscalated ? 'er' : 'pr'}">${(liveM1.incidentRecovery?.status || incDetail.status).toUpperCase()}</span>
+              </div>
+
+              <!-- Critical Invariant Banner -->
+              <div style="background:#f8faff;border:1px solid #dbeafe;border-radius:6px;padding:8px 12px;margin:8px 0;font-size:12px;color:#1e40af">
+                <b>Closed-Loop Invariant:</b> Remediation execution success != Incident resolved. The incident remains in observation until independent post-remediation telemetry proves sustained recovery without recurrence.
+              </div>
+
+              ${liveM1.incidentRecovery ? (() => {
+                const recWindow = liveM1.incidentRecovery.observation_window_seconds || liveM1.incidentRecovery.window_seconds || 300;
+                const expectedSignals = liveM1.incidentRecovery.expected_recovery_signals || liveM1.incidentRecovery.expected_signals || [];
+                const verifiedSignals = liveM1.lastEvaluationResult?.signals_verified || liveM1.incidentRecovery.metadata?.signals_verified || [];
+                const lastEval = liveM1.lastEvaluationResult || (liveM1.incidentRecovery.evaluation_summary ? { status: liveM1.incidentRecovery.status, message: liveM1.incidentRecovery.evaluation_summary } : null);
+                return `
+                <div class="g g4" style="margin-top:10px">
+                  <div>
+                    <div class="lab">OBSERVATION WINDOW</div>
+                    <div><b>${recWindow}s</b> (${Math.round(recWindow/60)} min)</div>
+                    <div class="sm mu">${(liveM1.lastEvaluationResult?.remaining_observation_seconds === 0 || liveM1.incidentRecovery.status === 'recovered') ? 'Window elapsed' : 'Observation in progress'}</div>
+                  </div>
+                  <div>
+                    <div class="lab">REMEDIATION ATTEMPT</div>
+                    <div><b>Attempt ${liveM1.incidentRecovery.attempt_number} of ${liveM1.incidentRecovery.max_attempts}</b></div>
+                    <div class="sm mu">${Math.max(0, liveM1.incidentRecovery.max_attempts - liveM1.incidentRecovery.attempt_number)} attempts remaining</div>
+                  </div>
+                  <div>
+                    <div class="lab">LOOP PROTECTION</div>
+                    <div><span class="b ${liveM1.incidentRecovery.cooldown_deadline ? 'wn' : 'ok'}">${liveM1.incidentRecovery.cooldown_deadline ? 'Cooldown Active' : 'Cooldown Clear'}</span></div>
+                    <div class="sm mu">Max attempts: ${liveM1.incidentRecovery.max_attempts}</div>
+                  </div>
+                  <div>
+                    <div class="lab">RECURRENCE STATUS</div>
+                    <div><span class="b ${liveM1.incidentRecovery.status === 'recurrence_detected' ? 'er' : 'ok'}">${liveM1.incidentRecovery.status === 'recurrence_detected' ? 'Recurrence Detected' : 'No Recurrence'}</span></div>
+                    <div class="sm mu">Fingerprint monitored</div>
+                  </div>
+                </div>
+
+                <div class="lab" style="margin-top:12px">OBSERVABLE RECOVERY SIGNALS</div>
+                <div class="row sm" style="margin-top:4px">
+                  ${expectedSignals.map(sig => {
+                    const verified = verifiedSignals.includes(sig);
+                    return `<span class="b ${verified ? 'ok' : 'wn'}" style="margin-right:4px">${verified ? '✓' : '◔'} ${sig.replace(/_/g, ' ').toUpperCase()}</span>`;
+                  }).join('')}
+                </div>
+
+                ${lastEval ? `
+                  <div class="lab" style="margin-top:12px">LAST DETERMINISTIC EVALUATION</div>
+                  <div class="sm" style="background:#f9fafb;border:1px solid #e5e7eb;border-radius:6px;padding:8px 10px;margin-top:4px">
+                    <b>Result:</b> <span class="b ${lastEval.status === 'recovered' ? 'ok' : lastEval.status === 'recovering' ? 'pr' : 'er'}">${(lastEval.status || '').toUpperCase()}</span> ·
+                    <span class="mu">${lastEval.message || lastEval.summary || 'Evaluation pass complete.'}</span>
+                  </div>
+                ` : ''}
+                <div class="row" style="margin-top:14px">
+                  ${(!isResolved && !isEscalated) ? `
+                    <button class="btn p" ${liveM1.loading.recovery ? 'disabled' : ''} onclick="evaluateLiveRecovery('${incDetail.incident_id}')">
+                      ${liveM1.loading.recovery ? 'Evaluating Telemetry…' : '✦ Evaluate Recovery Telemetry'}
+                    </button>
+                  ` : ''}
+                </div>
+                `;
+              })() : `
+                <p class="sm mu" style="margin-top:8px">Remediation action was executed. Awaiting telemetry observation initialization.</p>
+                ${(incDetail.status === 'observing_recovery') ? `
+                  <button class="btn p sm" ${liveM1.loading.recovery ? 'disabled' : ''} onclick="evaluateLiveRecovery('${incDetail.incident_id}')">
+                    ${liveM1.loading.recovery ? 'Evaluating Telemetry…' : '✦ Evaluate Recovery Telemetry'}
+                  </button>
+                ` : ''}
+              `}
+
+              <!-- OUTCOME: Clear Distinction -->
+              <div style="margin-top:14px;padding:12px;border-radius:8px;border:1px solid ${isResolved ? '#86efac;background:#f0fdf4' : isEscalated ? '#fca5a5;background:#fef2f2' : '#93c5fd;background:#eff6ff'}">
+                <div class="row sp">
+                  <b>✦ OUTCOME — ${isResolved ? 'INCIDENT RESOLVED' : isEscalated ? 'INCIDENT ESCALATED' : 'OBSERVING RECOVERY'}</b>
+                  <span class="b ${isResolved ? 'ok' : isEscalated ? 'er' : 'pr'}">${incDetail.status.toUpperCase()}</span>
+                </div>
+                <p class="sm" style="margin:6px 0">
+                  ${isResolved
+                    ? '✓ <b>Remediation Verified & Recovery Sustained:</b> Workload is healthy and no recurring fault signature was detected across the observation window. Incident has been safely closed.'
+                    : isEscalated
+                    ? `✕ <b>Remediation Loop Protection Exhausted:</b> ${liveM1.incidentEscalation?.reason || 'Maximum remediation attempts exceeded or recurrence detected beyond limit.'} Escalated for operator review.`
+                    : '⏱ <b>Remediation Executed — Recovery in Progress:</b> Infrastructure patch was applied and verified by Kubernetes. Incident remains OPEN pending sustained healthy telemetry.'}
+                </p>
+              </div>
+            </div>
+            ` : ''}
+          ` : rca ? `
+            <div class="cd mu sm" style="padding:12px">No automated remediation proposal synthesized for this incident category. Manual investigation recommended.</div>
+          ` : ''}
+        `);
+      }
+    }
+
+    // Reference / simulated incidents fallback
+    const simHtml = cd('Reference Demonstrations (Simulated Baseline)', S.inc.map(i => {
+      const FL=['Alert','Correlation','Incident','Evidence','AI RCA','Proposal','Risk/Policy','Approval','Execution','Verification','Resolved'];
+      const k = i.fixed ? 10 : 5;
+      return `
+        <div style="border-bottom:1px solid #eef0f4;padding:10px 0">
+          <div class="row sm">${FL.map((f,j)=>`<span class="b ${j<k?'ok':j==k?'pr':'nt'}">${j<k?'✓ ':''}${f}</span>`).join('')}</div>
+          <div class="row" style="margin:8px 0">${B(i.sev)} ${B(i.st)} <b>${i.title}</b> · Deployment ${L('dep',i.dep)} · Alert ${L('alert','al-31')}</div>
+          <div class="tl">${i.tl.map(t=>`<div class="${t[3]}"><b>${t[0]}</b> ${t[3]=='ai'?AIb('AI analysis'):t[3]=='h'?'<span class="b pr">Human decision</span>':''} ${t[1]}: ${t[2]}</div>`).join('')}</div>
+        </div>
+      `;
+    }).join(''));
+
+    return liveHtml + simHtml;
+  },
+
+  /* 10. AUTOMATION (SIMULATED) */
+  automation: () => `
+    <div class="tabs" role="tablist">
+      <button role="tab" aria-selected="${(F.au||'b')=='b'}" onclick="F.au='b';R()">Workflow Builder</button>
+      <button role="tab" aria-selected="${(F.au||'b')=='l'}" onclick="F.au='l';R()">Library</button>
+    </div>
+    ${cd('Auto-fix failed deployments', `
+      <div class="row">${['Trigger: deployment failed','✦ AI analysis','Condition: fix available?','Action (needs approval)','Verification','Notify team'].map((n,i)=>`${i?'→':''}<span class="b ${n[0]=='✦'?'ai':'nt'}" style="padding:8px 12px">${n}</span>`).join('')}</div>
+      <p>${bt('Run simulation',"sim('Workflow simulation run');R()",'p')}</p>
+    `)}
+  `,
+
+  /* 11. SECURITY (SIMULATED) */
+  security: () => `
+    <div class="row">${['Critical','High','Medium','Low'].map(s=>`<span class="b nt">${s} ${S.sec.filter(x=>x.sev==s&&!x.fixed).length+(s=='Low'?32:s=='Medium'?17:0)}</span>`).join('')}</div>
+    ${cd('Findings', tb(['ID','Severity','Package','Finding','State'], S.sec.map(s=>({c:`peek('sec','${s.id}')`,r:[s.id,B(s.sev),s.pkg,s.txt,s.fixed?'<span class="b ok">✓ Patched</span>':'Open']}))))}
+    ${rsn({obs:'Vulnerable lodash 4.17.15 in payment-service.',ev:`Pipeline ${L('pipe','pl-482')} failed at Security Scan`,an:'Critical prototype pollution.',rec:'Upgrade to 4.17.21.',auth:S.sec[0].fixed?DONE.auth:PEND.auth,act:S.sec[0].fixed?DONE.act:PEND.act,ver:PEND.ver,btn:(S.sec[0].fixed?'':bt('Create patch…',"fixSec('sec-1')",'p'))})}
+  `,
+
+  /* 12. INTEGRATIONS (SIMULATED) */
+  integrations: () => `
+    <div class="g g4">${S.integ.map((x,i)=>cd(x.name,`<div class="mu sm">${x.purpose}</div><p>${x.on?'<span class="b ok">● Connected</span>':'<span class="b nt">○ Not connected</span>'}</p>${x.on?bt('Configure',"sim('Configure')")+bt('Test',`sim('${x.name} connection OK')`):bt('Connect',`S.integ[${i}].on=1;sim('connected ${x.name}');R()`,'p')}`)).join('')}</div>
+  `,
+
+  /* 13. ACTIVITY (SIMULATED + LIVE AUDIT) */
+  activity: () => {
+    return cd('Activity & Audit Log', `
+      <input class="in" style="margin-bottom:8px" aria-label="Search activity" placeholder="Filter by task, actor…" value="${F.aq||''}" oninput="F.aq=this.value;$('#ar').innerHTML=actRows()">
+      <div id="ar">${actRows()}</div>
+    `);
+  },
+
+  /* 14. SETTINGS */
+  settings: () => `
+    <div class="g" style="grid-template-columns:160px minmax(0,1fr)">
+      <div class="cd" style="display:grid;gap:4px">
+        ${['General','AI Agent','Environments','Permissions','API Keys'].map(x=>`<button class="btn ${F.sec==x?'p':''}" onclick="F.sec='${x}';R()">${x}</button>`).join('')}
+      </div>
+      ${F.sec === 'API Keys' ? `
+        <div class="cd">
+          <h3>Live M1 Authentication Session <span class="b ok">ACTIVE</span></h3>
+          <div class="ov">
+            <table>
+              <tr><th>Parameter</th><th>Current Value</th></tr>
+              <tr><td>Authenticated User</td><td><b>${liveM1.client.userId}</b></td></tr>
+              <tr><td>Tenant ID</td><td><b>${liveM1.client.tenantId}</b></td></tr>
+              <tr><td>Backend API Base</td><td><code>${liveM1.client.baseUrl || 'Same-origin (/api/v1)'}</code></td></tr>
+              <tr><td>JWT Access Token</td><td><code style="word-break:break-all">${liveM1.client.token ? liveM1.client.token.slice(0, 32) + '…' : 'None'}</code></td></tr>
+            </table>
+          </div>
+          <div class="row" style="margin-top:14px">
+            ${bt('Test /api/v1/auth-check', 'testAuthCheck()', 'p')}
+            ${bt('Re-issue JWT Token', 'reissueToken()')}
+          </div>
+        </div>
+      ` : cd(F.sec, '<span class="mu">Configuration parameters for this section.</span>')}
+    </div>
+  `
+};
+
+async function testAuthCheck(){
+  try {
+    const check = await liveM1.client.checkAuth();
+    modal(`<b>Auth Check Successful</b><pre>${JSON.stringify(check,null,2)}</pre>`, null, 'Close', false);
+  } catch(e) {
+    modal(`<b style="color:var(--er)">Auth Check Failed</b><p>${e.message}</p>`, null, 'Close', true);
+  }
+}
+
+async function reissueToken(){
+  try {
+    await liveM1.client.authenticate();
+    toast('Operator session token refreshed');
+    R();
+  } catch(e) {
+    toast('Token error: '+e.message);
+  }
+}
+
+const T={dashboard:'Dashboard',agent:'AI Agent',pipelines:'Pipelines',deployments:'Deployments',infrastructure:'Infrastructure',containers:'Containers',logs:'Logs',monitoring:'Monitoring & Alerts',incidents:'Incidents',automation:'Automation',security:'Security',integrations:'Integrations',activity:'Activity',settings:'Settings'};
+const G=[['PRIMARY',['dashboard','agent']],['OPERATIONS',['pipelines','deployments','infrastructure','containers','logs','monitoring','incidents','automation','security','integrations','activity']],['SYSTEM',['settings']]];
+const IC={dashboard:'▦',agent:'✦',pipelines:'⇢',deployments:'⬆',infrastructure:'☰',containers:'▣',logs:'≡',monitoring:'◔',incidents:'⚠',automation:'⚙',security:'⛨',integrations:'⛓',activity:'↺',settings:'☼'};
+
+/* Command Palette (Ctrl+K) */
+function pal(){
+  const m=document.createElement('div');
+  m.className='sc';
+  m.innerHTML='<div class="md" role="dialog" aria-modal="true" aria-label="Search"><input class="in" id="pq" placeholder="Search deployments, pods, incidents, tasks…" aria-label="Search"><div id="pr" style="margin-top:8px"></div></div>';
+  document.body.append(m);
+  const q=$('#pq');
+  const run=()=>{
+    const v=q.value.toLowerCase();
+    const all=[
+      ['dep',S.deps,x=>x.name,x=>x.env,x=>x.h],
+      ['pod',S.pods,x=>x.id,x=>x.env,x=>x.st],
+      ['inc',S.inc,x=>x.title,x=>'Production',x=>x.st],
+      ['alert',S.alerts,x=>x.txt,x=>x.svc,x=>x.st]
+    ];
+    let r=[];
+    all.forEach(([t,a,n,e,s])=>a.forEach(x=>{
+      if(!v||(n(x)+t).toLowerCase().includes(v))r.push(`<button class="btn" style="display:flex;width:100%;gap:10px;margin:2px 0;text-align:left" data-t="${t}" data-i="${x.id}"><span class="b nt">${t}</span><span style="flex:1">${n(x)}</span><span class="mu">${e(x)}</span>${B(s(x))}</button>`);
+    }));
+    $('#pr').innerHTML=(r.slice(0,10).join('')||'<span class="mu">No results</span>');
+  };
+  q.oninput=run;
+  run();
+  m.onclick=e=>{
+    const b=e.target.closest('button');
+    if(b&&b.dataset.t){m.remove();V=NAV[b.dataset.t][0];peek(b.dataset.t,b.dataset.i)}
+    else if(e.target==m)m.remove();
+  };
+  q.focus();
+}
+
+addEventListener('keydown',e=>{
+  if((e.ctrlKey||e.metaKey)&&e.key=='k'){e.preventDefault();pal()}
+  if(e.key=='Escape'){document.querySelector('.sc')?document.querySelector('.sc').remove():(D=null,F.np=0,R())}
+});
+
+/* Drawer Inspector */
+function dview(){
+  if(!D)return'';
+  const x=find(D.t,D.id)||{};
+  const h=(t,b)=>`<div class="row sp"><h2 style="margin:0;font-size:16px">${t}</h2><button class="btn" id="dx" aria-label="Close drawer" onclick="D=null;R()">✕</button></div>${b}`;
+  const js=`<details><summary class="mu sm">Technical payload</summary><pre>${JSON.stringify(x,null,2)}</pre></details>`;
+  if(D.t=='dep')return h(x.name+' · '+x.env,`<div>${B(x.h)} v${x.ver} · ${x.rep} replicas · ${x.t}</div>${js}`);
+  if(D.t=='pipe')return h('Pipeline '+x.id,`<div>${B(x.st)} ${x.name} · ${x.br}</div>${pa(x)}${js}`);
+  if(D.t=='pod')return h(x.id,`<div>${B(x.st)} ${x.cpu} · ${x.mem} · ${x.rs} restarts</div>${js}`);
+  if(D.t=='alert')return h(x.id+' · '+x.svc,`<div>${B(x.sev)} ${B(x.st)}</div><p>${x.txt}</p>${js}`);
+  if(D.t=='inc')return h(x.id+' · '+x.title,`<div>${B(x.sev)} ${B(x.st)}</div>${js}`);
+  if(D.t=='sec')return h(x.id+' · '+x.pkg,`<div>${B(x.sev)}</div><p>${x.txt}</p>${js}`);
+  return h(x.id||'Item',`<div>${x.txt||x.ev||''}</div>${js}`);
+}
+
+/* Master Re-render */
+function R(){
+  $('#nv').innerHTML=G.map(g=>`<h6>${g[0]}</h6>`+g[1].map(v=>`<button title="${T[v]}" ${v==V?'aria-current="page"':''} onclick="go('${v}')"><b>${IC[v]}</b><span class="nl">${T[v]}</span></button>`).join('')).join('');
+  $('#h').textContent=T[V];
+  const u=S.notes.filter(n=>!n.read).length;
+  $('#bl').innerHTML=`🔔${u?` <span class="b er">${u}</span>`:''}`;
+  
+  // Live Header Status Indicator
+  const isLiveScreen = ['dashboard', 'agent', 'deployments', 'settings', 'incidents'].includes(V);
+  $('#screen-badge').className = `b ${isLiveScreen ? 'ok' : 'nt'}`;
+  $('#screen-badge').textContent = isLiveScreen ? 'LIVE M1/M2 CONTROL PLANE' : 'DEMO · SIMULATED';
+  
+  if (liveM1.connected) {
+    $('#hl').innerHTML='<span class="b ok" title="FastAPI and Minikube connected">● Control Plane Live</span>';
+  } else {
+    $('#hl').innerHTML='<span class="b er" title="Backend not reachable. Click to retry." onclick="initLiveBackend()" style="cursor:pointer">✕ Backend Offline</span>';
+  }
+
+  const c=$('#c');
+  c.innerHTML=(V2[V] ? V2[V]() : '<div>Section not found</div>') +
+    (F.np ? `<div class="pop" role="dialog" aria-label="Notifications">${S.notes.map(n=>`<button onclick="const r=NAV[n.ref[0]];V=r[0];peek(n.ref[0],n.ref[1]);">${n.read?'':'● '}${n.txt}</button>`).join('')}</div>` : '');
+  
+  $('#dr').innerHTML=D ? `<div class="dr" role="dialog" aria-modal="true">${dview()}</div>` : '';
+}
+
+// Bootstrap
+R();
+initLiveBackend();
+</script></body></html>

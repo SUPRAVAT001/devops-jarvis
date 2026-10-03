@@ -1,8 +1,15 @@
 from dataclasses import dataclass
 from datetime import datetime, timedelta, timezone
 from jarvis.approval.service import ApprovalService
+from jarvis.cluster.repository import ClusterRepository
+from jarvis.cluster.resolver import (
+    ClusterResolutionRequest,
+    ClusterResolutionResult,
+    ClusterResolver,
+)
 from jarvis.domain import actions, intent
 from jarvis.domain.approval import ApprovalRequest, ApprovalStatus
+from jarvis.domain.cluster import Cluster, ClusterError
 from jarvis.domain.execution import (
     ExecutionRequest,
     ExecutionResult,
@@ -24,22 +31,26 @@ from jarvis.domain.execution_step import ExecutionStep
 
 @dataclass
 class OrchestrationResult:
-        intent: IntentSchema
-        actions: list
-        intent_risk: RiskAssessment
-        plan_risk: RiskAssessment | None
-        policy: PolicyDecision | None
-        approval: ApprovalRequest | None
-        execution: ExecutionResult | None
-        execution_step: ExecutionStep | None = None
-        simulation: SimulationResult | None = None
+    intent: IntentSchema
+    actions: list
+    intent_risk: RiskAssessment
+    plan_risk: RiskAssessment | None
+    policy: PolicyDecision | None
+    approval: ApprovalRequest | None
+    execution: ExecutionResult | None
+    execution_step: ExecutionStep | None = None
+    simulation: SimulationResult | None = None
+    resolved_cluster: Cluster | None = None
+    resolution_reason: str | None = None
 
 
 class M1OrchestrationService:
     """
-    Coordinates the deterministic M1 deployment pipeline.
+    Coordinates the deterministic M1 deployment pipeline with target resolution.
 
-    This service does not contain infrastructure execution logic.
+    Invariants:
+    Intent -> Planner -> Target Resolution -> Risk -> Policy -> Approval -> Simulation -> Execution -> Verification
+    Cluster selection is NEVER performed directly by the LLM.
     All infrastructure execution must pass through ExecutionController.
     """
 
@@ -53,6 +64,8 @@ class M1OrchestrationService:
         execution_controller: ExecutionController,
         task_state_machine: TaskStateMachine,
         simulation_service: SimulationService,
+        cluster_resolver: ClusterResolver | None = None,
+        cluster_repository: ClusterRepository | None = None,
     ) -> None:
         self._planner = planner
         self._risk_engine = risk_engine
@@ -61,22 +74,26 @@ class M1OrchestrationService:
         self._execution_controller = execution_controller
         self._task_state_machine = task_state_machine
         self._simulation_service = simulation_service
+        self._cluster_resolver = cluster_resolver
+        self._cluster_repository = cluster_repository
 
     @property
     def task_state_machine(self) -> TaskStateMachine:
         return self._task_state_machine
 
-
     def process(
         self,
         intent: IntentSchema,
+        *,
+        incident_id: str | None = None,
+        rca_analysis_id: str | None = None,
+        proposal_id: str | None = None,
     ) -> OrchestrationResult:
         task = self._task_state_machine.create_task(
             task_id=intent.request_id,
             tenant_id=intent.tenant_id,
             user_id=intent.user_id,
         )
-
 
         self._task_state_machine.transition(
             intent.request_id,
@@ -130,6 +147,44 @@ class M1OrchestrationService:
 
         actions = self._planner.create_plan(intent)
 
+        # Target Resolution step: Deterministic cluster selection prior to Risk and Policy
+        resolved_cluster = None
+        resolution_reason = None
+        if self._cluster_resolver is not None:
+            resolution_req = ClusterResolutionRequest(
+                tenant_id=intent.tenant_id,
+                environment=intent.environment,
+                explicit_cluster_id=intent.cluster_id,
+                explicit_cluster_name=intent.cluster_name,
+                namespace=intent.environment,
+                workload=intent.service,
+            )
+            try:
+                resolution = self._cluster_resolver.resolve(resolution_req)
+                resolved_cluster = resolution.cluster
+                resolution_reason = resolution.decision_reason
+                for action in actions:
+                    action.cluster = resolved_cluster.name
+                    action.idempotency_key = f"{action.task_id}:{resolved_cluster.name}:deployment"
+            except (ClusterError, ValueError) as exc:
+                self._task_state_machine.transition(
+                    intent.request_id,
+                    TaskState.PLANNING_FAILED,
+                    tenant_id=intent.tenant_id,
+                    reason=f"Target cluster resolution failed: {exc}",
+                )
+                return OrchestrationResult(
+                    intent=intent,
+                    actions=actions,
+                    intent_risk=intent_risk,
+                    plan_risk=None,
+                    policy=None,
+                    approval=None,
+                    execution=None,
+                    simulation=None,
+                    resolution_reason=str(exc),
+                )
+
         self._task_state_machine.transition(
             intent.request_id,
             TaskState.PLAN_READY,
@@ -168,6 +223,8 @@ class M1OrchestrationService:
                 approval=None,
                 execution=None,
                 simulation=None,
+                resolved_cluster=resolved_cluster,
+                resolution_reason=resolution_reason,
             )
 
         if plan_risk.overall_risk_level == RiskLevel.CRITICAL:
@@ -186,6 +243,8 @@ class M1OrchestrationService:
                 approval=None,
                 execution=None,
                 simulation=None,
+                resolved_cluster=resolved_cluster,
+                resolution_reason=resolution_reason,
             )
 
         self._task_state_machine.transition(
@@ -221,6 +280,13 @@ class M1OrchestrationService:
                 actions=actions,
                 rollback_plan=plan_risk.rollback_plan,
                 policy_decision=policy,
+                incident_id=incident_id,
+                rca_analysis_id=rca_analysis_id,
+                proposal_id=proposal_id,
+                intent=intent.model_dump(mode="json"),
+                risk_assessment=plan_risk.model_dump(mode="json"),
+                cluster_id=resolved_cluster.cluster_id if resolved_cluster else None,
+                cluster_name=resolved_cluster.name if resolved_cluster else None,
             )
             self._task_state_machine.transition(
                 intent.request_id,
@@ -229,19 +295,22 @@ class M1OrchestrationService:
                 execution_context=execution_context,
             )
 
+            raw_reason = (
+                plan_risk.approval_reason
+                or "; ".join(
+                    reason
+                    for step in plan_risk.per_step_risk
+                    for reason in step.reasons
+                )
+            )
+            approval_reason = f"[Incident {incident_id}] {raw_reason}" if incident_id else raw_reason
+
             approval = self._approval_service.create_request(
                 task_id=intent.request_id,
                 action_id=actions[0].action_id,
                 tenant_id=intent.tenant_id,
                 requester_id=intent.user_id,
-                reason=(
-                    plan_risk.approval_reason
-                    or "; ".join(
-                        reason
-                        for step in plan_risk.per_step_risk
-                        for reason in step.reasons
-                    )
-                ),
+                reason=approval_reason,
             )
 
             return OrchestrationResult(
@@ -253,6 +322,8 @@ class M1OrchestrationService:
                 approval=approval,
                 execution=None,
                 simulation=None,
+                resolved_cluster=resolved_cluster,
+                resolution_reason=resolution_reason,
             )
 
         self._task_state_machine.transition(
@@ -267,7 +338,7 @@ class M1OrchestrationService:
             tenant_id=intent.tenant_id,
         )
 
-        simulation = self._simulation_service.simulate(actions[0])
+        simulation = self._simulation_service.simulate(actions[0], cluster=resolved_cluster)
 
         if not simulation.passed:
             self._task_state_machine.transition(
@@ -285,6 +356,8 @@ class M1OrchestrationService:
                 approval=None,
                 execution=None,
                 simulation=simulation,
+                resolved_cluster=resolved_cluster,
+                resolution_reason=resolution_reason,
             )
 
         self._task_state_machine.transition(
@@ -296,6 +369,13 @@ class M1OrchestrationService:
             actions=actions,
             rollback_plan=plan_risk.rollback_plan,
             policy_decision=policy,
+            incident_id=incident_id,
+            rca_analysis_id=rca_analysis_id,
+            proposal_id=proposal_id,
+            intent=intent.model_dump(mode="json"),
+            risk_assessment=plan_risk.model_dump(mode="json"),
+            cluster_id=resolved_cluster.cluster_id if resolved_cluster else None,
+            cluster_name=resolved_cluster.name if resolved_cluster else None,
         )
         self._task_state_machine.transition(
             intent.request_id,
@@ -319,7 +399,8 @@ class M1OrchestrationService:
         )
 
         execution = self._execution_controller.execute(
-            execution_request
+            execution_request,
+            cluster=resolved_cluster,
         )
 
         if execution.status == ExecutionStatus.SUCCEEDED:
@@ -363,7 +444,8 @@ class M1OrchestrationService:
             )
 
             rollback_execution = self._execution_controller.execute(
-                rollback_request
+                rollback_request,
+                cluster=resolved_cluster,
             )
 
             if rollback_execution.status == ExecutionStatus.SUCCEEDED:
@@ -396,6 +478,8 @@ class M1OrchestrationService:
             execution=execution,
             execution_step=execution_step,
             simulation=simulation,
+            resolved_cluster=resolved_cluster,
+            resolution_reason=resolution_reason,
         )
 
     # ------------------------------------------------------------------
@@ -414,15 +498,10 @@ class M1OrchestrationService:
 
         The task must be in AWAITING_APPROVAL state and must have a
         durable ExecutionContext stored in PostgreSQL (actions,
-        rollback_plan, policy_decision).
+        rollback_plan, policy_decision, cluster identity).
 
-        The execution path mirrors the normal post-policy-check flow:
-          AWAITING_APPROVAL → APPROVED → SIMULATING → SIMULATION_PASSED
-            → EXECUTING → VERIFYING → SUCCESS
-            (or ROLLING_BACK → ROLLED_BACK on failure)
-
-        LLM and Planner are NOT called again.  The persisted context is
-        used as-is.
+        The target cluster identity is NEVER re-resolved post-approval.
+        The exact cluster persisted before approval is used.
         """
         task = self._task_state_machine.get_task(task_id, tenant_id=tenant_id)
 
@@ -443,6 +522,19 @@ class M1OrchestrationService:
         rollback_plan = ctx.rollback_plan
         policy = ctx.policy_decision
 
+        # Retrieve target cluster from durable context - NO re-resolution!
+        target_cluster = None
+        if ctx.cluster_id and self._cluster_repository is not None:
+            target_cluster = self._cluster_repository.get(
+                ctx.cluster_id,
+                tenant_id=tenant_id,
+            )
+        elif actions and actions[0].cluster and self._cluster_repository is not None:
+            target_cluster = self._cluster_repository.get_by_name(
+                actions[0].cluster,
+                tenant_id=tenant_id,
+            )
+
         # Transition AWAITING_APPROVAL → APPROVED
         self._task_state_machine.transition(
             task_id,
@@ -451,14 +543,14 @@ class M1OrchestrationService:
             reason="Human approval received.",
         )
 
-        # Simulation gate — still required post-approval
+        # Simulation gate — still required post-approval against the SAME target cluster
         self._task_state_machine.transition(
             task_id,
             TaskState.SIMULATING,
             tenant_id=tenant_id,
         )
 
-        simulation = self._simulation_service.simulate(actions[0])
+        simulation = self._simulation_service.simulate(actions[0], cluster=target_cluster)
 
         if not simulation.passed:
             self._task_state_machine.transition(
@@ -509,6 +601,7 @@ class M1OrchestrationService:
         execution = self._execution_controller.execute(
             execution_request,
             approval=approval,
+            cluster=target_cluster,
         )
 
         if execution.status == ExecutionStatus.SUCCEEDED:
@@ -557,7 +650,8 @@ class M1OrchestrationService:
                 policy_decision=rollback_policy,
             )
             rollback_execution = self._execution_controller.execute(
-                rollback_request
+                rollback_request,
+                cluster=target_cluster,
             )
             if rollback_execution.status == ExecutionStatus.SUCCEEDED:
                 self._task_state_machine.transition(
@@ -612,3 +706,4 @@ class M1OrchestrationService:
             tenant_id=tenant_id,
             reason=reason,
         )
+
