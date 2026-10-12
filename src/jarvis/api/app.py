@@ -1,8 +1,12 @@
+import logging
 import os
 from contextlib import asynccontextmanager
+from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any
 from uuid import uuid4
+
+logger = logging.getLogger("jarvis.api")
 
 import jwt
 from fastapi import Depends, FastAPI, HTTPException, Query, status
@@ -17,15 +21,28 @@ from jarvis.api.auth import (
 from jarvis.api.dependencies import (
     get_approval_service,
     get_audit_repository,
+    get_canary_coordinator,
+    get_canary_repository,
     get_cluster_health_collector,
     get_cluster_health_repository,
     get_cluster_repository,
+    get_context_graph_repository,
     get_correlation_service,
+    get_cross_environment_intelligence_service,
+    get_dependency_safety_analyzer,
+    get_engineering_context_service,
+    get_evidence_snapshot_service,
+    get_incident_timeline_service,
     get_intent_provider,
     get_m1_service,
     get_observability_service,
     get_orchestration_service,
+    get_post_change_repository,
+    get_post_incident_learning_service,
+    get_pre_change_assessment_service,
+    get_pre_change_repository,
     get_rca_service,
+    get_remediation_outcome_service,
     get_remediation_service,
     get_routing_engine,
     get_routing_history_repository,
@@ -37,41 +54,72 @@ from jarvis.api.schemas import (
     ApprovalResponse,
     AuditEventResponse,
     CapacitySummaryResponse,
+    ChangeRecordListResponse,
+    ChangeRecordResponse,
     ClusterHealthListResponse,
     ClusterHealthSnapshotResponse,
     ClusterListResponse,
     ClusterRegisterRequest,
     ClusterResponse,
+    ContextEdgeResponse,
+    ContextNodeListResponse,
+    ContextNodeResponse,
     CorrelationTriggerResponse,
     CreateTaskRequest,
     CreateTaskResponse,
+    DependencyListResponse,
+    DependencyVerificationRequest,
     DiagnosticHypothesisResponse,
+    EngineeringContextResponse,
+    EngineeringContextSyncRequest,
+    ImpactAnalysisResponse,
     EscalationStatusResponse,
     EventQueryResponse,
     EvidenceReferenceResponse,
     EvidenceRelationshipResponse,
+    EvidenceSnapshotItemResponse,
     FailoverEvaluateResponse,
     FailoverProposalListResponse,
     FailoverProposeRequest,
     IncidentEvidenceResponse,
+    IncidentEvidenceSnapshotResponse,
+    IncidentHistoryResponse,
     IncidentListResponse,
     IncidentResponse,
+    IncidentTimelineResponse,
     IngestEventResponse,
     IngestRawEventRequest,
+    ObservedWorkloadTelemetryResponse,
     OperationalEventResponse,
+    OperatorFeedbackRequest,
+    OperatorFeedbackResponse,
+    PostChangeVerificationListResponse,
+    PostChangeVerificationResponse,
+    PostIncidentLearningResponse,
+    PreChangeAssessmentListResponse,
+    PreChangeAssessmentResponse,
+    PreChangeEvaluateRequest,
+    PredictionAccuracyListResponse,
+    PredictionAccuracyResponse,
+    PredictionAccuracyScoreResponse,
     RCAAnalysisResponse,
     RCAListResponse,
     RecoveryEvaluationResultResponse,
     RecoveryObservationResponse,
     RemediationEvaluationResponse,
     RemediationListResponse,
+    RemediationOutcomeResponse,
     RemediationProposalResponse,
     RootCauseProposalResponse,
     RoutingCandidateResponse,
     RoutingDecisionResponse,
     RoutingEvaluationRequest,
+    SimilarIncidentMatchResponse,
+    SimilarIncidentsResponse,
+    SimilarityReasonResponse,
     SystemStatusResponse,
     TaskResponse,
+    TimelineEntryResponse,
     TokenRequest,
     TokenResponse,
     WorkloadFailoverProposalResponse,
@@ -109,6 +157,39 @@ from jarvis.domain.intent import IntentSchema
 from jarvis.llm.base import BaseLLMProvider
 from jarvis.orchestration.service import M1OrchestrationService
 from jarvis.tasks.state_machine import TaskNotFoundError, TaskStateMachine
+from jarvis.domain.pre_change import PreChangeAssessment
+from jarvis.domain.learning import (
+    CalibrationRecord,
+    ObservedWorkloadTelemetry,
+    PostChangeVerification,
+    PredictionAccuracyTier,
+)
+from jarvis.api.schemas import (
+    CanaryAbortRequest,
+    CanaryAdvanceRequest,
+    CanaryEvaluationListResponse,
+    CanaryEvaluationResponse,
+    CanaryOperationResponse,
+    CanaryPauseRequest,
+    CanaryResumeRequest,
+    CanaryRolloutCreateRequest,
+    CanaryRolloutListResponse,
+    CanaryRolloutResponse,
+    CanaryTransitionListResponse,
+    CanaryTransitionResponse,
+)
+from jarvis.domain.canary import (
+    CanaryRollout,
+    ConflictingIdempotencyKeyError,
+    M7_ADVISORY_DISCLAIMER,
+    ObservationWindowConfig,
+    RolloutIllegalTransitionError,
+    RolloutPreconditionError,
+    RolloutStage,
+    RolloutStageEvaluation,
+    RolloutState,
+    RolloutStateTransition,
+)
 
 # Base paths for frontend assets
 WEB_DIR = Path(__file__).resolve().parent.parent.parent.parent / "web"
@@ -123,6 +204,18 @@ def recover_interrupted_tasks() -> None:
 @asynccontextmanager
 async def lifespan(app: FastAPI):
     recover_interrupted_tasks()
+    # M9 Phase 3: Autonomous startup workflow reconciliation
+    try:
+        from jarvis.control_loop.reconciliation import WorkflowReconciliationService
+
+        WorkflowReconciliationService().reconcile_startup()
+    except Exception as _startup_recon_exc:  # noqa: BLE001
+        import logging as _logging
+
+        _logging.getLogger("jarvis.control_loop").warning(
+            "Startup workflow reconciliation encountered exception: %s",
+            _startup_recon_exc,
+        )
     # M3 Phase 4: Start the continuous SRE control loop background worker
     try:
         from jarvis.control_loop.worker import start_background_worker
@@ -1262,6 +1355,139 @@ def get_latest_incident_rca(
     return _to_rca_response(analysis)
 
 
+@app.get(
+    "/api/v1/incidents/{incident_id}/rca/context",
+    tags=["rca"],
+    summary="Get structured RCA evidence context for an incident",
+    description=(
+        "Retrieves deterministic, structured multi-source evidence context assembled for an incident. "
+        "Includes prioritized evidence items with provenance and relevance reasons, topology context, "
+        "recent changes, health & drift findings, explicit evidence conflicts, and missing information."
+    ),
+)
+def get_incident_rca_context(
+    incident_id: str,
+    context: AuthenticatedContext = Depends(get_authenticated_context),
+    service=Depends(get_rca_service),
+):
+    try:
+        structured_ctx = service.get_rca_context(
+            tenant_id=context.tenant_id,
+            incident_id=incident_id,
+        )
+    except IncidentNotFoundError:
+        raise HTTPException(
+            status_code=status.HTTP_404_NOT_FOUND,
+            detail=f"Incident '{incident_id}' not found.",
+        )
+
+    # Attach latest hypotheses if a prior analysis run exists
+    latest_analysis = service.get_latest_analysis(
+        tenant_id=context.tenant_id,
+        incident_id=incident_id,
+    )
+    hypotheses_data = [
+        {
+            "hypothesis_id": h.hypothesis_id,
+            "category": h.category.value if hasattr(h.category, "value") else str(h.category),
+            "title": h.title,
+            "explanation": h.explanation,
+            "confidence": h.confidence,
+            "supporting_evidence": [
+                {
+                    "event_id": ref.event_id,
+                    "event_type": ref.event_type,
+                    "source": ref.source,
+                    "summary": ref.summary,
+                    "relevance_score": ref.relevance_score,
+                }
+                for ref in h.supporting_evidence
+            ],
+            "contradicting_evidence": [
+                {
+                    "event_id": ref.event_id,
+                    "event_type": ref.event_type,
+                    "source": ref.source,
+                    "summary": ref.summary,
+                    "relevance_score": ref.relevance_score,
+                }
+                for ref in h.contradicting_evidence
+            ],
+            "affected_resources": h.affected_resources,
+            "reasoning_summary": h.reasoning_summary,
+            "uncertainty": h.uncertainty,
+            "missing_evidence": h.missing_evidence,
+            "recommended_next_evidence": h.recommended_next_evidence,
+            "historical_support": h.historical_support,
+            "historical_conflict": h.historical_conflict,
+        }
+        for h in (latest_analysis.hypotheses if latest_analysis else [])
+    ]
+
+    return {
+        "incident_id": structured_ctx.incident_id,
+        "tenant_id": structured_ctx.tenant_id,
+        "title": structured_ctx.title,
+        "summary": structured_ctx.summary,
+        "severity": structured_ctx.severity,
+        "service": structured_ctx.service,
+        "workload": structured_ctx.workload,
+        "namespace": structured_ctx.namespace,
+        "environment": structured_ctx.environment,
+        "cluster_id": structured_ctx.cluster_id,
+        "started_at": structured_ctx.started_at,
+        "last_observed_at": structured_ctx.last_observed_at,
+        "selected_evidence": [
+            {
+                "evidence_id": item.evidence_id,
+                "source_type": item.source_type.value if hasattr(item.source_type, "value") else str(item.source_type),
+                "source_id": item.source_id,
+                "timestamp": item.timestamp.isoformat() if item.timestamp else None,
+                "relevance_score": item.relevance_score,
+                "relevance_reason": item.relevance_reason,
+                "summary": item.summary,
+                "details": item.details,
+                "quality": item.quality.value if hasattr(item.quality, "value") else str(item.quality),
+                "is_conflicting": item.is_conflicting,
+                "conflict_id": item.conflict_id,
+            }
+            for item in structured_ctx.evidence_items
+        ],
+        "evidence_summary": structured_ctx.evidence_summary,
+        "topology_context": {
+            "primary_resource": structured_ctx.dependency_context.primary_resource,
+            "upstream_dependencies": structured_ctx.upstream_dependencies,
+            "downstream_dependents": structured_ctx.downstream_dependents,
+            "nodes": [n.model_dump() for n in structured_ctx.dependency_context.nodes],
+            "edges": [e.model_dump() for e in structured_ctx.dependency_context.edges],
+            "impact_analysis": structured_ctx.impact_analysis,
+        },
+        "recent_changes": structured_ctx.recent_changes,
+        "health_and_drift": {
+            "health_findings": structured_ctx.health_findings,
+            "drift_findings": structured_ctx.drift_findings,
+            "resource_pressures": structured_ctx.resource_pressures,
+            "capacity_headroom": structured_ctx.capacity_headroom,
+        },
+        "conflicts": [
+            {
+                "conflict_id": c.conflict_id,
+                "subject_resource": c.subject_resource,
+                "dimension": c.dimension,
+                "fact_a": c.fact_a,
+                "fact_b": c.fact_b,
+                "description": c.description,
+                "detected_at": c.detected_at.isoformat(),
+            }
+            for c in structured_ctx.conflicts
+        ],
+        "missing_information": structured_ctx.missing_information,
+        "temporal_correlations": structured_ctx.temporal_correlations,
+        "historical_advisory": structured_ctx.historical_advisory,
+        "hypotheses": hypotheses_data,
+    }
+
+
 def _to_remediation_response(rem: RemediationProposal) -> RemediationProposalResponse:
     return RemediationProposalResponse(
         remediation_id=rem.remediation_id,
@@ -1489,6 +1715,369 @@ def get_incident_escalation(
             detail=f"Incident '{incident_id}' not found.",
         )
     return EscalationStatusResponse(**esc_data)
+
+
+# ------------------------------------------------------------------------------
+# M4 Phase 2 — Incident Memory & Learning APIs
+# ------------------------------------------------------------------------------
+
+def _to_timeline_entry_response(entry) -> TimelineEntryResponse:
+    return TimelineEntryResponse(
+        timeline_id=entry.timeline_id,
+        incident_id=entry.incident_id,
+        tenant_id=entry.tenant_id,
+        event_type=entry.event_type.value if hasattr(entry.event_type, "value") else str(entry.event_type),
+        source=entry.source,
+        timestamp=entry.timestamp.isoformat() if hasattr(entry.timestamp, "isoformat") else str(entry.timestamp),
+        correlation_id=entry.correlation_id,
+        causation_id=entry.causation_id,
+        task_id=entry.task_id,
+        proposal_id=entry.proposal_id,
+        rca_analysis_id=entry.rca_analysis_id,
+        payload=entry.payload or {},
+        created_at=entry.created_at.isoformat() if hasattr(entry.created_at, "isoformat") else str(entry.created_at),
+    )
+
+
+def _to_evidence_snapshot_response(snapshot) -> IncidentEvidenceSnapshotResponse:
+    return IncidentEvidenceSnapshotResponse(
+        snapshot_id=snapshot.snapshot_id,
+        incident_id=snapshot.incident_id,
+        tenant_id=snapshot.tenant_id,
+        fingerprint=snapshot.fingerprint,
+        item_count=snapshot.item_count,
+        evidence_items=[
+            EvidenceSnapshotItemResponse(
+                event_id=item.event_id,
+                event_type=item.event_type,
+                source=item.source,
+                timestamp=item.timestamp.isoformat() if hasattr(item.timestamp, "isoformat") else str(item.timestamp),
+                summary=item.summary,
+                relevance_score=item.relevance_score,
+                role=item.role,
+                fingerprint=item.fingerprint,
+            )
+            for item in snapshot.evidence_items
+        ],
+        created_at=snapshot.created_at.isoformat() if hasattr(snapshot.created_at, "isoformat") else str(snapshot.created_at),
+    )
+
+
+def _to_remediation_outcome_response(rec) -> RemediationOutcomeResponse:
+    return RemediationOutcomeResponse(
+        outcome_id=rec.outcome_id,
+        tenant_id=rec.tenant_id,
+        incident_id=rec.incident_id,
+        proposal_id=rec.proposal_id,
+        rca_analysis_id=rec.rca_analysis_id,
+        action_type=rec.action_type,
+        target_service=rec.target_service,
+        target_workload=rec.target_workload,
+        target_environment=rec.target_environment,
+        target_namespace=rec.target_namespace,
+        target_cluster_id=rec.target_cluster_id,
+        risk_level=rec.risk_level,
+        policy_status=rec.policy_status,
+        requires_approval=rec.requires_approval,
+        approval_status=rec.approval_status,
+        simulation_passed=rec.simulation_passed,
+        task_id=rec.task_id,
+        execution_status=rec.execution_status,
+        verification_status=rec.verification_status,
+        rollback_occurred=rec.rollback_occurred,
+        final_outcome=rec.final_outcome,
+        recovery_duration_seconds=rec.recovery_duration_seconds,
+        created_at=rec.created_at.isoformat() if hasattr(rec.created_at, "isoformat") else str(rec.created_at),
+        updated_at=rec.updated_at.isoformat() if hasattr(rec.updated_at, "isoformat") else str(rec.updated_at),
+    )
+
+
+def _to_post_incident_learning_response(rec) -> PostIncidentLearningResponse:
+    return PostIncidentLearningResponse(
+        learning_id=rec.learning_id,
+        tenant_id=rec.tenant_id,
+        incident_id=rec.incident_id,
+        incident_signature=rec.incident_signature,
+        signature_summary=rec.signature_summary,
+        environment=rec.environment,
+        cluster_id=rec.cluster_id,
+        namespace=rec.namespace,
+        service=rec.service,
+        workload=rec.workload,
+        fault_category=rec.fault_category,
+        symptoms=rec.symptoms or [],
+        evidence_summary=rec.evidence_summary or [],
+        root_cause_summary=rec.root_cause_summary,
+        contributing_factors=rec.contributing_factors or [],
+        successful_remediations=rec.successful_remediations or [],
+        unsuccessful_remediations=rec.unsuccessful_remediations or [],
+        final_remediation_outcome=rec.final_remediation_outcome,
+        verification_result=rec.verification_result,
+        rollback_required=rec.rollback_required,
+        recovery_duration_seconds=rec.recovery_duration_seconds,
+        operator_interventions=rec.operator_interventions or [],
+        lessons_learned=rec.lessons_learned or [],
+        prevention_recommendations=rec.prevention_recommendations or [],
+        is_recurrence=rec.is_recurrence,
+        recurrence_count=rec.recurrence_count,
+        created_at=rec.created_at.isoformat() if hasattr(rec.created_at, "isoformat") else str(rec.created_at),
+        updated_at=rec.updated_at.isoformat() if hasattr(rec.updated_at, "isoformat") else str(rec.updated_at),
+    )
+
+
+def _to_similar_match_response(m) -> SimilarIncidentMatchResponse:
+    return SimilarIncidentMatchResponse(
+        incident_id=m.incident_id,
+        tenant_id=m.tenant_id,
+        incident_signature=m.incident_signature,
+        similarity_score=m.similarity_score,
+        reasons=[
+            SimilarityReasonResponse(
+                dimension=r.dimension,
+                description=r.description,
+                weight=r.weight,
+            )
+            for r in m.reasons
+        ],
+        title=m.title,
+        environment=m.environment,
+        service=m.service,
+        workload=m.workload,
+        fault_category=m.fault_category,
+        root_cause_summary=m.root_cause_summary,
+        successful_action=m.successful_action,
+        outcome=m.outcome,
+        recovery_duration_seconds=m.recovery_duration_seconds,
+        resolved_at=m.resolved_at.isoformat() if hasattr(m.resolved_at, "isoformat") and m.resolved_at else (str(m.resolved_at) if m.resolved_at else None),
+        is_probable_recurrence=m.is_probable_recurrence,
+    )
+
+
+def _to_operator_feedback_response(fb) -> OperatorFeedbackResponse:
+    return OperatorFeedbackResponse(
+        feedback_id=fb.feedback_id,
+        tenant_id=fb.tenant_id,
+        incident_id=fb.incident_id,
+        user_id=fb.user_id,
+        feedback_type=fb.feedback_type,
+        root_cause_accurate=fb.root_cause_accurate,
+        remediation_effective=fb.remediation_effective,
+        corrected_root_cause=fb.corrected_root_cause,
+        corrected_fault_category=fb.corrected_fault_category,
+        lesson=fb.lesson,
+        comments=fb.comments,
+        created_at=fb.created_at.isoformat() if hasattr(fb.created_at, "isoformat") else str(fb.created_at),
+    )
+
+
+@app.get(
+    "/api/v1/incidents/{incident_id}/timeline",
+    response_model=IncidentTimelineResponse,
+    tags=["incidents", "memory"],
+    summary="Get structured incident timeline",
+    description="Returns the chronological, audit-grade incident timeline scoped strictly to caller tenant.",
+)
+def get_incident_timeline(
+    incident_id: str,
+    context: AuthenticatedContext = Depends(get_authenticated_context),
+    timeline_service=Depends(get_incident_timeline_service),
+    correlation_service=Depends(get_correlation_service),
+) -> IncidentTimelineResponse:
+    incident = correlation_service.get_incident(incident_id, tenant_id=context.tenant_id)
+    if not incident:
+        raise HTTPException(
+            status_code=status.HTTP_404_NOT_FOUND,
+            detail=f"Incident '{incident_id}' not found.",
+        )
+    entries = timeline_service.get_timeline(tenant_id=context.tenant_id, incident_id=incident_id)
+    return IncidentTimelineResponse(
+        incident_id=incident_id,
+        items=[_to_timeline_entry_response(e) for e in entries],
+        total=len(entries),
+    )
+
+
+@app.get(
+    "/api/v1/incidents/{incident_id}/evidence",
+    response_model=IncidentEvidenceSnapshotResponse,
+    tags=["incidents", "memory"],
+    summary="Get durable incident evidence snapshot",
+    description="Returns normalized, deduplicated, and fingerprinted evidence snapshot for the incident.",
+)
+def get_incident_evidence_snapshot(
+    incident_id: str,
+    context: AuthenticatedContext = Depends(get_authenticated_context),
+    evidence_service=Depends(get_evidence_snapshot_service),
+    correlation_service=Depends(get_correlation_service),
+) -> IncidentEvidenceSnapshotResponse:
+    incident = correlation_service.get_incident(incident_id, tenant_id=context.tenant_id)
+    if not incident:
+        raise HTTPException(
+            status_code=status.HTTP_404_NOT_FOUND,
+            detail=f"Incident '{incident_id}' not found.",
+        )
+    snapshot = evidence_service.get_snapshot(tenant_id=context.tenant_id, incident_id=incident_id)
+    if not snapshot:
+        raise HTTPException(
+            status_code=status.HTTP_404_NOT_FOUND,
+            detail=f"Evidence snapshot for incident '{incident_id}' not found.",
+        )
+    return _to_evidence_snapshot_response(snapshot)
+
+
+@app.get(
+    "/api/v1/incidents/{incident_id}/learning",
+    response_model=PostIncidentLearningResponse,
+    tags=["incidents", "memory"],
+    summary="Get finalized post-incident learning record",
+    description="Returns the structured post-incident learning record, including root cause, lessons learned, and recurrence indicators.",
+)
+def get_incident_learning(
+    incident_id: str,
+    context: AuthenticatedContext = Depends(get_authenticated_context),
+    learning_service=Depends(get_post_incident_learning_service),
+    correlation_service=Depends(get_correlation_service),
+) -> PostIncidentLearningResponse:
+    incident = correlation_service.get_incident(incident_id, tenant_id=context.tenant_id)
+    if not incident:
+        raise HTTPException(
+            status_code=status.HTTP_404_NOT_FOUND,
+            detail=f"Incident '{incident_id}' not found.",
+        )
+    record = learning_service.get_learning_record(tenant_id=context.tenant_id, incident_id=incident_id)
+    if not record:
+        raise HTTPException(
+            status_code=status.HTTP_404_NOT_FOUND,
+            detail=f"Post-incident learning record for incident '{incident_id}' not found.",
+        )
+    return _to_post_incident_learning_response(record)
+
+
+@app.get(
+    "/api/v1/incidents/{incident_id}/history",
+    response_model=IncidentHistoryResponse,
+    tags=["incidents", "memory"],
+    summary="Get incident diagnostic and remediation history",
+    description="Retrieves versioned RCA diagnoses, remediation outcomes across risk/policy/approval/execution/verification, and timeline summary.",
+)
+def get_incident_history(
+    incident_id: str,
+    context: AuthenticatedContext = Depends(get_authenticated_context),
+    rca_service=Depends(get_rca_service),
+    outcome_service=Depends(get_remediation_outcome_service),
+    timeline_service=Depends(get_incident_timeline_service),
+    correlation_service=Depends(get_correlation_service),
+) -> IncidentHistoryResponse:
+    incident = correlation_service.get_incident(incident_id, tenant_id=context.tenant_id)
+    if not incident:
+        raise HTTPException(
+            status_code=status.HTTP_404_NOT_FOUND,
+            detail=f"Incident '{incident_id}' not found.",
+        )
+    analyses = rca_service.list_analyses(tenant_id=context.tenant_id, incident_id=incident_id)
+    rca_dicts = [_to_rca_response(a).model_dump() for a in analyses]
+    outcomes = outcome_service.list_outcomes_for_incident(tenant_id=context.tenant_id, incident_id=incident_id)
+    outcome_resps = [_to_remediation_outcome_response(o) for o in outcomes]
+    timeline = timeline_service.get_timeline(tenant_id=context.tenant_id, incident_id=incident_id)
+    timeline_summary = [
+        {
+            "event_type": e.event_type.value if hasattr(e.event_type, "value") else str(e.event_type),
+            "timestamp": e.timestamp.isoformat() if hasattr(e.timestamp, "isoformat") else str(e.timestamp),
+            "source": e.source,
+        }
+        for e in timeline
+    ]
+    return IncidentHistoryResponse(
+        incident_id=incident_id,
+        rca_analyses=rca_dicts,
+        remediation_outcomes=outcome_resps,
+        timeline_summary=timeline_summary,
+    )
+
+
+@app.get(
+    "/api/v1/incidents/{incident_id}/similar",
+    response_model=SimilarIncidentsResponse,
+    tags=["incidents", "memory"],
+    summary="Find historically similar incidents",
+    description="Performs deterministic structured similarity search against past learning records using stable attributes.",
+)
+def get_similar_incidents(
+    incident_id: str,
+    limit: int = Query(default=5, ge=1, le=50),
+    context: AuthenticatedContext = Depends(get_authenticated_context),
+    learning_service=Depends(get_post_incident_learning_service),
+    correlation_service=Depends(get_correlation_service),
+) -> SimilarIncidentsResponse:
+    incident = correlation_service.get_incident(incident_id, tenant_id=context.tenant_id)
+    if not incident:
+        raise HTTPException(
+            status_code=status.HTTP_404_NOT_FOUND,
+            detail=f"Incident '{incident_id}' not found.",
+        )
+    symptoms = []
+    if hasattr(incident, "evidence") and incident.evidence:
+        for ev in incident.evidence:
+            if hasattr(ev, "event_type"):
+                symptoms.append(str(ev.event_type))
+            if hasattr(ev, "message") and ev.message:
+                symptoms.append(ev.message[:100])
+
+    matches = learning_service.find_similar_incidents(
+        tenant_id=context.tenant_id,
+        environment=incident.environment,
+        service=getattr(incident, "service", None),
+        workload=getattr(incident, "workload", None),
+        namespace=getattr(incident, "namespace", None),
+        symptoms=symptoms,
+        current_incident_id=incident.incident_id,
+        limit=limit,
+    )
+    is_probable_recurrence = any(m.is_probable_recurrence for m in matches)
+    return SimilarIncidentsResponse(
+        incident_id=incident_id,
+        matches=[_to_similar_match_response(m) for m in matches],
+        is_probable_recurrence=is_probable_recurrence,
+        total_matches=len(matches),
+    )
+
+
+@app.post(
+    "/api/v1/incidents/{incident_id}/feedback",
+    response_model=OperatorFeedbackResponse,
+    tags=["incidents", "memory"],
+    summary="Submit structured operator feedback for an incident",
+    description="Submits auditable operator feedback (confirming/rejecting root cause, effectiveness of remediation, lessons). Never directly executes actions.",
+    status_code=status.HTTP_201_CREATED,
+)
+def submit_incident_feedback(
+    incident_id: str,
+    feedback: OperatorFeedbackRequest,
+    context: AuthenticatedContext = Depends(get_authenticated_context),
+    learning_service=Depends(get_post_incident_learning_service),
+    correlation_service=Depends(get_correlation_service),
+) -> OperatorFeedbackResponse:
+    incident = correlation_service.get_incident(incident_id, tenant_id=context.tenant_id)
+    if not incident:
+        raise HTTPException(
+            status_code=status.HTTP_404_NOT_FOUND,
+            detail=f"Incident '{incident_id}' not found.",
+        )
+    saved = learning_service.record_operator_feedback(
+        tenant_id=context.tenant_id,
+        incident_id=incident_id,
+        user_id=context.user_id or "operator",
+        feedback_type=feedback.feedback_type,
+        root_cause_accurate=feedback.root_cause_accurate,
+        remediation_effective=feedback.remediation_effective,
+        corrected_root_cause=feedback.corrected_root_cause,
+        corrected_fault_category=feedback.corrected_fault_category,
+        lesson=feedback.lesson,
+        comments=feedback.comments,
+        metadata=feedback.metadata,
+    )
+    return _to_operator_feedback_response(saved)
+
 
 
 # ------------------------------------------------------------------------------
@@ -2077,7 +2666,7 @@ def _enqueue_control_loop_event(op_event: Any, *, tenant_id: str) -> None:
 
 
 # ---------------------------------------------------------------------------
-# M3 Phase 4 — Control Loop API Endpoints (Capability 27)
+# M3 Phase 4 / M4 Phase 1 — Control Loop API Endpoints
 # ---------------------------------------------------------------------------
 
 
@@ -2086,9 +2675,9 @@ def _enqueue_control_loop_event(op_event: Any, *, tenant_id: str) -> None:
     tags=["control-loop"],
     summary="Control loop worker status and metrics",
     description=(
-        "Returns worker metrics for the M3 Phase 4 continuous SRE control loop. "
-        "Includes event counts, processing latency, queue depth, and worker health. "
-        "Tenant-scoped for queue depth queries."
+        "Returns worker metrics for the continuous SRE control loop. "
+        "Includes event counts, processing latency, percentiles, queue depth, "
+        "and worker health. Tenant-scoped for queue depth queries."
     ),
 )
 def get_control_loop_status(
@@ -2098,13 +2687,117 @@ def get_control_loop_status(
         from jarvis.control_loop.metrics import metrics as cl_metrics
         from jarvis.control_loop.queue import PostgresOperationalWorkQueue
         queue = PostgresOperationalWorkQueue()
-        queue_depth = queue.get_queue_depth(tenant_id=context.tenant_id)
-        return cl_metrics.snapshot(queue_depth=queue_depth)
+        queue_stats = queue.get_queue_stats(tenant_id=context.tenant_id)
+        snapshot = cl_metrics.snapshot(
+            queue_depth=queue_stats.get("counts_by_status", {}),
+            queue_oldest_age_seconds=queue_stats.get("oldest_event_age_seconds", 0.0),
+        )
+        snapshot["queue_stats"] = queue_stats
+        return snapshot
     except Exception as exc:
         return {
             "error": "Control loop status unavailable",
             "detail": str(exc)[:200],
         }
+
+
+@app.get(
+    "/api/v1/control-loop/workers",
+    tags=["control-loop"],
+    summary="Worker health and operational status",
+    description=(
+        "Returns health metadata for all active control-loop workers (Capability 14). "
+        "Exposes worker IDs, heartbeat timestamps, state, event counts, and lease status. "
+        "Credentials and sensitive payloads are strictly prohibited."
+    ),
+)
+def list_control_loop_workers(
+    context: AuthenticatedContext = Depends(get_authenticated_context),
+) -> list[dict]:
+    try:
+        from jarvis.control_loop.health import worker_registry
+        workers = worker_registry.list_health()
+        return [
+            w for w in workers
+            if w.get("tenant_id") in {"ALL", context.tenant_id}
+        ]
+    except Exception as exc:
+        raise HTTPException(
+            status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
+            detail=f"Worker health unavailable: {str(exc)[:200]}",
+        ) from exc
+
+
+@app.get(
+    "/api/v1/control-loop/slos",
+    tags=["control-loop"],
+    summary="Control-loop service level objectives and latency report",
+    description=(
+        "Returns measured control-loop latencies contrasting SLO targets against "
+        "observed percentiles (p50, p95, p99) across all 10 stages (Capability 11)."
+    ),
+)
+def get_control_loop_slos(
+    context: AuthenticatedContext = Depends(get_authenticated_context),
+) -> dict:
+    try:
+        from jarvis.control_loop.slo import slo_tracker
+        return slo_tracker.snapshot()
+    except Exception as exc:
+        raise HTTPException(
+            status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
+            detail=f"SLO report unavailable: {str(exc)[:200]}",
+        ) from exc
+
+
+@app.get(
+    "/api/v1/control-loop/queue-stats",
+    tags=["control-loop"],
+    summary="Queue backpressure and depth diagnostics",
+    description=(
+        "Returns queue depth, ready events, processing count, oldest event age, "
+        "and backpressure status (Capability 7). Tenant-scoped."
+    ),
+)
+def get_queue_stats(
+    context: AuthenticatedContext = Depends(get_authenticated_context),
+) -> dict:
+    try:
+        from jarvis.control_loop.queue import PostgresOperationalWorkQueue
+        queue = PostgresOperationalWorkQueue()
+        return queue.get_queue_stats(tenant_id=context.tenant_id)
+    except Exception as exc:
+        raise HTTPException(
+            status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
+            detail=f"Queue stats unavailable: {str(exc)[:200]}",
+        ) from exc
+
+
+@app.get(
+    "/api/v1/control-loop/stuck-work",
+    tags=["control-loop"],
+    summary="Stuck and stalled work diagnostics",
+    description=(
+        "Returns operational events exceeding configured processing limits or "
+        "holding expired leases without heartbeat (Capability 13). Tenant-scoped."
+    ),
+)
+def get_stuck_work(
+    threshold_seconds: int = Query(default=300, ge=10, le=3600),
+    context: AuthenticatedContext = Depends(get_authenticated_context),
+) -> list[dict]:
+    try:
+        from jarvis.control_loop.queue import PostgresOperationalWorkQueue
+        queue = PostgresOperationalWorkQueue()
+        return queue.get_stuck_work(
+            tenant_id=context.tenant_id,
+            threshold_seconds=threshold_seconds,
+        )
+    except Exception as exc:
+        raise HTTPException(
+            status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
+            detail=f"Stuck work diagnostics unavailable: {str(exc)[:200]}",
+        ) from exc
 
 
 @app.get(
@@ -2196,6 +2889,58 @@ def list_dead_letter_events(
 
 
 @app.post(
+    "/api/v1/control-loop/dead-letters/{event_id}/requeue",
+    tags=["control-loop"],
+    summary="Authorized requeue of a dead-letter event",
+    description=(
+        "Requeues a dead-lettered event for processing (Capability 16). "
+        "Requires explicit operator authorization. Preserves lineage and audit chain."
+    ),
+)
+def requeue_dead_letter_event(
+    event_id: str,
+    context: AuthenticatedContext = Depends(get_authenticated_context),
+) -> dict:
+    try:
+        from jarvis.control_loop.queue import PostgresOperationalWorkQueue
+        queue = PostgresOperationalWorkQueue()
+        caller = getattr(context, "user_id", "operator")
+        requeued = queue.requeue_dead_letter(
+            event_id,
+            tenant_id=context.tenant_id,
+            authorized_by=caller,
+        )
+        return {
+            "event_id": requeued.event_id,
+            "status": str(requeued.status),
+            "retry_count": requeued.retry_count,
+            "processing_attempt": requeued.processing_attempt,
+            "tenant_id": requeued.tenant_id,
+            "message": "Event successfully requeued for processing",
+        }
+    except PermissionError as exc:
+        raise HTTPException(
+            status_code=status.HTTP_403_FORBIDDEN,
+            detail=str(exc),
+        ) from exc
+    except KeyError as exc:
+        raise HTTPException(
+            status_code=status.HTTP_404_NOT_FOUND,
+            detail=str(exc),
+        ) from exc
+    except ValueError as exc:
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail=str(exc),
+        ) from exc
+    except Exception as exc:
+        raise HTTPException(
+            status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
+            detail=f"Requeue failed: {str(exc)[:200]}",
+        ) from exc
+
+
+@app.post(
     "/api/v1/control-loop/events/inject",
     tags=["control-loop"],
     summary="[TEST/ADMIN] Inject a control-loop event",
@@ -2251,3 +2996,1989 @@ def inject_control_loop_event(
             status_code=status.HTTP_400_BAD_REQUEST,
             detail=str(exc)[:500],
         ) from exc
+
+
+# ===========================================================================
+# M4 Phase 3 — Health Intelligence APIs
+# ===========================================================================
+
+
+def _get_health_service():
+    """Lazy singleton for HealthIntelligenceService."""
+    from jarvis.health.service import HealthIntelligenceService
+    return HealthIntelligenceService()
+
+
+@app.get(
+    "/api/v1/health-intelligence/scans",
+    tags=["health-intelligence"],
+    summary="List recent health scan results for a tenant",
+)
+def list_health_scans(
+    cluster_id: str | None = None,
+    limit: int = 20,
+    context: AuthenticatedContext = Depends(get_authenticated_context),
+):
+    """
+    Return metadata for recent health scan cycles for the authenticated tenant.
+
+    Each scan record includes status, duration, total findings, and critical
+    finding count.  Individual findings are queried via separate endpoints.
+
+    Security: tenant_id is enforced — cross-tenant access is rejected.
+    """
+    tenant_id = context.tenant_id
+    try:
+        svc = _get_health_service()
+        scans = svc.get_recent_scans(tenant_id, cluster_id=cluster_id, limit=max(1, min(limit, 100)))
+        return {"scans": scans, "count": len(scans), "tenant_id": tenant_id}
+    except Exception as exc:
+        raise HTTPException(status_code=status.HTTP_500_INTERNAL_SERVER_ERROR, detail=str(exc)[:500]) from exc
+
+
+@app.get(
+    "/api/v1/health-intelligence/workload-scores",
+    tags=["health-intelligence"],
+    summary="Query workload health scores for a tenant",
+)
+def get_workload_health_scores(
+    cluster_id: str | None = None,
+    namespace: str | None = None,
+    workload_name: str | None = None,
+    limit: int = 50,
+    context: AuthenticatedContext = Depends(get_authenticated_context),
+):
+    """
+    Return workload health scores observed during recent scan cycles.
+
+    Scores are in [0.0, 1.0]: 1.0 = fully healthy, 0.0 = completely unavailable.
+    Each row includes contributing factors explaining score penalties.
+
+    Security: results are strictly scoped to the authenticated tenant.
+    """
+    tenant_id = context.tenant_id
+    try:
+        svc = _get_health_service()
+        scores = svc.get_workload_scores(
+            tenant_id,
+            cluster_id=cluster_id,
+            namespace=namespace,
+            workload_name=workload_name,
+            limit=max(1, min(limit, 200)),
+        )
+        return {"scores": scores, "count": len(scores), "tenant_id": tenant_id}
+    except Exception as exc:
+        raise HTTPException(status_code=status.HTTP_500_INTERNAL_SERVER_ERROR, detail=str(exc)[:500]) from exc
+
+
+@app.get(
+    "/api/v1/health-intelligence/findings",
+    tags=["health-intelligence"],
+    summary="Query health findings (anomalies, crashes, resource pressure)",
+)
+def get_health_findings(
+    cluster_id: str | None = None,
+    namespace: str | None = None,
+    severity: str | None = None,
+    kind: str | None = None,
+    limit: int = 100,
+    context: AuthenticatedContext = Depends(get_authenticated_context),
+):
+    """
+    Return health findings produced by health intelligence scans.
+
+    Findings include workload anomalies (CrashLoop, OOMKilled, degraded
+    availability), node-not-ready, and resource/capacity pressure.
+
+    Filtering by severity ('critical', 'error', 'warning') and kind
+    (e.g. 'pod_crash_loop', 'workload_unavailable') is supported.
+
+    Security: results are strictly scoped to the authenticated tenant.
+    """
+    tenant_id = context.tenant_id
+    try:
+        svc = _get_health_service()
+        findings = svc.get_health_findings(
+            tenant_id,
+            cluster_id=cluster_id,
+            namespace=namespace,
+            severity=severity,
+            kind=kind,
+            limit=max(1, min(limit, 500)),
+        )
+        return {"findings": findings, "count": len(findings), "tenant_id": tenant_id}
+    except Exception as exc:
+        raise HTTPException(status_code=status.HTTP_500_INTERNAL_SERVER_ERROR, detail=str(exc)[:500]) from exc
+
+
+@app.get(
+    "/api/v1/health-intelligence/drift",
+    tags=["health-intelligence"],
+    summary="Query drift findings (desired-vs-observed state divergence)",
+)
+def get_drift_findings(
+    cluster_id: str | None = None,
+    namespace: str | None = None,
+    severity: str | None = None,
+    drift_kind: str | None = None,
+    limit: int = 100,
+    context: AuthenticatedContext = Depends(get_authenticated_context),
+):
+    """
+    Return drift findings detected during health intelligence scans.
+
+    Drift findings capture divergence between Kubernetes desired-state (spec)
+    and observed-state (status).  Examples: replica drift, image drift,
+    resource limit drift, config/label drift.
+
+    Filtering by severity ('critical', 'high', 'medium', 'low') and
+    drift_kind (e.g. 'replica_drift', 'image_drift') is supported.
+
+    Security: results are strictly scoped to the authenticated tenant.
+    """
+    tenant_id = context.tenant_id
+    try:
+        svc = _get_health_service()
+        findings = svc.get_drift_findings(
+            tenant_id,
+            cluster_id=cluster_id,
+            namespace=namespace,
+            severity=severity,
+            drift_kind=drift_kind,
+            limit=max(1, min(limit, 500)),
+        )
+        return {"drift_findings": findings, "count": len(findings), "tenant_id": tenant_id}
+    except Exception as exc:
+        raise HTTPException(status_code=status.HTTP_500_INTERNAL_SERVER_ERROR, detail=str(exc)[:500]) from exc
+
+
+@app.get(
+    "/api/v1/health-intelligence/capacity",
+    tags=["health-intelligence"],
+    summary="Query cluster capacity headroom snapshots",
+)
+def get_capacity_headroom(
+    cluster_id: str | None = None,
+    limit: int = 20,
+    context: AuthenticatedContext = Depends(get_authenticated_context),
+):
+    """
+    Return cluster capacity headroom snapshots.
+
+    Headroom data shows remaining schedulable CPU cores and memory bytes
+    available for new workloads, along with ready/total node counts.
+
+    is_low_headroom=true indicates headroom has fallen below the configured
+    threshold and a LOW_CAPACITY_HEADROOM health finding was produced.
+
+    Security: results are strictly scoped to the authenticated tenant.
+    """
+    tenant_id = context.tenant_id
+    try:
+        svc = _get_health_service()
+        headroom = svc.get_capacity_headroom(
+            tenant_id, cluster_id=cluster_id, limit=max(1, min(limit, 100))
+        )
+        return {"headroom": headroom, "count": len(headroom), "tenant_id": tenant_id}
+    except Exception as exc:
+        raise HTTPException(status_code=status.HTTP_500_INTERNAL_SERVER_ERROR, detail=str(exc)[:500]) from exc
+
+
+@app.post(
+    "/api/v1/health-intelligence/scan",
+    tags=["health-intelligence"],
+    summary="Trigger an on-demand health intelligence scan",
+    status_code=status.HTTP_202_ACCEPTED,
+)
+def trigger_health_scan(
+    cluster_id: str = "minikube",
+    context: AuthenticatedContext = Depends(get_authenticated_context),
+):
+    """
+    Enqueue a HEALTH_SCAN_REQUESTED event to trigger an on-demand health scan.
+
+    The scan runs asynchronously via the ControlLoopWorker.  Results appear
+    in /api/v1/health-intelligence/scans once the worker has processed the event.
+
+    The scan is OBSERVATION ONLY.  No infrastructure mutations are triggered
+    by this endpoint.  Critical findings may propagate to the incident pipeline
+    via the existing ControlLoopWorker handlers.
+
+    Security:
+    - tenant_id is enforced
+    - scan runs within existing worker safety boundaries
+    - No credentials or kubeconfig are returned
+    """
+    tenant_id = context.tenant_id
+    try:
+        from jarvis.control_loop.events import ControlLoopEvent, ControlLoopEventType
+        from jarvis.control_loop.queue import PostgresOperationalWorkQueue
+
+        event = ControlLoopEvent(
+            tenant_id=tenant_id,
+            event_type=ControlLoopEventType.HEALTH_SCAN_REQUESTED,
+            aggregate_id=cluster_id,
+            payload={"cluster_id": cluster_id, "requested_by": "api"},
+        )
+        queue = PostgresOperationalWorkQueue()
+        enqueued = queue.enqueue(event)
+        return {
+            "message": "Health scan enqueued",
+            "event_id": enqueued.event_id,
+            "cluster_id": cluster_id,
+            "tenant_id": tenant_id,
+            "status": "PENDING",
+        }
+    except Exception as exc:
+        raise HTTPException(
+            status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
+            detail=str(exc)[:500],
+        ) from exc
+
+
+# ===========================================================================
+# M5 Phase 1 — Engineering Context Graph & Change Intelligence APIs
+# ===========================================================================
+
+
+@app.get(
+    "/api/v1/engineering-context/resources",
+    tags=["engineering-context"],
+    summary="List engineering context resources for a tenant",
+)
+def list_context_resources(
+    node_type: str | None = None,
+    namespace: str | None = None,
+    cluster_id: str | None = None,
+    limit: int = 100,
+    context: AuthenticatedContext = Depends(get_authenticated_context),
+):
+    """
+    List structured engineering context resource nodes for the authenticated tenant.
+    Security: strictly tenant-isolated.
+    """
+    tenant_id = context.tenant_id
+    try:
+        from jarvis.domain.graph import NodeType
+
+        repo = get_context_graph_repository()
+        typed_nt = NodeType(node_type) if node_type else None
+        nodes = repo.list_nodes(
+            tenant_id=tenant_id,
+            node_type=typed_nt,
+            namespace=namespace,
+            cluster_id=cluster_id,
+            limit=max(1, min(limit, 200)),
+        )
+        return {
+            "nodes": [
+                {
+                    "node_id": n.node_id,
+                    "tenant_id": n.tenant_id,
+                    "node_type": n.node_type.value,
+                    "external_id": n.external_id,
+                    "name": n.name,
+                    "namespace": n.namespace,
+                    "cluster_id": n.cluster_id,
+                    "environment": n.environment,
+                    "labels": n.labels,
+                    "properties": n.properties,
+                    "observed_at": n.observed_at.isoformat(),
+                    "is_active": n.is_active,
+                }
+                for n in nodes
+            ],
+            "count": len(nodes),
+            "tenant_id": tenant_id,
+        }
+    except Exception as exc:
+        raise HTTPException(
+            status_code=status.HTTP_500_INTERNAL_SERVER_ERROR, detail=str(exc)[:500]
+        ) from exc
+
+
+@app.get(
+    "/api/v1/engineering-context/resources/{resource_id}",
+    tags=["engineering-context"],
+    summary="Get single engineering context resource",
+)
+def get_context_resource(
+    resource_id: str,
+    context: AuthenticatedContext = Depends(get_authenticated_context),
+):
+    """
+    Retrieve details for a single context resource node by node_id or external_id.
+    """
+    tenant_id = context.tenant_id
+    repo = get_context_graph_repository()
+    node = repo.get_node(tenant_id, resource_id)
+    if not node:
+        # Try external_id lookup across nodes
+        nodes = repo.list_nodes(tenant_id=tenant_id, limit=200)
+        matched = [n for n in nodes if n.external_id == resource_id or n.name == resource_id]
+        if matched:
+            node = matched[0]
+
+    if not node:
+        raise HTTPException(
+            status_code=status.HTTP_404_NOT_FOUND,
+            detail=f"Resource '{resource_id}' not found for tenant '{tenant_id}'.",
+        )
+
+    return {
+        "node_id": node.node_id,
+        "tenant_id": node.tenant_id,
+        "node_type": node.node_type.value,
+        "external_id": node.external_id,
+        "name": node.name,
+        "namespace": node.namespace,
+        "cluster_id": node.cluster_id,
+        "environment": node.environment,
+        "labels": node.labels,
+        "properties": node.properties,
+        "observed_at": node.observed_at.isoformat(),
+        "is_active": node.is_active,
+    }
+
+
+@app.get(
+    "/api/v1/engineering-context/dependencies/{resource_id}",
+    tags=["engineering-context"],
+    summary="Get upstream dependencies and downstream dependents for a resource",
+)
+def get_context_dependencies(
+    resource_id: str,
+    max_depth: int = 5,
+    context: AuthenticatedContext = Depends(get_authenticated_context),
+):
+    """
+    Traverse deterministic topology relationships to return upstream and downstream dependencies.
+    """
+    tenant_id = context.tenant_id
+    svc = get_engineering_context_service()
+    repo = get_context_graph_repository()
+
+    node = repo.get_node(tenant_id, resource_id)
+    if not node:
+        nodes = repo.list_nodes(tenant_id=tenant_id, limit=200)
+        matched = [n for n in nodes if n.external_id == resource_id or n.name == resource_id]
+        if matched:
+            node = matched[0]
+
+    if not node:
+        raise HTTPException(
+            status_code=status.HTTP_404_NOT_FOUND,
+            detail=f"Resource '{resource_id}' not found for tenant '{tenant_id}'.",
+        )
+
+    upstream = svc.traversal.get_upstream_dependencies(
+        tenant_id, node.node_id, max_depth=max(1, min(max_depth, 10))
+    )
+    downstream = svc.traversal.get_downstream_dependents(
+        tenant_id, node.node_id, max_depth=max(1, min(max_depth, 10))
+    )
+
+    return {
+        "resource_id": node.node_id,
+        "external_id": node.external_id,
+        "name": node.name,
+        "tenant_id": tenant_id,
+        "upstream_dependencies": [
+            {
+                "node_id": n.node_id,
+                "name": n.name,
+                "node_type": n.node_type.value,
+                "depth": depth,
+                "relationship": rel,
+            }
+            for n, depth, rel in upstream
+        ],
+        "downstream_dependents": [
+            {
+                "node_id": n.node_id,
+                "name": n.name,
+                "node_type": n.node_type.value,
+                "depth": depth,
+                "relationship": rel,
+            }
+            for n, depth, rel in downstream
+        ],
+    }
+
+
+@app.get(
+    "/api/v1/engineering-context/impact/{resource_id}",
+    tags=["engineering-context"],
+    summary="Get advisory blast-radius and impact analysis",
+)
+def get_context_impact(
+    resource_id: str,
+    max_depth: int = 5,
+    context: AuthenticatedContext = Depends(get_authenticated_context),
+):
+    """
+    Calculate advisory blast-radius classification and potentially affected resources.
+    ADVISORY ONLY: Does not authorize or approve execution. RiskEngine remains authoritative.
+    """
+    tenant_id = context.tenant_id
+    svc = get_engineering_context_service()
+    repo = get_context_graph_repository()
+
+    node = repo.get_node(tenant_id, resource_id)
+    if not node:
+        nodes = repo.list_nodes(tenant_id=tenant_id, limit=200)
+        matched = [n for n in nodes if n.external_id == resource_id or n.name == resource_id]
+        if matched:
+            node = matched[0]
+
+    if not node:
+        raise HTTPException(
+            status_code=status.HTTP_404_NOT_FOUND,
+            detail=f"Resource '{resource_id}' not found for tenant '{tenant_id}'.",
+        )
+
+    impact = svc.blast_analyzer.analyze_impact(
+        tenant_id, node.node_id, max_depth=max(1, min(max_depth, 10))
+    )
+
+    return {
+        "analysis_id": impact.analysis_id,
+        "tenant_id": impact.tenant_id,
+        "subject_node_id": impact.subject_node_id,
+        "subject_type": impact.subject_type.value,
+        "blast_radius_classification": impact.blast_radius_classification.value,
+        "directly_affected_node_ids": impact.directly_affected_node_ids,
+        "transitively_affected_node_ids": impact.transitively_affected_node_ids,
+        "affected_namespaces": impact.affected_namespaces,
+        "affected_clusters": impact.affected_clusters,
+        "total_potentially_affected": impact.total_potentially_affected,
+        "max_dependency_depth": impact.max_dependency_depth,
+        "topology_complete": impact.topology_complete,
+        "analysis_notes": impact.analysis_notes,
+        "analyzed_at": impact.analyzed_at.isoformat(),
+    }
+
+
+@app.get(
+    "/api/v1/engineering-context/changes",
+    tags=["engineering-context"],
+    summary="List recent engineering changes for a tenant",
+)
+def list_context_changes(
+    workload_name: str | None = None,
+    limit: int = 50,
+    context: AuthenticatedContext = Depends(get_authenticated_context),
+):
+    """
+    List deterministic change records observed from deployments, tasks, failover, etc.
+    """
+    tenant_id = context.tenant_id
+    repo = get_context_graph_repository()
+    changes = repo.list_changes(
+        tenant_id=tenant_id,
+        workload_name=workload_name,
+        limit=max(1, min(limit, 200)),
+    )
+    return {
+        "changes": [
+            {
+                "change_id": c.change_id,
+                "tenant_id": c.tenant_id,
+                "change_kind": c.change_kind.value,
+                "source_type": c.source_type.value,
+                "source_id": c.source_id,
+                "target_resource_id": c.target_resource_id,
+                "workload_name": c.workload_name,
+                "namespace": c.namespace,
+                "cluster_id": c.cluster_id,
+                "description": c.description,
+                "previous_value": c.previous_value,
+                "new_value": c.new_value,
+                "image_digest": c.image_digest,
+                "changed_at": c.changed_at.isoformat(),
+            }
+            for c in changes
+        ],
+        "count": len(changes),
+        "tenant_id": tenant_id,
+    }
+
+
+@app.get(
+    "/api/v1/engineering-context/changes/{change_id}",
+    tags=["engineering-context"],
+    summary="Get single engineering change record",
+)
+def get_context_change(
+    change_id: str,
+    context: AuthenticatedContext = Depends(get_authenticated_context),
+):
+    """
+    Get details of a specific change record by change_id.
+    """
+    tenant_id = context.tenant_id
+    repo = get_context_graph_repository()
+    change = repo.get_change(tenant_id, change_id)
+    if not change:
+        raise HTTPException(
+            status_code=status.HTTP_404_NOT_FOUND,
+            detail=f"Change '{change_id}' not found for tenant '{tenant_id}'.",
+        )
+    return {
+        "change_id": change.change_id,
+        "tenant_id": change.tenant_id,
+        "change_kind": change.change_kind.value,
+        "source_type": change.source_type.value,
+        "source_id": change.source_id,
+        "target_resource_id": change.target_resource_id,
+        "workload_name": change.workload_name,
+        "namespace": change.namespace,
+        "cluster_id": change.cluster_id,
+        "description": change.description,
+        "previous_value": change.previous_value,
+        "new_value": change.new_value,
+        "image_digest": change.image_digest,
+        "changed_at": change.changed_at.isoformat(),
+    }
+
+
+@app.get(
+    "/api/v1/engineering-context/workloads/{workload_id}",
+    tags=["engineering-context"],
+    summary="Assemble engineering context for a workload",
+)
+def get_workload_engineering_context(
+    workload_id: str,
+    namespace: str = "default",
+    cluster_id: str = "primary",
+    context: AuthenticatedContext = Depends(get_authenticated_context),
+):
+    """
+    Assemble multi-source engineering context for a workload, composing topology,
+    recent changes, health findings, incidents, and historical remediation learning.
+    """
+    tenant_id = context.tenant_id
+    svc = get_engineering_context_service()
+    ctx = svc.assemble_workload_context(
+        tenant_id=tenant_id,
+        workload_name=workload_id,
+        namespace=namespace,
+        cluster_id=cluster_id,
+    )
+    return {
+        "context_id": ctx.context_id,
+        "tenant_id": ctx.tenant_id,
+        "subject_node_id": ctx.subject_node_id,
+        "subject_type": ctx.subject_type.value if ctx.subject_type else None,
+        "subject_external_id": ctx.subject_external_id,
+        "resource_name": ctx.resource_name,
+        "namespace": ctx.namespace,
+        "cluster_id": ctx.cluster_id,
+        "workload_name": ctx.workload_name,
+        "related_service_ids": ctx.related_service_ids,
+        "dependency_node_ids": ctx.dependency_node_ids,
+        "recent_change_ids": ctx.recent_change_ids,
+        "current_health_finding_ids": ctx.current_health_finding_ids,
+        "current_drift_finding_ids": ctx.current_drift_finding_ids,
+        "related_incident_ids": ctx.related_incident_ids,
+        "learning_record_ids": ctx.learning_record_ids,
+        "impact_analysis": {
+            "blast_radius_classification": ctx.impact_analysis.blast_radius_classification.value,
+            "total_potentially_affected": ctx.impact_analysis.total_potentially_affected,
+            "affected_namespaces": ctx.impact_analysis.affected_namespaces,
+            "analysis_notes": ctx.impact_analysis.analysis_notes,
+        }
+        if ctx.impact_analysis
+        else None,
+        "temporal_correlations": [
+            {
+                "change_id": tc.change_id,
+                "observation_id": tc.observation_id,
+                "observation_type": tc.observation_type.value,
+                "time_delta_seconds": tc.time_delta_seconds,
+                "shared_resources": tc.shared_resources,
+                "description": tc.description,
+            }
+            for tc in ctx.temporal_correlations
+        ],
+        "topology_completeness": ctx.topology_completeness,
+        "context_notes": ctx.context_notes,
+        "assembled_at": ctx.assembled_at.isoformat(),
+    }
+
+
+@app.get(
+    "/api/v1/engineering-context/incidents/{incident_id}",
+    tags=["engineering-context"],
+    summary="Assemble engineering context for an incident",
+)
+def get_incident_engineering_context(
+    incident_id: str,
+    context: AuthenticatedContext = Depends(get_authenticated_context),
+):
+    """
+    Assemble multi-source engineering context for an incident, linking target workload,
+    temporal changes, and relevant evidence references.
+    """
+    tenant_id = context.tenant_id
+    svc = get_engineering_context_service()
+    ctx = svc.assemble_incident_context(tenant_id, incident_id)
+    if not ctx:
+        raise HTTPException(
+            status_code=status.HTTP_404_NOT_FOUND,
+            detail=f"Incident '{incident_id}' not found for tenant '{tenant_id}'.",
+        )
+
+    return {
+        "context_id": ctx.context_id,
+        "tenant_id": ctx.tenant_id,
+        "subject_node_id": ctx.subject_node_id,
+        "subject_type": ctx.subject_type.value if ctx.subject_type else None,
+        "subject_external_id": ctx.subject_external_id,
+        "resource_name": ctx.resource_name,
+        "namespace": ctx.namespace,
+        "cluster_id": ctx.cluster_id,
+        "workload_name": ctx.workload_name,
+        "related_service_ids": ctx.related_service_ids,
+        "dependency_node_ids": ctx.dependency_node_ids,
+        "recent_change_ids": ctx.recent_change_ids,
+        "current_health_finding_ids": ctx.current_health_finding_ids,
+        "current_drift_finding_ids": ctx.current_drift_finding_ids,
+        "related_incident_ids": ctx.related_incident_ids,
+        "learning_record_ids": ctx.learning_record_ids,
+        "impact_analysis": {
+            "blast_radius_classification": ctx.impact_analysis.blast_radius_classification.value,
+            "total_potentially_affected": ctx.impact_analysis.total_potentially_affected,
+            "affected_namespaces": ctx.impact_analysis.affected_namespaces,
+            "analysis_notes": ctx.impact_analysis.analysis_notes,
+        }
+        if ctx.impact_analysis
+        else None,
+        "temporal_correlations": [
+            {
+                "change_id": tc.change_id,
+                "observation_id": tc.observation_id,
+                "observation_type": tc.observation_type.value,
+                "time_delta_seconds": tc.time_delta_seconds,
+                "shared_resources": tc.shared_resources,
+                "description": tc.description,
+            }
+            for tc in ctx.temporal_correlations
+        ],
+        "topology_completeness": ctx.topology_completeness,
+        "context_notes": ctx.context_notes,
+        "assembled_at": ctx.assembled_at.isoformat(),
+    }
+
+
+@app.post(
+    "/api/v1/engineering-context/sync",
+    tags=["engineering-context"],
+    summary="Synchronize engineering context from observed Kubernetes state",
+)
+def sync_engineering_context(
+    request: EngineeringContextSyncRequest,
+    context: AuthenticatedContext = Depends(get_authenticated_context),
+):
+    """
+    Populate or update graph topology nodes and edges deterministically from observed cluster state.
+    OBSERVATION ONLY: Never mutates cluster or executes shell commands.
+    """
+    tenant_id = context.tenant_id
+    svc = get_engineering_context_service()
+    res = svc.sync_from_kubernetes_observations(
+        tenant_id=tenant_id,
+        cluster_id=request.cluster_id,
+        cluster_name=request.cluster_name,
+        environment=request.environment,
+        workloads=request.workloads,
+    )
+    return {
+        "message": "Engineering context synchronized",
+        "tenant_id": tenant_id,
+        "cluster_id": request.cluster_id,
+        **res,
+    }
+
+
+@app.get(
+    "/api/v1/engineering-context/safety/{workload_id}",
+    tags=["engineering-context"],
+    summary="Assemble dependency-aware safety context for a workload",
+)
+def get_workload_dependency_safety_context(
+    workload_id: str,
+    namespace: str = "default",
+    cluster_id: str = "primary",
+    environment: str = "production",
+    task_id: str | None = None,
+    action_id: str | None = None,
+    context: AuthenticatedContext = Depends(get_authenticated_context),
+):
+    """
+    Assemble deterministic DependencySafetyContext for a workload.
+    Exposes facts, critical paths, upstream/downstream health, blast radius,
+    and verification constraints for the existing M1 safety pipeline.
+    """
+    tenant_id = context.tenant_id
+    analyzer = get_dependency_safety_analyzer()
+    safety_ctx = analyzer.build_safety_context(
+        tenant_id=tenant_id,
+        target_workload=workload_id,
+        namespace=namespace,
+        cluster_id=cluster_id,
+        task_id=task_id,
+        action_id=action_id,
+        environment=environment,
+    )
+    return safety_ctx.model_dump(mode="json")
+
+
+@app.post(
+    "/api/v1/engineering-context/safety/verify",
+    tags=["engineering-context"],
+    summary="Verify dependency health and absence of unexpected degradation post-execution",
+)
+def verify_workload_dependencies(
+    request: DependencyVerificationRequest,
+    context: AuthenticatedContext = Depends(get_authenticated_context),
+):
+    """
+    Evaluate post-execution health of target workload, upstream dependencies,
+    and downstream dependents to detect unexpected degradation.
+    """
+    tenant_id = context.tenant_id
+    evaluator = get_self_healing_service()._evaluator
+    analyzer = get_dependency_safety_analyzer()
+    safety_ctx = analyzer.build_safety_context(
+        tenant_id=tenant_id,
+        target_workload=request.workload_name,
+        namespace=request.namespace,
+    )
+    result = evaluator.verify_dependencies(
+        tenant_id=tenant_id,
+        target_workload=request.workload_name,
+        namespace=request.namespace,
+        dependency_context=safety_ctx,
+        action_id=request.action_id,
+        correlation_id=request.correlation_id,
+    )
+    return result.model_dump(mode="json")
+
+
+# ---------------------------------------------------------------------------
+# M5 Phase 4 — Cross-Environment Change Impact & Engineering Reasoning APIs
+# ---------------------------------------------------------------------------
+
+
+@app.get(
+    "/api/v1/engineering-context/change-lineage/{workload_name}",
+    tags=["engineering-context"],
+    summary="Detect artifact and change promotion lineage across environments",
+)
+def get_change_lineage(
+    workload_name: str,
+    context: AuthenticatedContext = Depends(get_authenticated_context),
+):
+    """
+    Deterministically detect sequential change and promotion lineage for a workload
+    across development, staging, and production environments.
+    """
+    service = get_cross_environment_intelligence_service()
+    lineages = service.detect_lineage(
+        tenant_id=context.tenant_id,
+        workload_name=workload_name,
+    )
+    return [l.model_dump(mode="json") for l in lineages]
+
+
+@app.get(
+    "/api/v1/engineering-context/cross-environment-impact/{change_id}",
+    tags=["engineering-context"],
+    summary="Advisory impact forecast of promoting an upstream change to target environment",
+)
+def get_cross_environment_impact(
+    change_id: str,
+    target_environment: str = "production",
+    context: AuthenticatedContext = Depends(get_authenticated_context),
+):
+    """
+    Assemble deterministic advisory forecast for prospective promotion of a change
+    to a downstream environment (default: production).
+    """
+    service = get_cross_environment_intelligence_service()
+    forecast = service.forecast_change_impact(
+        tenant_id=context.tenant_id,
+        source_change_id=change_id,
+        target_environment=target_environment,
+    )
+    return forecast.model_dump(mode="json")
+
+
+@app.get(
+    "/api/v1/engineering-context/environment-drift",
+    tags=["engineering-context"],
+    summary="Detect image, replica, and configuration drift between environments",
+)
+def get_environment_drift(
+    workload_name: str,
+    source_env: str = "staging",
+    target_env: str = "production",
+    context: AuthenticatedContext = Depends(get_authenticated_context),
+):
+    """
+    Compare configuration and version divergence between two environments
+    for a given workload (e.g. staging vs production).
+    """
+    service = get_cross_environment_intelligence_service()
+    drift = service.detect_environment_drift(
+        tenant_id=context.tenant_id,
+        workload_name=workload_name,
+        source_env=source_env,
+        target_env=target_env,
+    )
+    return drift.model_dump(mode="json")
+
+
+@app.get(
+    "/api/v1/engineering-context/change-correlations",
+    tags=["engineering-context"],
+    summary="Correlate upstream changes with an observation (incident or finding)",
+)
+def get_change_correlations(
+    observation_id: str,
+    workload_name: str,
+    observation_type: str = "incident",
+    target_environment: str = "production",
+    time_window_seconds: float = 86400.0,
+    context: AuthenticatedContext = Depends(get_authenticated_context),
+):
+    """
+    Compute deterministic temporal correlations between upstream environment changes
+    and an observation in the target environment. Never asserts causality.
+    """
+    service = get_cross_environment_intelligence_service()
+    corrs = service.correlate_cross_environment_events(
+        tenant_id=context.tenant_id,
+        observation_id=observation_id,
+        observation_type=observation_type,
+        observation_time=datetime.now(timezone.utc),
+        target_workload=workload_name,
+        target_environment=target_environment,
+        time_window_seconds=time_window_seconds,
+    )
+    return [c.model_dump(mode="json") for c in corrs]
+
+
+@app.get(
+    "/api/v1/engineering-context/promotion-history/{workload_name}",
+    tags=["engineering-context"],
+    summary="Retrieve verified promotion history for a workload",
+)
+def get_promotion_history(
+    workload_name: str,
+    context: AuthenticatedContext = Depends(get_authenticated_context),
+):
+    """
+    Filter and return confirmed promotion records across environments for a workload.
+    """
+    service = get_cross_environment_intelligence_service()
+    lineages = service.detect_lineage(
+        tenant_id=context.tenant_id,
+        workload_name=workload_name,
+    )
+    promotions = [l for l in lineages if l.is_promotion]
+    return [p.model_dump(mode="json") for p in promotions]
+
+
+@app.get(
+    "/api/v1/engineering-context/cross-environment/{workload_name}",
+    tags=["engineering-context"],
+    summary="Retrieve unified cross-environment context for a workload",
+)
+def get_unified_cross_environment_context(
+    workload_name: str,
+    incident_id: str | None = None,
+    change_id: str | None = None,
+    context: AuthenticatedContext = Depends(get_authenticated_context),
+):
+    """
+    Assemble complete composite cross-environment intelligence package for a workload.
+    """
+    service = get_cross_environment_intelligence_service()
+    comp_context = service.build_cross_environment_context(
+        tenant_id=context.tenant_id,
+        target_workload=workload_name,
+        incident_id=incident_id,
+        change_id=change_id,
+    )
+    return comp_context.model_dump(mode="json")
+
+
+# ---------------------------------------------------------------------------
+# M5 Phase 5 — Pre-Change Engineering Intelligence Endpoints
+# ---------------------------------------------------------------------------
+
+
+def _assessment_to_response(assessment: PreChangeAssessment) -> PreChangeAssessmentResponse:
+    prov_tier_str = (
+        assessment.artifact_provenance.provenance_tier.value
+        if hasattr(assessment.artifact_provenance.provenance_tier, "value")
+        else str(assessment.artifact_provenance.provenance_tier)
+    )
+    overall_concern_str = (
+        assessment.risk_forecast.overall_concern.value
+        if hasattr(assessment.risk_forecast.overall_concern, "value")
+        else str(assessment.risk_forecast.overall_concern)
+    )
+    blast_radius_str = (
+        assessment.predicted_impact.blast_radius_classification.value
+        if hasattr(assessment.predicted_impact.blast_radius_classification, "value")
+        else str(assessment.predicted_impact.blast_radius_classification)
+    )
+    status_str = (
+        assessment.status.value
+        if hasattr(assessment.status, "value")
+        else str(assessment.status)
+    )
+
+    concern_map = {
+        "INFORMATIONAL": 0.0,
+        "LOW_CONCERN": 0.25,
+        "MODERATE_CONCERN": 0.50,
+        "ELEVATED_CONCERN": 0.75,
+        "CRITICAL_CONCERN": 1.0,
+    }
+    c_score = getattr(assessment.risk_forecast, "concern_score", None)
+    if c_score is None:
+        c_score = concern_map.get(overall_concern_str, 0.0)
+
+    p_driver = getattr(assessment.risk_forecast, "primary_risk_driver", None)
+    if p_driver is None and assessment.risk_forecast.risk_factors:
+        p_driver = assessment.risk_forecast.risk_factors[0].category
+
+    return PreChangeAssessmentResponse(
+        assessment_id=assessment.assessment_id,
+        tenant_id=assessment.tenant_id,
+        task_id=assessment.task_id,
+        action_id=assessment.action_id,
+        intent_reference=assessment.intent_reference,
+        workload=assessment.workload_name,
+        workload_name=assessment.workload_name,
+        environment=assessment.target_environment,
+        target_environment=assessment.target_environment,
+        target_namespace=assessment.target_namespace,
+        target_cluster=assessment.target_cluster,
+        action_type=assessment.action_type,
+        artifact_provenance=assessment.artifact_provenance.model_dump(mode="json"),
+        digest_status=prov_tier_str,
+        forecast_concern=overall_concern_str,
+        concern_score=float(c_score),
+        risk_factors=[rf.model_dump(mode="json") for rf in assessment.risk_forecast.risk_factors],
+        confidence=assessment.risk_forecast.confidence,
+        primary_risk_driver=p_driver,
+        authoritative_m1_plan_risk=assessment.authoritative_m1_plan_risk,
+        authoritative_risk_label="Authoritative M1 Plan Risk",
+        predicted_impact=assessment.predicted_impact.model_dump(mode="json"),
+        blast_radius=blast_radius_str,
+        dependencies=[d if isinstance(d, dict) else {"name": str(d)} for d in assessment.predicted_impact.upstream_dependencies],
+        historical_patterns=[hp.model_dump(mode="json") for hp in assessment.historical_patterns],
+        evidence=[ev.model_dump(mode="json") for ev in assessment.evidence_items],
+        simulation_context=assessment.simulation_context.model_dump(mode="json"),
+        uncertainty=list(assessment.uncertainty),
+        is_unknown=assessment.is_unknown,
+        is_stale=assessment.is_stale,
+        status=status_str,
+        schema_version=assessment.schema_version,
+        advisory_disclaimer=assessment.advisory_disclaimer,
+        created_at=assessment.created_at.isoformat(),
+        completed_at=assessment.completed_at.isoformat() if assessment.completed_at else None,
+    )
+
+
+@app.get(
+    "/api/v1/pre-change/assessments",
+    response_model=PreChangeAssessmentListResponse,
+    tags=["pre-change"],
+    summary="List persisted pre-change engineering assessments",
+)
+def list_pre_change_assessments(
+    workload: str | None = None,
+    workload_name: str | None = None,
+    task_id: str | None = None,
+    action_id: str | None = None,
+    target_environment: str | None = None,
+    status: str | None = None,
+    limit: int = 50,
+    context: AuthenticatedContext = Depends(get_authenticated_context),
+):
+    """
+    List persisted pre-change assessments strictly scoped to authenticated tenant.
+    Supports bounded filtering by workload, task_id, action_id, target_environment, and status.
+    """
+    repo = get_pre_change_repository()
+    target_workload = workload_name or workload
+    assessments = repo.list_assessments(
+        tenant_id=context.tenant_id,
+        workload_name=target_workload,
+        task_id=task_id,
+        action_id=action_id,
+        target_environment=target_environment,
+        status=status,
+        limit=limit,
+    )
+    return PreChangeAssessmentListResponse(
+        assessments=[_assessment_to_response(a) for a in assessments],
+        count=len(assessments),
+        tenant_id=context.tenant_id,
+    )
+
+
+@app.get(
+    "/api/v1/pre-change/assessments/{assessment_id}",
+    response_model=PreChangeAssessmentResponse,
+    tags=["pre-change"],
+    summary="Retrieve single pre-change engineering assessment",
+)
+def get_pre_change_assessment(
+    assessment_id: str,
+    context: AuthenticatedContext = Depends(get_authenticated_context),
+):
+    """
+    Retrieve one pre-change engineering assessment by ID strictly scoped to authenticated tenant.
+    Cross-tenant IDs return 404 (authorization-safe).
+    """
+    repo = get_pre_change_repository()
+    assessment = repo.get_assessment(
+        tenant_id=context.tenant_id,
+        assessment_id=assessment_id,
+    )
+    if assessment is None:
+        raise HTTPException(
+            status_code=status.HTTP_404_NOT_FOUND,
+            detail="Pre-change assessment not found",
+        )
+    return _assessment_to_response(assessment)
+
+
+@app.post(
+    "/api/v1/pre-change/evaluate",
+    response_model=PreChangeAssessmentResponse,
+    tags=["pre-change"],
+    summary="Evaluate deterministic pre-change engineering intelligence for a planned change",
+)
+def evaluate_pre_change(
+    payload: PreChangeEvaluateRequest,
+    context: AuthenticatedContext = Depends(get_authenticated_context),
+):
+    """
+    Run deterministic pre-change assessment for a planned action using PreChangeAssessmentService.
+    Optionally evaluates authoritative M1 plan risk via M1 RiskEngine.
+    Strictly tenant-scoped, advisory only, zero mutations.
+    """
+    service = get_pre_change_assessment_service()
+
+    authoritative_risk = None
+    if payload.evaluate_authoritative_risk:
+        try:
+            from jarvis.domain.actions import DeploymentAction
+            from jarvis.domain.intent import IntentSchema
+            from jarvis.risk.engine import RiskEngine
+
+            intent = IntentSchema(
+                request_id=f"req-{uuid4().hex[:6]}",
+                tenant_id=context.tenant_id,
+                user_id=getattr(context, "user_id", "operator-1"),
+                action="deploy",
+                service=payload.workload or "unnamed-workload",
+                environment=payload.target_environment,
+                version=payload.image_tag or "latest",
+                replicas=payload.planned_replicas or 1,
+            )
+            action = DeploymentAction(
+                action_id=payload.action_id or str(uuid4()),
+                tenant_id=context.tenant_id,
+                task_id=payload.task_id or str(uuid4()),
+                idempotency_key=str(uuid4()),
+                cluster=payload.target_cluster or "cluster-1",
+                namespace=payload.target_namespace or "default",
+                workload_name=payload.workload or "unnamed-workload",
+                image_repository=payload.image_repository or payload.workload or "unnamed-workload",
+                image_tag=payload.image_tag or "latest",
+                replicas=payload.planned_replicas or 1,
+                requested_by=uuid4(),
+            )
+            temp_assessment = service.assess_change(
+                tenant_id=context.tenant_id,
+                target_workload=payload.workload,
+                target_environment=payload.target_environment,
+                target_namespace=payload.target_namespace,
+                target_cluster=payload.target_cluster,
+                image_repository=payload.image_repository,
+                image_tag=payload.image_tag,
+                image_digest=payload.image_digest,
+                planned_replicas=payload.planned_replicas,
+                intent_reference=payload.intent_reference,
+                task_id=payload.task_id,
+                action_id=payload.action_id,
+                action_type=payload.action_type,
+                persist=False,
+            )
+            engine = RiskEngine()
+            plan_risk = engine.assess_plan(
+                intent=intent,
+                actions=[action],
+                pre_change_assessment=temp_assessment,
+            )
+            authoritative_risk = plan_risk.overall_risk_level.value.upper()
+        except Exception as e:
+            authoritative_risk = None
+
+    try:
+        assessment = service.assess_change(
+            tenant_id=context.tenant_id,
+            target_workload=payload.workload,
+            target_environment=payload.target_environment,
+            target_namespace=payload.target_namespace,
+            target_cluster=payload.target_cluster,
+            image_repository=payload.image_repository,
+            image_tag=payload.image_tag,
+            image_digest=payload.image_digest,
+            planned_replicas=payload.planned_replicas,
+            intent_reference=payload.intent_reference,
+            task_id=payload.task_id,
+            action_id=payload.action_id,
+            action_type=payload.action_type,
+            authoritative_m1_plan_risk=authoritative_risk,
+            persist=payload.persist,
+        )
+    except ValueError as ve:
+        raise HTTPException(
+            status_code=status.HTTP_422_UNPROCESSABLE_ENTITY,
+            detail=str(ve),
+        )
+    except Exception as e:
+        raise HTTPException(
+            status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
+            detail="Failed to evaluate pre-change assessment",
+        )
+
+    return _assessment_to_response(assessment)
+
+
+# ---------------------------------------------------------------------------
+# M6 Phase 4: Prediction Accuracy & Calibration Helpers & Endpoints
+# ---------------------------------------------------------------------------
+
+
+def _telemetry_to_response(telemetry: ObservedWorkloadTelemetry) -> ObservedWorkloadTelemetryResponse:
+    obs_time = telemetry.telemetry_observed_at
+    obs_time_str = obs_time.isoformat() if hasattr(obs_time, "isoformat") else str(obs_time)
+    return ObservedWorkloadTelemetryResponse(
+        workload_name=telemetry.workload_name,
+        namespace=telemetry.namespace,
+        environment=telemetry.environment,
+        is_healthy=telemetry.is_healthy,
+        observed_replicas=telemetry.observed_replicas,
+        ready_replicas=telemetry.ready_replicas,
+        crash_loop_count=telemetry.crash_loop_count,
+        restart_count=telemetry.restart_count,
+        container_image_digest=telemetry.container_image_digest,
+        cpu_utilization_ratio=telemetry.cpu_utilization_ratio,
+        memory_utilization_ratio=telemetry.memory_utilization_ratio,
+        error_rate_5xx_percent=telemetry.error_rate_5xx_percent,
+        p95_latency_ms=telemetry.p95_latency_ms,
+        telemetry_observed_at=obs_time_str,
+        is_stale=telemetry.is_stale,
+        is_unknown=telemetry.is_unknown,
+    )
+
+
+def _verification_to_response(v: PostChangeVerification) -> PostChangeVerificationResponse:
+    horizon_str = v.horizon.value if hasattr(v.horizon, "value") else str(v.horizon)
+    blast_str = (
+        v.observed_blast_radius.value
+        if hasattr(v.observed_blast_radius, "value")
+        else str(v.observed_blast_radius)
+    )
+    eval_time = v.evaluated_at
+    eval_time_str = eval_time.isoformat() if hasattr(eval_time, "isoformat") else str(eval_time)
+
+    return PostChangeVerificationResponse(
+        verification_id=v.verification_id,
+        tenant_id=v.tenant_id,
+        assessment_id=v.assessment_id,
+        action_id=v.action_id,
+        task_id=v.task_id,
+        workload_name=v.workload_name,
+        target_environment=v.target_environment,
+        horizon=horizon_str,
+        target_telemetry=_telemetry_to_response(v.target_telemetry),
+        affected_dependencies_telemetry=[
+            _telemetry_to_response(d) for d in v.affected_dependencies_telemetry
+        ],
+        observed_blast_radius=blast_str,
+        digest_divergence_detected=v.digest_divergence_detected,
+        unpredicted_dependency_failures=list(v.unpredicted_dependency_failures),
+        unpredicted_downstream_degradations=list(v.unpredicted_downstream_degradations),
+        unexpected_crashloops=v.unexpected_crashloops,
+        deployment_execution_succeeded=v.deployment_execution_succeeded,
+        rollback_occurred=v.rollback_occurred,
+        is_telemetry_complete=v.is_telemetry_complete,
+        uncertainty_reasons=list(v.uncertainty_reasons),
+        advisory_disclaimer=v.advisory_disclaimer,
+        evaluated_at=eval_time_str,
+    )
+
+
+def _accuracy_record_to_response(
+    record: CalibrationRecord,
+    verifications: list[PostChangeVerification] | None = None,
+) -> PredictionAccuracyResponse:
+    score = record.accuracy_score
+    tier_str = (
+        score.accuracy_tier.value
+        if hasattr(score.accuracy_tier, "value")
+        else str(score.accuracy_tier)
+    )
+    score_time = score.computed_at
+    score_time_str = score_time.isoformat() if hasattr(score_time, "isoformat") else str(score_time)
+
+    rec_time = record.created_at
+    rec_time_str = rec_time.isoformat() if hasattr(rec_time, "isoformat") else str(rec_time)
+
+    score_resp = PredictionAccuracyScoreResponse(
+        accuracy_score_id=score.accuracy_score_id,
+        tenant_id=score.tenant_id,
+        assessment_id=score.assessment_id,
+        blast_radius_accuracy=score.blast_radius_accuracy,
+        dependency_health_accuracy=score.dependency_health_accuracy,
+        provenance_accuracy=score.provenance_accuracy,
+        stability_forecast_accuracy=score.stability_forecast_accuracy,
+        overall_accuracy_score=score.overall_accuracy_score,
+        accuracy_tier=tier_str,
+        calibration_drift=score.calibration_drift,
+        deviation_summary=score.deviation_summary,
+        key_deviations=list(score.key_deviations),
+        computed_at=score_time_str,
+    )
+
+    horizons: list[str] = []
+    is_provisional = True
+    evidence_complete = True
+    uncertainty_reasons: list[str] = []
+
+    if verifications:
+        horizons = sorted(
+            [v.horizon.value if hasattr(v.horizon, "value") else str(v.horizon) for v in verifications]
+        )
+        is_provisional = len(horizons) < 3 or any(not v.is_telemetry_complete for v in verifications)
+        evidence_complete = all(v.is_telemetry_complete for v in verifications)
+        for v in verifications:
+            for u in v.uncertainty_reasons:
+                if u not in uncertainty_reasons:
+                    uncertainty_reasons.append(u)
+    else:
+        if "FULL_MULTI_HORIZON" in score.deviation_summary:
+            is_provisional = False
+        if tier_str == "INCONCLUSIVE":
+            evidence_complete = False
+
+    evaluation_status = "PROVISIONAL" if is_provisional else "FULL_MULTI_HORIZON"
+
+    return PredictionAccuracyResponse(
+        calibration_id=record.calibration_id,
+        tenant_id=record.tenant_id,
+        assessment_id=record.assessment_id,
+        workload_name=record.workload_name,
+        environment=record.environment,
+        accuracy_tier=tier_str,
+        overall_accuracy_score=score.overall_accuracy_score,
+        blast_radius_accuracy=score.blast_radius_accuracy,
+        dependency_health_accuracy=score.dependency_health_accuracy,
+        provenance_accuracy=score.provenance_accuracy,
+        stability_forecast_accuracy=score.stability_forecast_accuracy,
+        calibration_drift=score.calibration_drift,
+        observation_horizons=horizons,
+        is_provisional=is_provisional,
+        evaluation_status=evaluation_status,
+        evidence_complete=evidence_complete,
+        uncertainty_reasons=uncertainty_reasons,
+        accuracy_score=score_resp,
+        historical_pattern_id=record.historical_pattern_id,
+        learning_record_id=record.learning_record_id,
+        operator_feedback_notes=record.operator_feedback_notes,
+        advisory_recommendation=record.advisory_recommendation,
+        advisory_disclaimer=record.advisory_disclaimer,
+        created_at=rec_time_str,
+    )
+
+
+@app.get(
+    "/api/v1/learning/assessments/{assessment_id}/verifications",
+    response_model=PostChangeVerificationListResponse,
+    tags=["learning"],
+    summary="List post-change verifications for an assessment",
+)
+def list_assessment_verifications(
+    assessment_id: str,
+    context: AuthenticatedContext = Depends(get_authenticated_context),
+):
+    """
+    List post-change verification records for an assessment strictly scoped to authenticated tenant.
+    Returns 404 if the assessment does not exist for the authenticated tenant.
+    """
+    pre_repo = get_pre_change_repository()
+    assessment = pre_repo.get_assessment(context.tenant_id, assessment_id)
+    if assessment is None:
+        raise HTTPException(
+            status_code=status.HTTP_404_NOT_FOUND,
+            detail=f"Assessment '{assessment_id}' not found",
+        )
+
+    post_repo = get_post_change_repository()
+    verifications = post_repo.list_verifications_by_assessment(context.tenant_id, assessment_id)
+    return PostChangeVerificationListResponse(
+        verifications=[_verification_to_response(v) for v in verifications],
+        count=len(verifications),
+        assessment_id=assessment_id,
+        tenant_id=context.tenant_id,
+    )
+
+
+@app.get(
+    "/api/v1/learning/assessments/{assessment_id}/accuracy",
+    response_model=PredictionAccuracyResponse,
+    tags=["learning"],
+    summary="Retrieve prediction accuracy calibration record for an assessment",
+)
+def get_assessment_accuracy(
+    assessment_id: str,
+    context: AuthenticatedContext = Depends(get_authenticated_context),
+):
+    """
+    Retrieve prediction accuracy and directional calibration drift for an assessment
+    strictly scoped to authenticated tenant.
+    Returns 404 if accuracy record does not exist for this assessment.
+    """
+    post_repo = get_post_change_repository()
+    record = post_repo.get_accuracy_record(context.tenant_id, assessment_id)
+    if record is None:
+        raise HTTPException(
+            status_code=status.HTTP_404_NOT_FOUND,
+            detail=f"Prediction accuracy record not found for assessment '{assessment_id}'",
+        )
+
+    verifications = post_repo.list_verifications_by_assessment(context.tenant_id, assessment_id)
+    return _accuracy_record_to_response(record, verifications)
+
+
+@app.get(
+    "/api/v1/learning/accuracy-records",
+    response_model=PredictionAccuracyListResponse,
+    tags=["learning"],
+    summary="List paginated prediction accuracy calibration records",
+)
+def list_accuracy_records(
+    workload: str | None = None,
+    workload_name: str | None = None,
+    environment: str | None = None,
+    accuracy_tier: str | None = None,
+    limit: int = Query(default=50, ge=1, le=100),
+    offset: int = Query(default=0, ge=0),
+    context: AuthenticatedContext = Depends(get_authenticated_context),
+):
+    """
+    List paginated prediction accuracy calibration records strictly scoped to authenticated tenant.
+    Supports deterministic pagination with bounded limit/offset and filters by workload, environment, tier.
+    """
+    target_workload = workload_name or workload
+    if accuracy_tier is not None:
+        valid_tiers = {t.value for t in PredictionAccuracyTier}
+        if accuracy_tier.upper() not in valid_tiers:
+            raise HTTPException(
+                status_code=status.HTTP_422_UNPROCESSABLE_ENTITY,
+                detail=f"Invalid accuracy_tier '{accuracy_tier}'. Allowed tiers: {sorted(valid_tiers)}",
+            )
+        accuracy_tier = accuracy_tier.upper()
+
+    post_repo = get_post_change_repository()
+    records = post_repo.list_accuracy_records(
+        tenant_id=context.tenant_id,
+        workload_name=target_workload,
+        environment=environment,
+        accuracy_tier=accuracy_tier,
+        limit=limit,
+        offset=offset,
+    )
+    total = post_repo.count_accuracy_records(
+        tenant_id=context.tenant_id,
+        workload_name=target_workload,
+        environment=environment,
+        accuracy_tier=accuracy_tier,
+    )
+
+    items = []
+    for r in records:
+        verifs = post_repo.list_verifications_by_assessment(context.tenant_id, r.assessment_id)
+        items.append(_accuracy_record_to_response(r, verifs))
+
+    return PredictionAccuracyListResponse(
+        items=items,
+        total=total,
+        limit=limit,
+        offset=offset,
+        tenant_id=context.tenant_id,
+    )
+
+
+@app.get(
+    "/api/v1/learning/verifications/{verification_id}",
+    response_model=PostChangeVerificationResponse,
+    tags=["learning"],
+    summary="Retrieve single post-change verification record",
+)
+def get_verification(
+    verification_id: str,
+    context: AuthenticatedContext = Depends(get_authenticated_context),
+):
+    """
+    Retrieve single post-change verification record by ID strictly scoped to authenticated tenant.
+    Cross-tenant IDs return 404 (authorization-safe).
+    """
+    post_repo = get_post_change_repository()
+    verification = post_repo.get_verification(context.tenant_id, verification_id)
+    if verification is None:
+        raise HTTPException(
+            status_code=status.HTTP_404_NOT_FOUND,
+            detail=f"Post-change verification record '{verification_id}' not found",
+        )
+    return _verification_to_response(verification)
+
+
+# ===========================================================================
+# M7 Phase 4 — Governed Progressive Delivery & SRE Canary Mission Control APIs
+# ===========================================================================
+
+
+def _rollout_to_response(rollout: CanaryRollout) -> CanaryRolloutResponse:
+    now = datetime.now(timezone.utc)
+    dwell_remaining = None
+    if rollout.dwell_completed_at is not None:
+        dwell_remaining = 0
+    elif rollout.stage_started_at is not None and rollout.observation_config is not None:
+        elapsed = (now - rollout.stage_started_at).total_seconds()
+        remaining = rollout.observation_config.dwell_seconds - elapsed
+        dwell_remaining = max(0, int(remaining))
+
+    return CanaryRolloutResponse(
+        rollout_id=rollout.rollout_id,
+        tenant_id=rollout.tenant_id,
+        workload_name=rollout.workload_name,
+        canary_workload_name=rollout.canary_workload_name,
+        namespace=rollout.namespace,
+        cluster=rollout.cluster,
+        environment=rollout.environment,
+        current_stage=rollout.current_stage.value,
+        current_state=rollout.current_state.value,
+        target_image=rollout.target_image,
+        stable_image=rollout.stable_image,
+        target_digest=rollout.target_digest,
+        stable_digest=rollout.stable_digest,
+        task_id=rollout.task_id,
+        assessment_id=rollout.assessment_id,
+        routing_capability=rollout.routing_capability.value,
+        routing_status=rollout.routing_status.value,
+        routing_provider=rollout.routing_provider,
+        is_approximation=rollout.is_approximation,
+        is_traffic_split_verified=rollout.is_traffic_split_verified,
+        is_capacity_approximated=rollout.is_capacity_approximated,
+        requested_weight=rollout.requested_weight,
+        verified_weight=rollout.verified_weight,
+        stage_started_at=rollout.stage_started_at.isoformat() if rollout.stage_started_at else now.isoformat(),
+        dwell_completed_at=rollout.dwell_completed_at.isoformat() if rollout.dwell_completed_at else None,
+        dwell_remaining_seconds=dwell_remaining,
+        intervention_required=rollout.intervention_required,
+        intervention_reason=rollout.intervention_reason,
+        recovery_status=rollout.recovery_status,
+        is_live_executable=False,
+        execution_status_summary="SIMULATION_SUPPORTED / LIVE_ACTUATOR_PENDING",
+        advisory_disclaimer=M7_ADVISORY_DISCLAIMER,
+        created_at=rollout.created_at.isoformat() if rollout.created_at else now.isoformat(),
+        updated_at=rollout.updated_at.isoformat() if rollout.updated_at else now.isoformat(),
+    )
+
+
+def _canary_evaluation_to_response(ev: RolloutStageEvaluation) -> CanaryEvaluationResponse:
+    diff = ev.differential
+    now = datetime.now(timezone.utc)
+    return CanaryEvaluationResponse(
+        evaluation_id=ev.evaluation_id,
+        rollout_id=ev.rollout_id,
+        tenant_id=ev.tenant_id,
+        stage=ev.stage.value,
+        stage_number=ev.stage_number,
+        decision=ev.decision.value,
+        decision_reason=ev.decision_reason,
+        baseline_error_rate=diff.baseline_error_rate,
+        canary_error_rate=diff.canary_error_rate,
+        error_rate_delta_pp=diff.error_rate_delta_pp,
+        baseline_p95_latency=diff.baseline_p95_latency,
+        canary_p95_latency=diff.canary_p95_latency,
+        latency_p95_relative_increase=diff.latency_p95_relative_increase,
+        canary_crashloops=diff.canary_crashloops,
+        canary_restarts=diff.canary_restarts,
+        sample_count=diff.sample_count,
+        min_samples_required=diff.min_samples_required,
+        is_sufficient=diff.is_sufficient,
+        is_fresh=diff.is_fresh,
+        is_comparable=diff.is_comparable,
+        is_stale=diff.is_stale,
+        is_unknown=diff.is_unknown,
+        evaluated_at=ev.evaluated_at.isoformat() if ev.evaluated_at else now.isoformat(),
+    )
+
+
+def _canary_transition_to_response(tr: RolloutStateTransition) -> CanaryTransitionResponse:
+    now = datetime.now(timezone.utc)
+    from_val = tr.from_state.value if hasattr(tr.from_state, "value") else str(tr.from_state)
+    to_val = tr.to_state.value if hasattr(tr.to_state, "value") else str(tr.to_state)
+    return CanaryTransitionResponse(
+        transition_id=tr.transition_id,
+        rollout_id=tr.rollout_id,
+        tenant_id=tr.tenant_id,
+        from_state=from_val,
+        to_state=to_val,
+        reason=tr.reason,
+        operator_id=tr.operator_id,
+        transitioned_at=tr.transitioned_at.isoformat() if tr.transitioned_at else now.isoformat(),
+    )
+
+
+@app.post(
+    "/api/v1/canary/rollouts",
+    response_model=CanaryRolloutResponse,
+    status_code=status.HTTP_201_CREATED,
+    tags=["canary"],
+    summary="Create and initialize a new progressive delivery canary rollout",
+)
+def create_canary_rollout(
+    request: CanaryRolloutCreateRequest,
+    context: AuthenticatedContext = Depends(get_authenticated_context),
+    coordinator=Depends(get_canary_coordinator),
+    repo=Depends(get_canary_repository),
+):
+    """
+    Create a new progressive delivery canary rollout aggregate strictly scoped to the authenticated tenant.
+    Initializes stage 1 (10%), resolves routing capabilities, persists aggregate, and durably enqueues observation.
+    Returns 409 if an active non-terminal rollout already exists for the workload.
+    """
+    existing = repo.list_rollouts(context.tenant_id, workload_name=request.workload_name)
+    active = [r for r in existing if not r.current_state.is_terminal]
+    if active:
+        raise HTTPException(
+            status_code=status.HTTP_409_CONFLICT,
+            detail=(
+                f"An active canary rollout '{active[0].rollout_id}' already exists for workload '{request.workload_name}' "
+                f"in state '{active[0].current_state.value}'. Only one active rollout is permitted per workload."
+            ),
+        )
+
+    obs_config = ObservationWindowConfig(
+        environment=request.environment,
+        dwell_seconds=request.dwell_seconds,
+        min_samples=request.min_samples,
+        max_observation_seconds=request.max_observation_seconds,
+        freshness_threshold_seconds=request.freshness_threshold_seconds,
+    )
+
+    try:
+        rollout = coordinator.create_rollout(
+            tenant_id=context.tenant_id,
+            workload_name=request.workload_name,
+            target_image=request.target_image,
+            stable_image=request.stable_image,
+            namespace=request.namespace,
+            cluster=request.cluster,
+            environment=request.environment,
+            canary_workload_name=request.canary_workload_name,
+            task_id=request.task_id,
+            assessment_id=request.assessment_id,
+            observation_config=obs_config,
+            target_digest=request.target_digest,
+            stable_digest=request.stable_digest,
+            idempotency_key=request.idempotency_key,
+            operator_id=context.user_id,
+        )
+        return _rollout_to_response(rollout)
+    except ConflictingIdempotencyKeyError as err:
+        raise HTTPException(
+            status_code=status.HTTP_409_CONFLICT,
+            detail=str(err),
+        ) from err
+    except Exception as exc:
+        logger.error("Failed to create canary rollout: %s", exc)
+        raise HTTPException(
+            status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
+            detail=f"Failed to create canary rollout: {exc}",
+        ) from exc
+
+
+@app.get(
+    "/api/v1/canary/rollouts",
+    response_model=CanaryRolloutListResponse,
+    tags=["canary"],
+    summary="List tenant-authorized canary rollouts with bounded pagination",
+)
+def list_canary_rollouts(
+    workload: str | None = None,
+    workload_name: str | None = None,
+    state: str | None = None,
+    limit: int = Query(default=50, ge=1, le=100),
+    offset: int = Query(default=0, ge=0),
+    context: AuthenticatedContext = Depends(get_authenticated_context),
+    repo=Depends(get_canary_repository),
+):
+    """
+    List progressive delivery rollouts strictly scoped to the authenticated tenant.
+    Supports bounded pagination and optional filtering by workload and state.
+    """
+    target_workload = workload_name or workload
+    filter_state = None
+    if state is not None:
+        try:
+            filter_state = RolloutState(state)
+        except ValueError:
+            valid_states = [s.value for s in RolloutState]
+            raise HTTPException(
+                status_code=status.HTTP_422_UNPROCESSABLE_ENTITY,
+                detail=f"Invalid state '{state}'. Allowed states: {valid_states}",
+            )
+
+    rollouts = repo.list_rollouts(
+        tenant_id=context.tenant_id,
+        workload_name=target_workload,
+        state=filter_state,
+        limit=limit,
+        offset=offset,
+    )
+
+    return CanaryRolloutListResponse(
+        items=[_rollout_to_response(r) for r in rollouts],
+        total=len(rollouts),
+        limit=limit,
+        offset=offset,
+        tenant_id=context.tenant_id,
+    )
+
+
+@app.get(
+    "/api/v1/canary/rollouts/{rollout_id}",
+    response_model=CanaryRolloutResponse,
+    tags=["canary"],
+    summary="Retrieve canary rollout state and current evidence",
+)
+def get_canary_rollout(
+    rollout_id: str,
+    context: AuthenticatedContext = Depends(get_authenticated_context),
+    repo=Depends(get_canary_repository),
+):
+    """
+    Retrieve single canary rollout record by ID strictly scoped to authenticated tenant.
+    Returns 404 for nonexistent or cross-tenant IDs without revealing existence.
+    """
+    rollout = repo.get_rollout(rollout_id, context.tenant_id)
+    if rollout is None:
+        raise HTTPException(
+            status_code=status.HTTP_404_NOT_FOUND,
+            detail=f"Canary rollout '{rollout_id}' not found",
+        )
+    return _rollout_to_response(rollout)
+
+
+@app.post(
+    "/api/v1/canary/rollouts/{rollout_id}/advance",
+    response_model=CanaryOperationResponse,
+    tags=["canary"],
+    summary="Request governed progression to the next rollout stage",
+)
+def advance_canary_rollout(
+    rollout_id: str,
+    request: CanaryAdvanceRequest = CanaryAdvanceRequest(),
+    context: AuthenticatedContext = Depends(get_authenticated_context),
+    coordinator=Depends(get_canary_coordinator),
+    repo=Depends(get_canary_repository),
+):
+    """
+    Advance a rollout to the next stage (e.g. 10% -> 25%, 25% -> 50%, 50% -> 100%).
+    Strictly blocked unless all progression guards are satisfied and state is ELIGIBLE_PROGRESSION.
+    Returns 409 Conflict if dwell time is active or evaluation has not authorized progression.
+    """
+    rollout = repo.get_rollout(rollout_id, context.tenant_id)
+    if rollout is None:
+        raise HTTPException(
+            status_code=status.HTTP_404_NOT_FOUND,
+            detail=f"Canary rollout '{rollout_id}' not found",
+        )
+
+    if rollout.current_state != RolloutState.ELIGIBLE_PROGRESSION:
+        raise HTTPException(
+            status_code=status.HTTP_409_CONFLICT,
+            detail=(
+                f"Cannot advance rollout '{rollout_id}': current state is '{rollout.current_state.value}'. "
+                "Progression requires ELIGIBLE_PROGRESSION state (dwell time elapsed and comparative telemetry passing)."
+            ),
+        )
+
+    try:
+        updated = coordinator.advance_stage(rollout, operator_id=context.user_id)
+        return CanaryOperationResponse(
+            rollout_id=updated.rollout_id,
+            tenant_id=context.tenant_id,
+            operation="advance",
+            status="ACCEPTED",
+            message=f"Rollout advanced to {updated.current_stage.value} ({updated.current_state.value}).",
+            rollout=_rollout_to_response(updated),
+        )
+    except RolloutPreconditionError as err:
+        raise HTTPException(
+            status_code=status.HTTP_409_CONFLICT,
+            detail=str(err),
+        ) from err
+    except RolloutIllegalTransitionError as err:
+        raise HTTPException(
+            status_code=status.HTTP_409_CONFLICT,
+            detail=str(err),
+        ) from err
+
+
+@app.post(
+    "/api/v1/canary/rollouts/{rollout_id}/pause",
+    response_model=CanaryOperationResponse,
+    tags=["canary"],
+    summary="Pause active observation cycle for a canary rollout",
+)
+def pause_canary_rollout(
+    rollout_id: str,
+    request: CanaryPauseRequest = CanaryPauseRequest(),
+    context: AuthenticatedContext = Depends(get_authenticated_context),
+    coordinator=Depends(get_canary_coordinator),
+    repo=Depends(get_canary_repository),
+):
+    """
+    Pause telemetry observation for an active canary rollout.
+    Rollout enters PAUSED_COLLECTING state.
+    Returns 409 if rollout is already in a terminal state.
+    """
+    rollout = repo.get_rollout(rollout_id, context.tenant_id)
+    if rollout is None:
+        raise HTTPException(
+            status_code=status.HTTP_404_NOT_FOUND,
+            detail=f"Canary rollout '{rollout_id}' not found",
+        )
+
+    if rollout.current_state.is_terminal:
+        raise HTTPException(
+            status_code=status.HTTP_409_CONFLICT,
+            detail=f"Cannot pause rollout '{rollout_id}': already in terminal state '{rollout.current_state.value}'.",
+        )
+
+    try:
+        updated = coordinator.pause_rollout(
+            rollout,
+            reason=request.reason,
+            idempotency_key=request.idempotency_key,
+            operator_id=context.user_id,
+        )
+        return CanaryOperationResponse(
+            rollout_id=updated.rollout_id,
+            tenant_id=context.tenant_id,
+            operation="pause",
+            status="COMPLETED",
+            message=f"Rollout observation paused in state '{updated.current_state.value}'.",
+            rollout=_rollout_to_response(updated),
+        )
+    except RolloutIllegalTransitionError as err:
+        raise HTTPException(
+            status_code=status.HTTP_409_CONFLICT,
+            detail=str(err),
+        ) from err
+
+
+@app.post(
+    "/api/v1/canary/rollouts/{rollout_id}/resume",
+    response_model=CanaryOperationResponse,
+    tags=["canary"],
+    summary="Resume paused observation cycle for a canary rollout",
+)
+def resume_canary_rollout(
+    rollout_id: str,
+    request: CanaryResumeRequest = CanaryResumeRequest(),
+    context: AuthenticatedContext = Depends(get_authenticated_context),
+    coordinator=Depends(get_canary_coordinator),
+    repo=Depends(get_canary_repository),
+):
+    """
+    Resume telemetry observation from PAUSED_COLLECTING.
+    Rollout re-enters STAGE_OBSERVING and schedules observation.
+    """
+    rollout = repo.get_rollout(rollout_id, context.tenant_id)
+    if rollout is None:
+        raise HTTPException(
+            status_code=status.HTTP_404_NOT_FOUND,
+            detail=f"Canary rollout '{rollout_id}' not found",
+        )
+
+    if rollout.current_state != RolloutState.PAUSED_COLLECTING:
+        raise HTTPException(
+            status_code=status.HTTP_409_CONFLICT,
+            detail=f"Cannot resume rollout '{rollout_id}': current state is '{rollout.current_state.value}', but must be 'PAUSED_COLLECTING'.",
+        )
+
+    try:
+        updated = coordinator.resume_rollout(
+            rollout,
+            reason=request.reason,
+            idempotency_key=request.idempotency_key,
+            operator_id=context.user_id,
+        )
+        return CanaryOperationResponse(
+            rollout_id=updated.rollout_id,
+            tenant_id=context.tenant_id,
+            operation="resume",
+            status="ACCEPTED",
+            message=f"Rollout observation resumed in state '{updated.current_state.value}'.",
+            rollout=_rollout_to_response(updated),
+        )
+    except RolloutPreconditionError as err:
+        raise HTTPException(
+            status_code=status.HTTP_409_CONFLICT,
+            detail=str(err),
+        ) from err
+
+
+@app.post(
+    "/api/v1/canary/rollouts/{rollout_id}/abort",
+    response_model=CanaryOperationResponse,
+    tags=["canary"],
+    summary="Request governed abort and recovery for a canary rollout",
+)
+def abort_canary_rollout(
+    rollout_id: str,
+    request: CanaryAbortRequest = CanaryAbortRequest(),
+    context: AuthenticatedContext = Depends(get_authenticated_context),
+    coordinator=Depends(get_canary_coordinator),
+    repo=Depends(get_canary_repository),
+):
+    """
+    Initiate governed abort and recovery workflow for a canary rollout.
+    Rollout enters ABORT_INITIATED state and durably enqueues a CRITICAL recovery job.
+    Does not manufacture successful recovery until the 5-step recovery sequence completes.
+    """
+    rollout = repo.get_rollout(rollout_id, context.tenant_id)
+    if rollout is None:
+        raise HTTPException(
+            status_code=status.HTTP_404_NOT_FOUND,
+            detail=f"Canary rollout '{rollout_id}' not found",
+        )
+
+    if rollout.current_state == RolloutState.COMPLETED:
+        raise HTTPException(
+            status_code=status.HTTP_409_CONFLICT,
+            detail=f"Cannot abort rollout '{rollout_id}': rollout has already completed successfully.",
+        )
+
+    try:
+        updated = coordinator.abort_rollout(
+            rollout,
+            reason=request.reason,
+            idempotency_key=request.idempotency_key,
+            operator_id=context.user_id,
+        )
+        return CanaryOperationResponse(
+            rollout_id=updated.rollout_id,
+            tenant_id=context.tenant_id,
+            operation="abort",
+            status="RECOVERY_QUEUED",
+            message="Governed recovery workflow initiated and durably enqueued.",
+            rollout=_rollout_to_response(updated),
+        )
+    except RolloutIllegalTransitionError as err:
+        raise HTTPException(
+            status_code=status.HTTP_409_CONFLICT,
+            detail=str(err),
+        ) from err
+
+
+@app.get(
+    "/api/v1/canary/rollouts/{rollout_id}/evaluations",
+    response_model=CanaryEvaluationListResponse,
+    tags=["canary"],
+    summary="List telemetry stage evaluation snapshots for a rollout",
+)
+def list_canary_evaluations(
+    rollout_id: str,
+    stage: str | None = None,
+    context: AuthenticatedContext = Depends(get_authenticated_context),
+    repo=Depends(get_canary_repository),
+):
+    """
+    Retrieve telemetry stage evaluation snapshots for a rollout strictly scoped to authenticated tenant.
+    Cross-tenant requests return 404.
+    """
+    rollout = repo.get_rollout(rollout_id, context.tenant_id)
+    if rollout is None:
+        raise HTTPException(
+            status_code=status.HTTP_404_NOT_FOUND,
+            detail=f"Canary rollout '{rollout_id}' not found",
+        )
+
+    filter_stage = None
+    if stage is not None:
+        try:
+            filter_stage = RolloutStage(stage)
+        except ValueError:
+            valid_stages = [s.value for s in RolloutStage]
+            raise HTTPException(
+                status_code=status.HTTP_422_UNPROCESSABLE_ENTITY,
+                detail=f"Invalid stage '{stage}'. Allowed stages: {valid_stages}",
+            )
+
+    evaluations = repo.list_evaluations(rollout_id, context.tenant_id, stage=filter_stage)
+    return CanaryEvaluationListResponse(
+        items=[_canary_evaluation_to_response(e) for e in evaluations],
+        count=len(evaluations),
+        rollout_id=rollout_id,
+        tenant_id=context.tenant_id,
+    )
+
+
+@app.get(
+    "/api/v1/canary/rollouts/{rollout_id}/transitions",
+    response_model=CanaryTransitionListResponse,
+    tags=["canary"],
+    summary="List immutable state transition audit history for a rollout",
+)
+def list_canary_transitions(
+    rollout_id: str,
+    context: AuthenticatedContext = Depends(get_authenticated_context),
+    repo=Depends(get_canary_repository),
+):
+    """
+    Retrieve immutable state transition audit records for a rollout strictly scoped to authenticated tenant.
+    Cross-tenant requests return 404.
+    """
+    rollout = repo.get_rollout(rollout_id, context.tenant_id)
+    if rollout is None:
+        raise HTTPException(
+            status_code=status.HTTP_404_NOT_FOUND,
+            detail=f"Canary rollout '{rollout_id}' not found",
+        )
+
+    transitions = repo.list_transitions(rollout_id, context.tenant_id)
+    return CanaryTransitionListResponse(
+        items=[_canary_transition_to_response(t) for t in transitions],
+        count=len(transitions),
+        rollout_id=rollout_id,
+        tenant_id=context.tenant_id,
+    )

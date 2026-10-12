@@ -273,6 +273,53 @@ class SelfHealingService:
             incident.metadata = inc_meta
             self._incident_repo.update(incident)
 
+            # M4 Phase 2: Record timeline, outcomes, and finalize organizational learning record
+            try:
+                from jarvis.domain.memory import IncidentTimelineEventType
+                from jarvis.memory.learning import get_post_incident_learning_service
+                from jarvis.memory.outcomes import get_remediation_outcome_service
+                from jarvis.memory.timeline import get_timeline_service
+
+                elapsed = max(0.0, (now - observation.started_at).total_seconds())
+
+                # 1. Update outcome record
+                outcomes_svc = get_remediation_outcome_service()
+                outcomes_svc.record_verification_result(
+                    tenant_id=tenant_id,
+                    proposal_id=observation.proposal_id,
+                    verification_status="RECOVERED",
+                    verification_result={"signals_verified": eval_result.signals_verified},
+                    rollback_occurred=False,
+                    recovery_duration_seconds=elapsed,
+                )
+
+                # 2. Record timeline resolution event
+                timeline = get_timeline_service()
+                timeline.record_event(
+                    tenant_id=tenant_id,
+                    incident_id=incident_id,
+                    event_type=IncidentTimelineEventType.INCIDENT_RESOLVED,
+                    source="self_healing_service",
+                    task_id=observation.task_id,
+                    proposal_id=observation.proposal_id,
+                    payload={
+                        "recovery_status": "RECOVERED",
+                        "recovery_duration_seconds": elapsed,
+                        "summary": eval_result.summary,
+                    },
+                )
+
+                # 3. Finalize post-incident learning record
+                latest_rca = self._rca_repo.get_latest_for_incident(tenant_id, incident_id)
+                learning_svc = get_post_incident_learning_service()
+                learning_svc.finalize_learning_record(
+                    incident=incident,
+                    rca_analysis=latest_rca,
+                    recovery_duration_seconds=elapsed,
+                )
+            except Exception as _mem_exc:
+                logger.warning("Could not finalize organizational memory on resolution: %s", _mem_exc)
+
             logger.info("INCIDENT_RESOLVED_AFTER_SUSTAINED_RECOVERY: incident=%s tenant=%s", incident_id, tenant_id)
             return updated_obs or observation, eval_result
 

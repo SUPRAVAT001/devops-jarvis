@@ -60,13 +60,14 @@ class ProviderCapabilities(BaseModel):
     def is_action_supported(self, action_type: str) -> bool:
         """Verify if a specific action type is supported by these capabilities."""
         norm_type = action_type.lower()
-        if "deploy" in norm_type:
+        if "deploy" in norm_type or "promote" in norm_type or "route" in norm_type or "routing" in norm_type:
             return self.supports_deployment
-        if "rollback" in norm_type:
+        if "rollback" in norm_type or "abort" in norm_type:
             return self.supports_rollback
         if "scale" in norm_type:
             return self.supports_scale
         return False
+
 
 
 class ClusterHealthCheckResult(BaseModel):

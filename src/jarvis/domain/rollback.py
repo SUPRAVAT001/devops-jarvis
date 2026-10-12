@@ -24,3 +24,29 @@ class RollbackState(BaseModel):
         default=None,
         description="JSON-compatible pre-execution Deployment snapshot.",
     )
+
+    canary_existed: bool = Field(
+        default=False,
+        description="Whether the canary workload existed before execution.",
+    )
+
+    canary_deployment: dict[str, Any] | None = Field(
+        default=None,
+        description="JSON-compatible pre-execution canary Deployment snapshot.",
+    )
+
+    routing_existed: bool = Field(
+        default=False,
+        description="Whether the routing configuration existed before execution.",
+    )
+
+    ingress: dict[str, Any] | None = Field(
+        default=None,
+        description="JSON-compatible pre-execution Ingress snapshot.",
+    )
+
+    target_weight: float | None = Field(
+        default=None,
+        description="Previous applied canary traffic weight percentage.",
+    )
+

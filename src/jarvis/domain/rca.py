@@ -62,6 +62,78 @@ class RemediationStatus(StrEnum):
     EXPIRED = "expired"
 
 
+class EvidenceSourceType(StrEnum):
+    """Authoritative taxonomy of evidence sources feeding RCA reasoning."""
+
+    OPERATIONAL_EVENT = "operational_event"
+    CHANGE_RECORD = "change_record"
+    HEALTH_FINDING = "health_finding"
+    DRIFT_FINDING = "drift_finding"
+    TOPOLOGY_RELATION = "topology_relation"
+    HISTORICAL_INCIDENT = "historical_incident"
+    REMEDIATION_OUTCOME = "remediation_outcome"
+
+
+class EvidenceQuality(StrEnum):
+    """Confidence and provenance tier for an evidence item."""
+
+    VERIFIED_FACT = "VERIFIED_FACT"
+    DERIVED_SIGNAL = "DERIVED_SIGNAL"
+    TEMPORAL_CORRELATION = "TEMPORAL_CORRELATION"
+    HISTORICAL_ADVISORY = "HISTORICAL_ADVISORY"
+    STALE = "STALE"
+    PARTIAL = "PARTIAL"
+
+
+class EvidenceConflict(BaseModel):
+    """
+    Explicit representation of conflicting or inconsistent platform facts.
+
+    CRITICAL INVARIANT:
+    The system must NOT silently resolve contradictions.
+    Contradictions are preserved explicitly so operators and diagnostic
+    reasoning evaluate both facts under uncertainty.
+    """
+
+    model_config = ConfigDict(extra="forbid")
+
+    conflict_id: str = Field(
+        default_factory=lambda: str(uuid4()),
+        description="Unique identifier for this observed conflict.",
+    )
+    subject_resource: str = Field(
+        ...,
+        description="Target infrastructure resource where conflict was detected.",
+    )
+    dimension: str = Field(
+        ...,
+        description="Dimension of inconsistency (e.g. image, replicas, configuration, health).",
+    )
+    fact_a: str = Field(
+        ...,
+        description="First observed platform fact.",
+    )
+    fact_b: str = Field(
+        ...,
+        description="Second, contradictory observed platform fact.",
+    )
+    description: str = Field(
+        ...,
+        description="Explainable description of the conflict.",
+    )
+    detected_at: datetime = Field(
+        default_factory=lambda: datetime.now(timezone.utc),
+        description="Timestamp when the conflict was identified.",
+    )
+
+    @field_validator("detected_at")
+    @classmethod
+    def ensure_utc(cls, v: datetime) -> datetime:
+        if v.tzinfo is None:
+            return v.replace(tzinfo=timezone.utc)
+        return v.astimezone(timezone.utc)
+
+
 class EvidenceReference(BaseModel):
     """
     Direct pointer to an underlying operational event supporting or refuting a hypothesis.
@@ -96,10 +168,89 @@ class EvidenceReference(BaseModel):
         le=1.0,
         description="Relative strength/weight of this evidence item (0.0 to 1.0).",
     )
+    source_type: str = Field(
+        default="operational_event",
+        description="Originating evidence category.",
+    )
+    relevance_reason: str = Field(
+        default="",
+        description="Deterministic justification for why this evidence was selected.",
+    )
+    quality: str = Field(
+        default="VERIFIED_FACT",
+        description="Evidence quality / confidence classification.",
+    )
 
     @field_validator("timestamp")
     @classmethod
     def ensure_utc_timestamp(cls, v: datetime) -> datetime:
+        if v.tzinfo is None:
+            return v.replace(tzinfo=timezone.utc)
+        return v.astimezone(timezone.utc)
+
+
+class RCAEvidenceItem(BaseModel):
+    """
+    A typed, structured evidence item selected deterministically for RCA reasoning.
+
+    Preserves source provenance, relevance reason, quality tier, and conflict links.
+    """
+
+    model_config = ConfigDict(extra="forbid")
+
+    evidence_id: str = Field(
+        ...,
+        description="Unique identifier for this structured evidence item.",
+    )
+    source_type: EvidenceSourceType = Field(
+        ...,
+        description="Originating source type of this evidence.",
+    )
+    source_id: str = Field(
+        ...,
+        description="ID in originating system (event_id, change_id, finding_id, etc.).",
+    )
+    timestamp: datetime | None = Field(
+        default=None,
+        description="Timestamp associated with this evidence item, if applicable.",
+    )
+    relevance_score: float = Field(
+        default=1.0,
+        ge=0.0,
+        le=1.0,
+        description="Deterministic relevance score (0.0 to 1.0).",
+    )
+    relevance_reason: str = Field(
+        ...,
+        description="Explainable, non-causal reason why this item was selected.",
+    )
+    summary: str = Field(
+        ...,
+        min_length=1,
+        description="Concise, sanitized summary of the evidence.",
+    )
+    details: dict[str, Any] = Field(
+        default_factory=dict,
+        description="Sanitized structured details (credentials strictly excluded).",
+    )
+    quality: EvidenceQuality = Field(
+        default=EvidenceQuality.VERIFIED_FACT,
+        description="Quality and provenance tier.",
+    )
+    is_conflicting: bool = Field(
+        default=False,
+        description="True if this evidence contradicts another observed fact.",
+    )
+    conflict_id: str | None = Field(
+        default=None,
+        description="Linked EvidenceConflict ID if conflicting.",
+    )
+
+    @field_validator("timestamp")
+    @classmethod
+    def ensure_utc_opt(cls, v: datetime | None) -> datetime | None:
+        if v is None:
+            return None
         if v.tzinfo is None:
             return v.replace(tzinfo=timezone.utc)
         return v.astimezone(timezone.utc)
@@ -155,6 +306,26 @@ class DiagnosticHypothesis(BaseModel):
     reasoning_summary: str = Field(
         default="",
         description="Summary of chain-of-thought or rule-based deduction.",
+    )
+    uncertainty: str | None = Field(
+        default=None,
+        description="Explicit documentation of diagnostic uncertainty for this hypothesis.",
+    )
+    missing_evidence: list[str] = Field(
+        default_factory=list,
+        description="Explicit missing signals that would help prove or disprove this hypothesis.",
+    )
+    recommended_next_evidence: list[str] = Field(
+        default_factory=list,
+        description="Recommended diagnostic observations to distinguish hypotheses.",
+    )
+    historical_support: str | None = Field(
+        default=None,
+        description="Advisory note on historical incident similarities supporting this hypothesis.",
+    )
+    historical_conflict: str | None = Field(
+        default=None,
+        description="Advisory note on historical precedent contradicting this hypothesis.",
     )
 
 

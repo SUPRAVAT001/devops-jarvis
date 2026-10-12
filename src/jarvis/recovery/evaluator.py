@@ -342,3 +342,183 @@ class RecoveryEvaluator:
             summary=f"Workload healthy; observation active ({int(elapsed_seconds)}s elapsed, {int(remaining_seconds)}s remaining).",
             evaluated_at=now,
         )
+
+    def verify_dependencies(
+        self,
+        tenant_id: str,
+        target_workload: str,
+        namespace: str,
+        *,
+        dependency_context: Any | None = None,
+        action_id: str | None = None,
+        correlation_id: str | None = None,
+        current_time: datetime | None = None,
+    ) -> Any:
+        """
+        Evaluate post-execution health of target workload, upstream dependencies,
+        and downstream dependents to detect unexpected degradation.
+
+        INVARIANT:
+        If dependency health cannot be observed, return UNKNOWN.
+        Unavailable telemetry is NEVER interpreted as HEALTHY.
+        """
+        from jarvis.domain.dependency_safety import (
+            DependencyHealthStatus,
+            DependencyVerificationResult,
+        )
+        from jarvis.domain.graph import NodeType
+
+        now = current_time or datetime.now(timezone.utc)
+        if now.tzinfo is None:
+            now = now.replace(tzinfo=timezone.utc)
+
+        checker = self._workload_checker or self._default_k8s_workload_checker
+
+        # 1. Target health check
+        target_state = checker(target_workload, namespace)
+        evidence = [{"resource": target_workload, "type": "target", "state": target_state}]
+
+        if not target_state.get("exists", False):
+            if "error" in target_state:
+                target_status = DependencyHealthStatus.UNKNOWN
+            else:
+                target_status = DependencyHealthStatus.UNHEALTHY
+        elif target_state.get("healthy", False):
+            target_status = DependencyHealthStatus.HEALTHY
+        else:
+            target_status = DependencyHealthStatus.DEGRADED
+
+        # If no dependency context, verify target alone
+        if dependency_context is None:
+            passed = target_status == DependencyHealthStatus.HEALTHY
+            failures = [] if passed else [f"Target workload '{target_workload}' is not healthy post-execution."]
+            return DependencyVerificationResult(
+                tenant_id=tenant_id,
+                action_id=action_id,
+                passed=passed,
+                target_status=target_status,
+                upstream_status=DependencyHealthStatus.HEALTHY,
+                downstream_status=DependencyHealthStatus.HEALTHY,
+                unexpected_degradation=False,
+                verification_failures=failures,
+                evidence=evidence,
+                timestamp=now,
+                correlation_id=correlation_id,
+            )
+
+        unexpected_degradation = False
+        failures: list[str] = []
+
+        # 2. Upstream dependency check
+        upstream_statuses: list[DependencyHealthStatus] = []
+        for ref in (
+            dependency_context.direct_upstream_dependencies
+            + dependency_context.transitive_upstream_dependencies
+        ):
+            if ref.node_type == NodeType.WORKLOAD:
+                st = checker(ref.name, ref.namespace or namespace)
+                evidence.append({"resource": ref.name, "type": "upstream", "state": st})
+                if not st.get("exists", False):
+                    st_status = DependencyHealthStatus.UNKNOWN if "error" in st else DependencyHealthStatus.UNHEALTHY
+                elif st.get("healthy", False):
+                    st_status = DependencyHealthStatus.HEALTHY
+                else:
+                    st_status = DependencyHealthStatus.DEGRADED
+                upstream_statuses.append(st_status)
+                if ref.health_status == DependencyHealthStatus.HEALTHY and st_status in (
+                    DependencyHealthStatus.DEGRADED,
+                    DependencyHealthStatus.UNHEALTHY,
+                ):
+                    unexpected_degradation = True
+                    failures.append(f"Upstream dependency '{ref.name}' unexpectedly degraded post-execution.")
+            else:
+                upstream_statuses.append(ref.health_status)
+
+        upstream_status = (
+            self._aggregate_statuses(upstream_statuses)
+            if upstream_statuses
+            else DependencyHealthStatus.HEALTHY
+        )
+
+        # 3. Downstream dependent check & unexpected degradation detection
+        downstream_statuses: list[DependencyHealthStatus] = []
+
+        for ref in (
+            dependency_context.direct_downstream_dependents
+            + dependency_context.transitive_downstream_dependents
+        ):
+            if ref.node_type == NodeType.WORKLOAD:
+                st = checker(ref.name, ref.namespace or namespace)
+                evidence.append({"resource": ref.name, "type": "downstream", "state": st})
+                if not st.get("exists", False):
+                    st_status = DependencyHealthStatus.UNKNOWN if "error" in st else DependencyHealthStatus.UNHEALTHY
+                elif st.get("healthy", False):
+                    st_status = DependencyHealthStatus.HEALTHY
+                else:
+                    st_status = DependencyHealthStatus.DEGRADED
+            else:
+                st_status = ref.health_status
+
+            downstream_statuses.append(st_status)
+
+            # Check unexpected degradation: was HEALTHY before execution, now DEGRADED or UNHEALTHY
+            if ref.health_status == DependencyHealthStatus.HEALTHY and st_status in (
+                DependencyHealthStatus.DEGRADED,
+                DependencyHealthStatus.UNHEALTHY,
+            ):
+                unexpected_degradation = True
+                failures.append(f"Unexpected degradation: downstream dependent '{ref.name}' degraded post-execution.")
+
+        downstream_status = (
+            self._aggregate_statuses(downstream_statuses)
+            if downstream_statuses
+            else DependencyHealthStatus.HEALTHY
+        )
+
+        # 4. Failures list
+        if target_status != DependencyHealthStatus.HEALTHY:
+            failures.append(f"Target workload '{target_workload}' is not healthy post-execution ({target_status.value}).")
+        if (
+            isinstance(dependency_context.critical_dependency_health, dict)
+            and any(v == DependencyHealthStatus.HEALTHY for v in dependency_context.critical_dependency_health.values())
+            and upstream_status in (DependencyHealthStatus.DEGRADED, DependencyHealthStatus.UNHEALTHY)
+        ):
+            if not any("upstream dependency" in f.lower() for f in failures):
+                failures.append("Critical upstream dependency degraded post-execution.")
+
+        passed = (
+            target_status == DependencyHealthStatus.HEALTHY
+            and not unexpected_degradation
+            and target_status != DependencyHealthStatus.UNKNOWN
+            and len(failures) == 0
+        )
+
+        return DependencyVerificationResult(
+            tenant_id=tenant_id,
+            action_id=action_id,
+            passed=passed,
+            target_status=target_status,
+            upstream_status=upstream_status,
+            downstream_status=downstream_status,
+            unexpected_degradation=unexpected_degradation,
+            verification_failures=failures,
+            evidence=evidence,
+            timestamp=now,
+            correlation_id=correlation_id,
+        )
+
+    @staticmethod
+    def _aggregate_statuses(statuses: list[Any]) -> Any:
+        from jarvis.domain.dependency_safety import DependencyHealthStatus
+
+        if not statuses:
+            return DependencyHealthStatus.HEALTHY
+        if DependencyHealthStatus.UNHEALTHY in statuses:
+            return DependencyHealthStatus.UNHEALTHY
+        if DependencyHealthStatus.DEGRADED in statuses:
+            return DependencyHealthStatus.DEGRADED
+        if DependencyHealthStatus.STALE in statuses:
+            return DependencyHealthStatus.STALE
+        if DependencyHealthStatus.UNKNOWN in statuses:
+            return DependencyHealthStatus.UNKNOWN
+        return DependencyHealthStatus.HEALTHY

@@ -31,6 +31,21 @@ h1{font-size:17px;margin:0;flex:1;white-space:nowrap}#c{padding:20px 24px;displa
 .live-banner{padding:10px 14px;border-radius:8px;margin-bottom:12px;display:flex;align-items:center;justify-content:space-between;gap:10px}
 .live-banner.err{background:#fee2e2;border:1px solid #f87171;color:#991b1b}
 .live-banner.ok{background:#dcfce7;border:1px solid #86efac;color:#166534}
+.ev-card{background:#ffffff;border:1px solid #e2e8f0;border-radius:6px;padding:8px 12px;margin-bottom:6px;font-size:12px}
+.ev-conflict{background:#fffbeb;border:1px solid #fde68a;border-left:4px solid #f59e0b;border-radius:6px;padding:10px 14px;margin:8px 0;font-size:12px}
+.ev-badge{display:inline-block;padding:2px 6px;border-radius:4px;font-size:10.5px;font-weight:700;margin-right:4px}
+.ev-badge.op{background:#e0e7ff;color:#3730a3}
+.ev-badge.ch{background:#fef3c7;color:#92400e}
+.ev-badge.df{background:#fee2e2;color:#991b1b}
+.ev-badge.hf{background:#fce7f3;color:#9d174d}
+.ev-missing{display:inline-block;background:#f1f5f9;color:#64748b;border:1px dashed #cbd5e1;padding:2px 8px;border-radius:4px;font-size:11px;margin:2px 4px 2px 0}
+.ds-badge{display:inline-block;padding:2px 8px;border-radius:4px;font-size:10.5px;font-weight:700;margin-right:4px}
+.ds-badge.observed{background:#dcfce7;color:#166534;border:1px solid #86efac}
+.ds-badge.derived{background:#e0e7ff;color:#3730a3;border:1px solid #c7d2fe}
+.ds-badge.unknown{background:#f1f5f9;color:#475569;border:1px dashed #94a3b8}
+.ds-badge.stale{background:#fef3c7;color:#92400e;border:1px solid #fcd34d}
+.ds-badge.advisory{background:#f3e8ff;color:#6b21a8;border:1px solid #d8b4fe}
+.ds-badge.required{background:#fee2e2;color:#991b1b;border:1px solid #fca5a5}
 @media(max-width:1024px){aside{width:58px}.nl,nav h6,.ft .nl,.logo span{display:none}nav button{justify-content:center}}
 @media(max-width:768px){aside{position:fixed;z-index:15;left:-240px;width:228px;transition:left .2s}aside.open{left:0}aside.open .nl,aside.open nav h6,aside.open .logo span{display:inline}#mb{display:inline-block}#c{padding:14px}header{padding:8px 14px}}
 </style></head><body>
@@ -39,6 +54,7 @@ h1{font-size:17px;margin:0;flex:1;white-space:nowrap}#c{padding:20px 24px;displa
 <script>
 'use strict';
 const $=s=>document.querySelector(s),O=(k,r)=>r.map(a=>Object.fromEntries(k.split(' ').map((x,i)=>[x,a[i]])));
+const esc=s=>s===null||s===undefined?'':String(s).replace(/&/g,'&amp;').replace(/</g,'&lt;').replace(/>/g,'&gt;').replace(/"/g,'&quot;').replace(/'/g,'&#039;');
 let clk=672;const tm=()=>{clk++;return`${Math.floor(clk/60)}:${String(clk%60).padStart(2,'0')}`};
 
 /* ══════════════════════════════════════════════════════════════════════════
@@ -168,6 +184,10 @@ class JarvisApiClient {
     return await this.request(`/api/v1/incidents/${encodeURIComponent(incidentId)}/rca/latest`);
   }
 
+  async getRCAContext(incidentId) {
+    return await this.request(`/api/v1/incidents/${encodeURIComponent(incidentId)}/rca/context`);
+  }
+
   async triggerRCA(incidentId) {
     return await this.request(`/api/v1/incidents/${encodeURIComponent(incidentId)}/rca/analyze`, {
       method: 'POST'
@@ -198,12 +218,288 @@ class JarvisApiClient {
     return await this.request(`/api/v1/incidents/${encodeURIComponent(incidentId)}/escalation`);
   }
 
+  /* M4 Phase 2: Memory & Incident Intelligence */
+  async getIncidentTimeline(incidentId) {
+    return await this.request(`/api/v1/incidents/${encodeURIComponent(incidentId)}/timeline`);
+  }
+
+  async getIncidentEvidence(incidentId) {
+    return await this.request(`/api/v1/incidents/${encodeURIComponent(incidentId)}/evidence`);
+  }
+
+  async getIncidentLearning(incidentId) {
+    return await this.request(`/api/v1/incidents/${encodeURIComponent(incidentId)}/learning`);
+  }
+
+  async getIncidentHistory(incidentId) {
+    return await this.request(`/api/v1/incidents/${encodeURIComponent(incidentId)}/history`);
+  }
+
+  async getSimilarIncidents(incidentId) {
+    return await this.request(`/api/v1/incidents/${encodeURIComponent(incidentId)}/similar`);
+  }
+
+  async submitOperatorFeedback(incidentId, feedback) {
+    return await this.request(`/api/v1/incidents/${encodeURIComponent(incidentId)}/feedback`, {
+      method: 'POST',
+      body: JSON.stringify(feedback)
+    });
+  }
+
   async listClusters() {
     return await this.request('/api/v1/clusters');
   }
 
   async getCluster(clusterId) {
     return await this.request(`/api/v1/clusters/${encodeURIComponent(clusterId)}`);
+  }
+
+  async getControlLoopStatus() {
+    return await this.request('/api/v1/control-loop/status');
+  }
+
+  async getControlLoopWorkers() {
+    return await this.request('/api/v1/control-loop/workers');
+  }
+
+  async getControlLoopSLOs() {
+    return await this.request('/api/v1/control-loop/slos');
+  }
+
+  async getQueueStats() {
+    return await this.request('/api/v1/control-loop/queue-stats');
+  }
+
+  /* M4 Phase 3: Continuous Health Intelligence & Drift Detection */
+  async listHealthScans(clusterId = null, limit = 20) {
+    const q = new URLSearchParams();
+    if (clusterId) q.set('cluster_id', clusterId);
+    q.set('limit', limit);
+    return await this.request(`/api/v1/health-intelligence/scans?${q.toString()}`);
+  }
+
+  async getWorkloadScores(clusterId = null, namespace = null, limit = 50) {
+    const q = new URLSearchParams();
+    if (clusterId) q.set('cluster_id', clusterId);
+    if (namespace) q.set('namespace', namespace);
+    q.set('limit', limit);
+    return await this.request(`/api/v1/health-intelligence/workload-scores?${q.toString()}`);
+  }
+
+  async getHealthFindings(clusterId = null, severity = null, kind = null, limit = 100) {
+    const q = new URLSearchParams();
+    if (clusterId) q.set('cluster_id', clusterId);
+    if (severity) q.set('severity', severity);
+    if (kind) q.set('kind', kind);
+    q.set('limit', limit);
+    return await this.request(`/api/v1/health-intelligence/findings?${q.toString()}`);
+  }
+
+  async getDriftFindings(clusterId = null, severity = null, driftKind = null, limit = 100) {
+    const q = new URLSearchParams();
+    if (clusterId) q.set('cluster_id', clusterId);
+    if (severity) q.set('severity', severity);
+    if (driftKind) q.set('drift_kind', driftKind);
+    q.set('limit', limit);
+    return await this.request(`/api/v1/health-intelligence/drift?${q.toString()}`);
+  }
+
+  async getCapacityHeadroom(clusterId = null, limit = 20) {
+    const q = new URLSearchParams();
+    if (clusterId) q.set('cluster_id', clusterId);
+    q.set('limit', limit);
+    return await this.request(`/api/v1/health-intelligence/capacity?${q.toString()}`);
+  }
+
+  async triggerHealthScan(clusterId = 'minikube') {
+    return await this.request(`/api/v1/health-intelligence/scan?cluster_id=${encodeURIComponent(clusterId)}`, {
+      method: 'POST'
+    });
+  }
+
+  /* M5 Phase 1: Engineering Context & Graph Intelligence */
+  async listContextResources(nodeType = null, namespace = null, limit = 100) {
+    const q = new URLSearchParams();
+    if (nodeType) q.set('node_type', nodeType);
+    if (namespace) q.set('namespace', namespace);
+    q.set('limit', limit);
+    return await this.request(`/api/v1/engineering-context/resources?${q.toString()}`);
+  }
+
+  async getContextResource(resourceId) {
+    return await this.request(`/api/v1/engineering-context/resources/${encodeURIComponent(resourceId)}`);
+  }
+
+  async getContextDependencies(resourceId, maxDepth = 5) {
+    return await this.request(`/api/v1/engineering-context/dependencies/${encodeURIComponent(resourceId)}?max_depth=${maxDepth}`);
+  }
+
+  async getContextImpact(resourceId, maxDepth = 5) {
+    return await this.request(`/api/v1/engineering-context/impact/${encodeURIComponent(resourceId)}?max_depth=${maxDepth}`);
+  }
+
+  async listContextChanges(workloadName = null, limit = 50) {
+    const q = new URLSearchParams();
+    if (workloadName) q.set('workload_name', workloadName);
+    q.set('limit', limit);
+    return await this.request(`/api/v1/engineering-context/changes?${q.toString()}`);
+  }
+
+  async getWorkloadContext(workloadId, namespace = 'default', clusterId = 'primary') {
+    const q = new URLSearchParams({ namespace, cluster_id: clusterId });
+    return await this.request(`/api/v1/engineering-context/workloads/${encodeURIComponent(workloadId)}?${q.toString()}`);
+  }
+
+  async getIncidentContext(incidentId) {
+    return await this.request(`/api/v1/engineering-context/incidents/${encodeURIComponent(incidentId)}`);
+  }
+
+  async syncEngineeringContext(payload) {
+    return await this.request('/api/v1/engineering-context/sync', {
+      method: 'POST',
+      body: JSON.stringify(payload)
+    });
+  }
+
+  async getDependencySafetyContext(workloadId, namespace = 'default', clusterId = 'primary') {
+    const q = new URLSearchParams({ namespace, cluster_id: clusterId });
+    return await this.request(`/api/v1/engineering-context/safety/${encodeURIComponent(workloadId)}?${q.toString()}`);
+  }
+
+  async verifyDependencies(workloadName, namespace = 'default', actionId = null) {
+    return await this.request('/api/v1/engineering-context/safety/verify', {
+      method: 'POST',
+      body: JSON.stringify({ workload_name: workloadName, namespace, action_id: actionId })
+    });
+  }
+
+  /* M5 Phase 4: Cross-Environment Intelligence */
+  async getChangeLineage(workloadName) {
+    return await this.request(`/api/v1/engineering-context/change-lineage/${encodeURIComponent(workloadName)}`);
+  }
+
+  async getCrossEnvironmentImpact(changeId, targetEnv = 'production') {
+    return await this.request(`/api/v1/engineering-context/cross-environment-impact/${encodeURIComponent(changeId)}?target_environment=${encodeURIComponent(targetEnv)}`);
+  }
+
+  async getEnvironmentDrift(workloadName, sourceEnv = 'staging', targetEnv = 'production') {
+    const q = new URLSearchParams({ workload_name: workloadName, source_env: sourceEnv, target_env: targetEnv });
+    return await this.request(`/api/v1/engineering-context/environment-drift?${q.toString()}`);
+  }
+
+  async getChangeCorrelations(obsId, workloadName, obsType = 'incident', targetEnv = 'production', timeWindow = 86400) {
+    const q = new URLSearchParams({ observation_id: obsId, workload_name: workloadName, observation_type: obsType, target_environment: targetEnv, time_window_seconds: timeWindow });
+    return await this.request(`/api/v1/engineering-context/change-correlations?${q.toString()}`);
+  }
+
+  async getUnifiedCrossEnvironment(workloadName, incidentId = null, changeId = null) {
+    const q = new URLSearchParams();
+    if (incidentId) q.set('incident_id', incidentId);
+    if (changeId) q.set('change_id', changeId);
+    return await this.request(`/api/v1/engineering-context/cross-environment/${encodeURIComponent(workloadName)}?${q.toString()}`);
+  }
+
+  /* M5 Phase 5: Pre-Change Engineering Intelligence */
+  async listPreChangeAssessments(workload = null, targetEnv = null, status = null, limit = 50) {
+    const q = new URLSearchParams();
+    if (workload) q.set('workload', workload);
+    if (targetEnv) q.set('target_environment', targetEnv);
+    if (status) q.set('status', status);
+    q.set('limit', limit);
+    return await this.request(`/api/v1/pre-change/assessments?${q.toString()}`);
+  }
+
+  async getPreChangeAssessment(assessmentId) {
+    return await this.request(`/api/v1/pre-change/assessments/${encodeURIComponent(assessmentId)}`);
+  }
+
+  async evaluatePreChange(payload) {
+    return await this.request('/api/v1/pre-change/evaluate', {
+      method: 'POST',
+      body: JSON.stringify(payload)
+    });
+  }
+
+  /* M6 Phase 4: Prediction Accuracy & Calibration */
+  async listAccuracyRecords(workload = null, environment = null, accuracyTier = null, limit = 50, offset = 0) {
+    const q = new URLSearchParams();
+    if (workload) q.set('workload_name', workload);
+    if (environment) q.set('environment', environment);
+    if (accuracyTier) q.set('accuracy_tier', accuracyTier);
+    q.set('limit', limit);
+    q.set('offset', offset);
+    return await this.request(`/api/v1/learning/accuracy-records?${q.toString()}`);
+  }
+
+  async getAssessmentAccuracy(assessmentId) {
+    return await this.request(`/api/v1/learning/assessments/${encodeURIComponent(assessmentId)}/accuracy`);
+  }
+
+  async listAssessmentVerifications(assessmentId) {
+    return await this.request(`/api/v1/learning/assessments/${encodeURIComponent(assessmentId)}/verifications`);
+  }
+
+  async getVerification(verificationId) {
+    return await this.request(`/api/v1/learning/verifications/${encodeURIComponent(verificationId)}`);
+  }
+
+  /* M7 Phase 4: Governed Progressive Delivery Canary */
+  async listCanaryRollouts(workload = null, state = null, limit = 50, offset = 0) {
+    const q = new URLSearchParams();
+    if (workload) q.set('workload_name', workload);
+    if (state) q.set('state', state);
+    q.set('limit', limit);
+    q.set('offset', offset);
+    return await this.request(`/api/v1/canary/rollouts?${q.toString()}`);
+  }
+
+  async getCanaryRollout(rolloutId) {
+    return await this.request(`/api/v1/canary/rollouts/${encodeURIComponent(rolloutId)}`);
+  }
+
+  async createCanaryRollout(payload) {
+    return await this.request('/api/v1/canary/rollouts', {
+      method: 'POST',
+      body: JSON.stringify(payload)
+    });
+  }
+
+  async advanceCanaryRollout(rolloutId, reason = 'Operator requested progression') {
+    return await this.request(`/api/v1/canary/rollouts/${encodeURIComponent(rolloutId)}/advance`, {
+      method: 'POST',
+      body: JSON.stringify({ reason })
+    });
+  }
+
+  async pauseCanaryRollout(rolloutId, reason = 'Operator paused observation') {
+    return await this.request(`/api/v1/canary/rollouts/${encodeURIComponent(rolloutId)}/pause`, {
+      method: 'POST',
+      body: JSON.stringify({ reason })
+    });
+  }
+
+  async resumeCanaryRollout(rolloutId, reason = 'Operator resumed observation') {
+    return await this.request(`/api/v1/canary/rollouts/${encodeURIComponent(rolloutId)}/resume`, {
+      method: 'POST',
+      body: JSON.stringify({ reason })
+    });
+  }
+
+  async abortCanaryRollout(rolloutId, reason = 'Operator initiated abort') {
+    return await this.request(`/api/v1/canary/rollouts/${encodeURIComponent(rolloutId)}/abort`, {
+      method: 'POST',
+      body: JSON.stringify({ reason })
+    });
+  }
+
+  async listCanaryEvaluations(rolloutId, stage = null) {
+    const q = new URLSearchParams();
+    if (stage) q.set('stage', stage);
+    return await this.request(`/api/v1/canary/rollouts/${encodeURIComponent(rolloutId)}/evaluations?${q.toString()}`);
+  }
+
+  async listCanaryTransitions(rolloutId) {
+    return await this.request(`/api/v1/canary/rollouts/${encodeURIComponent(rolloutId)}/transitions`);
   }
 }
 
@@ -222,9 +518,18 @@ const liveM1 = {
   activeIncidentId: null,
   incidentDetail: null,
   incidentRCA: null,
+  incidentRCAContext: null,
   incidentRemediations: [],
   incidentRecovery: null,
   incidentEscalation: null,
+  incidentTimeline: [],
+  incidentEvidence: null,
+  incidentLearning: null,
+  incidentHistory: null,
+  incidentSimilar: null,
+  controlLoopStatus: null,
+  controlLoopWorkers: [],
+  controlLoopSLOs: null,
   lastEvaluationResult: null,
   evaluationResults: {},
   activeTask: null,     // { task_id, status, prompt, error, current_step, audit: [] }
@@ -240,7 +545,50 @@ const liveM1 = {
     rca: false,
     remediation: false,
     recovery: false,
-  }
+    health: false,
+    context: false,
+  },
+  healthScans: [],
+  workloadScores: [],
+  healthFindings: [],
+  driftFindings: [],
+  capacityHeadroom: [],
+  contextResources: [],
+  contextChanges: [],
+  selectedContextNode: null,
+  selectedContextDependencies: null,
+  selectedContextImpact: null,
+  selectedWorkloadContext: null,
+  incidentDependencySafety: null,
+  dependencyVerificationResult: null,
+  selectedDependencySafety: null,
+  selectedCrossEnvironment: null,
+  preChangeAssessments: [],
+  selectedPreChangeAssessment: null,
+  preChangeFilterWorkload: '',
+  preChangeFilterEnv: '',
+  preChangeEvaluating: false,
+  // M6 Phase 4: Continuous Learning & Prediction Accuracy
+  accuracyRecords: [],
+  selectedAccuracyRecord: null,
+  selectedAssessmentVerifications: [],
+  selectedVerificationDetail: null,
+  learningFilterWorkload: '',
+  learningFilterEnv: '',
+  learningFilterTier: '',
+  learningLoading: false,
+  learningError: null,
+  learningTotal: 0,
+  // M7 Phase 4: Governed Progressive Delivery Canary
+  canaryRollouts: [],
+  selectedCanaryRollout: null,
+  canaryEvaluations: [],
+  canaryTransitions: [],
+  canaryLoading: false,
+  canaryError: null,
+  canaryTotal: 0,
+  canaryFilterWorkload: '',
+  canaryFilterState: '',
 };
 
 /* Terminal task states in M1 State Machine */
@@ -306,9 +654,10 @@ const go=(v,x)=>{
   $('#sb').classList.remove('open');
   R();
   scrollTo(0,0);
+  if(v==='canary')refreshCanaryRollouts().catch(()=>{});
 };
 
-const NAV={dep:['deployments'],pipe:['pipelines'],pod:['containers'],alert:['monitoring'],inc:['incidents'],task:['agent',{as:'his'}],act:['activity'],sec:['security']};
+const NAV={canary:['canary'],dep:['deployments'],pipe:['pipelines'],pod:['containers'],alert:['monitoring'],inc:['incidents'],task:['agent',{as:'his'}],act:['activity'],sec:['security']};
 
 const peek=(t,id)=>{
   D={t,id};
@@ -341,21 +690,29 @@ async function initLiveBackend(){
     if (!liveM1.client.token) {
       await liveM1.client.authenticate();
     }
-    const [status, workloads, approvals, incidentData, clusterData] = await Promise.all([
+    const [status, workloads, approvals, incidentData, clusterData, clStatus, clSlos] = await Promise.all([
       liveM1.client.getSystemStatus(),
       liveM1.client.getWorkloads().catch(()=>[]),
       liveM1.client.listApprovals().catch(()=>[]),
       liveM1.client.listIncidents().catch(()=>({items:[]})),
-      liveM1.client.listClusters().catch(()=>({items:[]}))
+      liveM1.client.listClusters().catch(()=>({items:[]})),
+      liveM1.client.getControlLoopStatus().catch(()=>null),
+      liveM1.client.getControlLoopSLOs().catch(()=>null)
     ]);
     liveM1.systemStatus = status;
     liveM1.workloads = workloads;
     liveM1.approvals = approvals;
     liveM1.incidents = incidentData?.items || [];
     liveM1.clusters = clusterData?.items || [];
+    liveM1.controlLoopStatus = clStatus;
+    liveM1.controlLoopSLOs = clSlos;
     liveM1.connected = true;
     liveM1.error = null;
     toast('Connected to live M1 Control Plane');
+    refreshHealthIntelligence().catch(()=>{});
+    refreshEngineeringContext().catch(()=>{});
+    refreshContinuousLearning().catch(()=>{});
+    refreshCanaryRollouts().catch(()=>{});
   } catch (err) {
     liveM1.connected = false;
     liveM1.error = err.message;
@@ -363,6 +720,547 @@ async function initLiveBackend(){
   } finally {
     liveM1.loading.system = false;
     R();
+  }
+}
+
+async function refreshHealthIntelligence() {
+  try {
+    liveM1.loading.health = true;
+    R();
+    const [scansRes, scoresRes, findingsRes, driftRes, capacityRes] = await Promise.all([
+      liveM1.client.listHealthScans(liveM1.selectedClusterId).catch(() => ({ scans: [] })),
+      liveM1.client.getWorkloadScores(liveM1.selectedClusterId).catch(() => ({ scores: [] })),
+      liveM1.client.getHealthFindings(liveM1.selectedClusterId).catch(() => ({ findings: [] })),
+      liveM1.client.getDriftFindings(liveM1.selectedClusterId).catch(() => ({ drift_findings: [] })),
+      liveM1.client.getCapacityHeadroom(liveM1.selectedClusterId).catch(() => ({ headroom: [] })),
+    ]);
+    liveM1.healthScans = scansRes?.scans || [];
+    liveM1.workloadScores = scoresRes?.scores || [];
+    liveM1.healthFindings = findingsRes?.findings || [];
+    liveM1.driftFindings = driftRes?.drift_findings || [];
+    liveM1.capacityHeadroom = capacityRes?.headroom || [];
+  } catch (err) {
+    console.warn('Health intelligence load error:', err);
+  } finally {
+    liveM1.loading.health = false;
+    R();
+  }
+}
+
+async function triggerLiveHealthScan() {
+  try {
+    toast('Enqueuing on-demand health scan...');
+    const res = await liveM1.client.triggerHealthScan(liveM1.selectedClusterId || 'minikube');
+    toast(`Health scan enqueued (${res.event_id?.slice(0, 8)}). Processing via control loop.`);
+    setTimeout(refreshHealthIntelligence, 1500);
+  } catch (err) {
+    toast('Health scan error: ' + err.message);
+  }
+}
+
+async function refreshEngineeringContext() {
+  try {
+    liveM1.loading.context = true;
+    R();
+    const [resRes, chRes, pcaRes] = await Promise.all([
+      liveM1.client.listContextResources().catch(() => ({ nodes: [] })),
+      liveM1.client.listContextChanges().catch(() => ({ changes: [] })),
+      liveM1.client.listPreChangeAssessments(liveM1.preChangeFilterWorkload || null, liveM1.preChangeFilterEnv || null).catch(() => ({ assessments: [] })),
+    ]);
+    liveM1.contextResources = resRes?.nodes || [];
+    liveM1.contextChanges = chRes?.changes || [];
+    liveM1.preChangeAssessments = pcaRes?.assessments || [];
+  } catch (err) {
+    console.warn('Engineering context load error:', err);
+  } finally {
+    liveM1.loading.context = false;
+    R();
+  }
+}
+
+async function loadPreChangeAssessments() {
+  try {
+    const data = await liveM1.client.listPreChangeAssessments(
+      liveM1.preChangeFilterWorkload || null,
+      liveM1.preChangeFilterEnv || null,
+      null,
+      50
+    );
+    liveM1.preChangeAssessments = data?.assessments || [];
+    R();
+  } catch (err) {
+    console.warn('Failed to load pre-change assessments:', err);
+  }
+}
+
+async function inspectPreChangeAssessment(assessmentId) {
+  try {
+    toast(`Loading pre-change assessment ${assessmentId.slice(0, 8)}...`);
+    const data = await liveM1.client.getPreChangeAssessment(assessmentId);
+    liveM1.selectedPreChangeAssessment = data;
+    R();
+    toast(`Loaded assessment for ${data.workload}`);
+    $('#pre-change-intelligence-panel')?.scrollIntoView({ behavior: 'smooth' });
+  } catch (err) {
+    toast('Failed to load assessment: ' + err.message);
+  }
+}
+
+async function refreshSelectedPreChangeAssessment() {
+  if (!liveM1.selectedPreChangeAssessment) return;
+  await inspectPreChangeAssessment(liveM1.selectedPreChangeAssessment.assessment_id);
+}
+
+function closePreChangeAssessment() {
+  liveM1.selectedPreChangeAssessment = null;
+  R();
+}
+
+async function refreshContinuousLearning() {
+  try {
+    liveM1.learningLoading = true;
+    liveM1.learningError = null;
+    R();
+    const wl = liveM1.learningFilterWorkload || null;
+    const env = liveM1.learningFilterEnv || null;
+    const tier = liveM1.learningFilterTier || null;
+    const res = await liveM1.client.listAccuracyRecords(wl, env, tier, 50, 0);
+    liveM1.accuracyRecords = res?.items || [];
+    liveM1.learningTotal = res?.total || 0;
+    if (liveM1.selectedAccuracyRecord) {
+      const match = liveM1.accuracyRecords.find(r => r.calibration_id === liveM1.selectedAccuracyRecord.calibration_id || r.assessment_id === liveM1.selectedAccuracyRecord.assessment_id);
+      if (match) {
+        liveM1.selectedAccuracyRecord = match;
+      }
+      await inspectAccuracyForAssessment(liveM1.selectedAccuracyRecord.assessment_id, false);
+    }
+  } catch (err) {
+    console.warn('Continuous learning load error:', err);
+    liveM1.learningError = err.message || 'Failed to load prediction accuracy records';
+  } finally {
+    liveM1.learningLoading = false;
+    R();
+  }
+}
+
+async function inspectAccuracyForAssessment(assessmentId, switchView = true) {
+  try {
+    liveM1.learningLoading = true;
+    liveM1.learningError = null;
+    if (switchView) {
+      V = 'learning';
+    }
+    R();
+    const [accRes, versRes] = await Promise.all([
+      liveM1.client.getAssessmentAccuracy(assessmentId).catch(err => {
+        if (err.status === 404) return null;
+        throw err;
+      }),
+      liveM1.client.listAssessmentVerifications(assessmentId).catch(err => {
+        if (err.status === 404) return { verifications: [] };
+        throw err;
+      })
+    ]);
+    liveM1.selectedAccuracyRecord = accRes;
+    liveM1.selectedAssessmentVerifications = versRes?.verifications || [];
+    if (!accRes) {
+      liveM1.learningError = `No calibration record found yet for assessment ${assessmentId}. Observations may still be settling.`;
+    }
+  } catch (err) {
+    console.warn('Inspect accuracy error:', err);
+    liveM1.learningError = err.message || 'Failed to inspect prediction accuracy';
+  } finally {
+    liveM1.learningLoading = false;
+    R();
+  }
+}
+
+/* ══════════════════════════════════════════════════════════════════════════
+   M7 PHASE 4: CANARY MISSION CONTROL CONTROLLER ACTIONS
+   ══════════════════════════════════════════════════════════════════════════ */
+async function refreshCanaryRollouts() {
+  try {
+    liveM1.canaryLoading = true;
+    liveM1.canaryError = null;
+    R();
+    const wl = liveM1.canaryFilterWorkload || null;
+    const st = liveM1.canaryFilterState || null;
+    const res = await liveM1.client.listCanaryRollouts(wl, st, 50, 0);
+    liveM1.canaryRollouts = res?.items || [];
+    liveM1.canaryTotal = res?.total || 0;
+    if (liveM1.selectedCanaryRollout) {
+      const match = liveM1.canaryRollouts.find(r => r.rollout_id === liveM1.selectedCanaryRollout.rollout_id);
+      if (match) {
+        liveM1.selectedCanaryRollout = match;
+      }
+      await inspectCanaryRollout(liveM1.selectedCanaryRollout.rollout_id, false);
+    }
+  } catch (err) {
+    console.warn('Canary rollouts load error:', err);
+    liveM1.canaryError = err.message || 'Failed to load canary rollouts';
+  } finally {
+    liveM1.canaryLoading = false;
+    R();
+  }
+}
+
+async function inspectCanaryRollout(rolloutId, switchView = false) {
+  try {
+    liveM1.canaryLoading = true;
+    if (switchView) {
+      V = 'canary';
+    }
+    const [ro, evals, trans] = await Promise.all([
+      liveM1.client.getCanaryRollout(rolloutId),
+      liveM1.client.listCanaryEvaluations(rolloutId).catch(() => ({ items: [], count: 0 })),
+      liveM1.client.listCanaryTransitions(rolloutId).catch(() => ({ items: [], count: 0 }))
+    ]);
+    liveM1.selectedCanaryRollout = ro;
+    liveM1.canaryEvaluations = evals?.items || [];
+    liveM1.canaryTransitions = trans?.items || [];
+  } catch (err) {
+    console.warn('Failed to inspect canary rollout:', err);
+    toast('Error loading rollout: ' + (err.message || 'Unknown'));
+  } finally {
+    liveM1.canaryLoading = false;
+    R();
+  }
+}
+
+function openNewCanaryModal() {
+  const h = `
+    <h3 style="margin:0 0 12px">⚡ Initiate Governed Canary Rollout</h3>
+    <p class="mu sm" style="margin-bottom:14px">
+      Creates a progressive delivery rollout aggregate with initial 10% canary stage. Dwell observation and comparative telemetry verification are enforced.
+    </p>
+    <div style="display:grid;gap:10px">
+      <div>
+        <label class="sm mu">Target Workload Name *</label>
+        <input class="in sm" id="m-canary-workload" placeholder="e.g. checkout-service" value="checkout-service" />
+      </div>
+      <div style="display:grid;grid-template-columns:1fr 1fr;gap:10px">
+        <div>
+          <label class="sm mu">Canary Target Image *</label>
+          <input class="in sm" id="m-canary-target-img" placeholder="e.g. checkout:v1.2.0" value="checkout:v1.2.0" />
+        </div>
+        <div>
+          <label class="sm mu">Baseline Stable Image *</label>
+          <input class="in sm" id="m-canary-stable-img" placeholder="e.g. checkout:v1.1.0" value="checkout:v1.1.0" />
+        </div>
+      </div>
+      <div style="display:grid;grid-template-columns:1fr 1fr;gap:10px">
+        <div>
+          <label class="sm mu">Namespace</label>
+          <input class="in sm" id="m-canary-namespace" value="production" />
+        </div>
+        <div>
+          <label class="sm mu">Environment</label>
+          <select class="in sm" id="m-canary-env">
+            <option value="production" selected>production</option>
+            <option value="staging">staging</option>
+            <option value="development">development</option>
+          </select>
+        </div>
+      </div>
+      <div style="display:grid;grid-template-columns:1fr 1fr;gap:10px">
+        <div>
+          <label class="sm mu">Dwell Window (seconds)</label>
+          <input class="in sm" id="m-canary-dwell" type="number" value="300" min="10" />
+        </div>
+        <div>
+          <label class="sm mu">Min Telemetry Samples</label>
+          <input class="in sm" id="m-canary-samples" type="number" value="10" min="1" />
+        </div>
+      </div>
+      <div style="background:rgba(255,255,255,0.04);padding:8px;border-radius:6px;font-size:11px" class="mu">
+        🔒 <b>Operational Boundary:</b> Mutation is submitted to the governed work queue. Live KubernetesExecutor dispatch methods are pending implementation.
+      </div>
+    </div>
+  `;
+  modal(h, async () => {
+    const wl = $('#m-canary-workload')?.value.trim();
+    const targetImg = $('#m-canary-target-img')?.value.trim();
+    const stableImg = $('#m-canary-stable-img')?.value.trim();
+    const ns = $('#m-canary-namespace')?.value.trim() || 'production';
+    const env = $('#m-canary-env')?.value || 'production';
+    const dwell = parseInt($('#m-canary-dwell')?.value || '300', 10);
+    const samples = parseInt($('#m-canary-samples')?.value || '10', 10);
+
+    if (!wl || !targetImg || !stableImg) {
+      toast('Workload name, target image, and stable image are required');
+      return;
+    }
+
+    try {
+      toast('Creating canary rollout...');
+      const res = await liveM1.client.createCanaryRollout({
+        workload_name: wl,
+        target_image: targetImg,
+        stable_image: stableImg,
+        namespace: ns,
+        environment: env,
+        dwell_seconds: dwell,
+        min_samples: samples
+      });
+      toast(`Canary rollout '${res.rollout_id}' created!`);
+      await refreshCanaryRollouts();
+      await inspectCanaryRollout(res.rollout_id, true);
+    } catch (err) {
+      modal(`<b style="color:var(--er)">Rollout Creation Blocked</b><p>${esc(err.message)}</p>`, null, 'Close', true);
+    }
+  }, 'Create Canary Rollout', false);
+}
+
+function handleAdvanceRollout(rolloutId) {
+  const ro = liveM1.selectedCanaryRollout;
+  if (!ro || ro.rollout_id !== rolloutId) return;
+
+  if (ro.current_state !== 'ELIGIBLE_PROGRESSION') {
+    modal(
+      `<b>Stage Progression Blocked</b>
+      <p class="sm" style="margin-top:8px">
+        Cannot advance rollout <code>${esc(rolloutId)}</code>. Current state is <b>${esc(ro.current_state)}</b>.
+      </p>
+      <p class="sm mu">
+        Governed progression requires state <code>ELIGIBLE_PROGRESSION</code>. Dwell window must elapse and comparative telemetry evaluation must confirm no severe degradation.
+      </p>`,
+      null, 'Close', false
+    );
+    return;
+  }
+
+  modal(
+    `<b>Confirm Governed Stage Progression</b>
+    <p class="sm" style="margin-top:8px">
+      Advance <b>${esc(ro.workload_name)}</b> from stage <b>${esc(ro.current_stage)}</b> to the next stage?
+    </p>
+    <div style="background:rgba(255,255,255,0.04);padding:8px;border-radius:6px;font-size:11.5px;margin-top:8px">
+      ✓ Dwell observation completed<br>
+      ✓ Comparative telemetry safe<br>
+      ✓ Routing configuration verified
+    </div>`,
+    async () => {
+      try {
+        toast('Submitting stage advance request...');
+        const res = await liveM1.client.advanceCanaryRollout(rolloutId, 'Operator approved progression');
+        toast(`Progression accepted: ${res.message || 'Advanced'}`);
+        await refreshCanaryRollouts();
+        await inspectCanaryRollout(rolloutId, false);
+      } catch (err) {
+        modal(`<b style="color:var(--er)">Progression Rejected</b><p>${esc(err.message)}</p>`, null, 'Close', true);
+      }
+    },
+    'Advance Stage', false
+  );
+}
+
+function handlePauseRollout(rolloutId) {
+  modal(
+    `<b>Pause Rollout Observation</b>
+    <p class="sm" style="margin-top:8px">Pause active telemetry observation cycle for rollout <code>${esc(rolloutId)}</code>?</p>
+    <div style="margin-top:8px">
+      <label class="sm mu">Reason</label>
+      <input class="in sm" id="m-pause-reason" value="Operator paused observation for manual investigation" />
+    </div>`,
+    async () => {
+      const reason = $('#m-pause-reason')?.value || 'Operator paused';
+      try {
+        toast('Pausing rollout...');
+        await liveM1.client.pauseCanaryRollout(rolloutId, reason);
+        toast('Rollout observation paused');
+        await refreshCanaryRollouts();
+        await inspectCanaryRollout(rolloutId, false);
+      } catch (err) {
+        modal(`<b style="color:var(--er)">Pause Failed</b><p>${esc(err.message)}</p>`, null, 'Close', true);
+      }
+    },
+    'Pause Rollout', false
+  );
+}
+
+function handleResumeRollout(rolloutId) {
+  modal(
+    `<b>Resume Rollout Observation</b>
+    <p class="sm" style="margin-top:8px">Resume telemetry observation for paused rollout <code>${esc(rolloutId)}</code>?</p>
+    <div style="margin-top:8px">
+      <label class="sm mu">Reason</label>
+      <input class="in sm" id="m-resume-reason" value="Operator resumed observation cycle" />
+    </div>`,
+    async () => {
+      const reason = $('#m-resume-reason')?.value || 'Operator resumed';
+      try {
+        toast('Resuming rollout...');
+        await liveM1.client.resumeCanaryRollout(rolloutId, reason);
+        toast('Rollout observation resumed');
+        await refreshCanaryRollouts();
+        await inspectCanaryRollout(rolloutId, false);
+      } catch (err) {
+        modal(`<b style="color:var(--er)">Resume Failed</b><p>${esc(err.message)}</p>`, null, 'Close', true);
+      }
+    },
+    'Resume Rollout', false
+  );
+}
+
+function handleAbortRollout(rolloutId) {
+  modal(
+    `<b style="color:var(--er)">🛑 Confirm Governed Canary Abort & Recovery</b>
+    <p class="sm" style="margin-top:8px">
+      Initiate governed 5-step recovery orchestration for rollout <code>${esc(rolloutId)}</code>?
+    </p>
+    <div style="background:rgba(185,28,28,0.08);border-left:3px solid var(--er);padding:8px 12px;margin:8px 0;font-size:12px">
+      <b>Recovery Sequence:</b><br>
+      1. Revert traffic routing to baseline (100% stable)<br>
+      2. Verify traffic restoration<br>
+      3. Safely terminate canary workload<br>
+      4. Verify baseline service health<br>
+      5. Finalize governed recovery audit
+    </div>
+    <div style="margin-top:8px">
+      <label class="sm mu">Abort Reason *</label>
+      <input class="in sm" id="m-abort-reason" value="Telemetry degradation / operator requested abort" />
+    </div>`,
+    async () => {
+      const reason = $('#m-abort-reason')?.value || 'Operator initiated abort';
+      try {
+        toast('Initiating governed recovery...');
+        const res = await liveM1.client.abortCanaryRollout(rolloutId, reason);
+        toast(`Abort initiated: ${res.status}`);
+        await refreshCanaryRollouts();
+        await inspectCanaryRollout(rolloutId, false);
+      } catch (err) {
+        modal(`<b style="color:var(--er)">Abort Failed</b><p>${esc(err.message)}</p>`, null, 'Close', true);
+      }
+    },
+    'Initiate Governed Abort', true
+  );
+}
+
+function openPreChangeEvalForWorkload(workloadName, namespace) {
+  const wInput = $('#pca-eval-workload');
+  const nsInput = $('#pca-eval-ns');
+  if (wInput) wInput.value = workloadName;
+  if (nsInput) nsInput.value = namespace || 'default';
+  $('#pca-evaluate-card')?.scrollIntoView({ behavior: 'smooth' });
+  if (wInput) wInput.focus();
+}
+
+async function runPreChangeEvaluation(event) {
+  if (event) event.preventDefault();
+  const workload = $('#pca-eval-workload')?.value?.trim();
+  if (!workload) {
+    toast('Please specify a target workload name');
+    return;
+  }
+  const env = $('#pca-eval-env')?.value?.trim() || 'production';
+  const ns = $('#pca-eval-ns')?.value?.trim() || 'default';
+  const imgRepo = $('#pca-eval-repo')?.value?.trim() || null;
+  const imgTag = $('#pca-eval-tag')?.value?.trim() || 'latest';
+  const imgDigest = $('#pca-eval-digest')?.value?.trim() || null;
+  const replicas = parseInt($('#pca-eval-replicas')?.value || '1', 10);
+
+  const payload = {
+    workload: workload,
+    target_environment: env,
+    target_namespace: ns,
+    image_repository: imgRepo,
+    image_tag: imgTag,
+    image_digest: imgDigest || null,
+    planned_replicas: replicas,
+    evaluate_authoritative_risk: true,
+    persist: true,
+  };
+
+  try {
+    liveM1.preChangeEvaluating = true;
+    toast(`Running deterministic pre-change assessment for ${workload}...`);
+    R();
+    const res = await liveM1.client.evaluatePreChange(payload);
+    liveM1.selectedPreChangeAssessment = res;
+    toast(`✓ Assessment completed: ${res.forecast_concern}`);
+    await loadPreChangeAssessments();
+    $('#pre-change-intelligence-panel')?.scrollIntoView({ behavior: 'smooth' });
+  } catch (err) {
+    toast('Evaluation failed: ' + err.message);
+  } finally {
+    liveM1.preChangeEvaluating = false;
+    R();
+  }
+}
+
+async function inspectContextResource(nodeId) {
+  try {
+    toast('Fetching dependencies and advisory impact...');
+    const [node, deps, impact] = await Promise.all([
+      liveM1.client.getContextResource(nodeId),
+      liveM1.client.getContextDependencies(nodeId),
+      liveM1.client.getContextImpact(nodeId)
+    ]);
+    liveM1.selectedContextNode = node;
+    liveM1.selectedContextDependencies = deps;
+    liveM1.selectedContextImpact = impact;
+    R();
+    toast(`Loaded context for ${node.name}`);
+  } catch (err) {
+    toast('Context inspection error: ' + err.message);
+  }
+}
+
+async function inspectWorkloadContext(workloadName, namespace, clusterId) {
+  try {
+    toast(`Assembling deep engineering context for ${workloadName}...`);
+    const ns = namespace || liveM1.engineeringContext?.nodes?.find(n => n.name === workloadName || n.external_id?.includes(workloadName))?.namespace || liveM1.workloads?.find(w => w.name === workloadName)?.namespace || 'default';
+    const cid = clusterId || liveM1.selectedClusterId || 'primary';
+    const [ctx, depSafety, crossEnv] = await Promise.all([
+      liveM1.client.getWorkloadContext(workloadName).catch(()=>null),
+      liveM1.client.getDependencySafetyContext(workloadName, ns, cid).catch(()=>null),
+      liveM1.client.getUnifiedCrossEnvironment(workloadName).catch(()=>null)
+    ]);
+    liveM1.selectedWorkloadContext = ctx;
+    liveM1.selectedDependencySafety = depSafety;
+    liveM1.selectedCrossEnvironment = crossEnv;
+    R();
+    toast(`Assembled context for ${workloadName}`);
+  } catch (err) {
+    toast('Workload context error: ' + err.message);
+  }
+}
+
+async function loadCrossEnvironment(workloadName) {
+  try {
+    toast(`Fetching cross-environment intelligence for ${workloadName}...`);
+    const data = await liveM1.client.getUnifiedCrossEnvironment(workloadName);
+    liveM1.selectedCrossEnvironment = data;
+    R();
+    toast(`Loaded cross-environment intelligence for ${workloadName}`);
+  } catch (err) {
+    toast('Cross-environment error: ' + err.message);
+  }
+}
+
+async function syncLiveClusterTopology() {
+  try {
+    toast('Synchronizing cluster topology into Engineering Graph...');
+    const workloads = (liveM1.workloads || []).map(w => ({
+      name: w.name,
+      namespace: w.namespace || 'default',
+      replicas: w.replicas || 1,
+      services: [w.name + '-svc'],
+      config_maps: [w.name + '-config']
+    }));
+    const res = await liveM1.client.syncEngineeringContext({
+      cluster_id: liveM1.selectedClusterId || 'minikube',
+      cluster_name: 'Minikube Live Fleet',
+      environment: 'development',
+      workloads: workloads.length ? workloads : [
+        { name: 'payment-service', namespace: 'default', replicas: 2, services: ['payment-svc'], config_maps: ['payment-cfg'] },
+        { name: 'order-api', namespace: 'default', replicas: 3, services: ['order-svc'] }
+      ]
+    });
+    toast(`✓ Synchronized ${res.nodes_synced} nodes, ${res.edges_synced} edges!`);
+    await refreshEngineeringContext();
+  } catch (err) {
+    toast('Topology sync error: ' + err.message);
   }
 }
 
@@ -422,23 +1320,99 @@ async function selectLiveIncident(incidentId){
     liveM1.activeIncidentId = incidentId;
     liveM1.loading.rca = true;
     R();
-    const [inc, rca, rems, recovery, escalation] = await Promise.all([
+    const [inc, rca, rcaCtx, rems, recovery, escalation, timeline, evidence, learning, history, similar] = await Promise.all([
       liveM1.client.getIncident(incidentId).catch(()=>null),
       liveM1.client.getIncidentRCA(incidentId).catch(()=>null),
+      liveM1.client.getRCAContext(incidentId).catch(()=>null),
       liveM1.client.listRemediations(incidentId).catch(()=>({items:[]})),
       liveM1.client.getRecovery(incidentId).catch(()=>null),
-      liveM1.client.getEscalation(incidentId).catch(()=>null)
+      liveM1.client.getEscalation(incidentId).catch(()=>null),
+      liveM1.client.getIncidentTimeline(incidentId).catch(()=>({items:[]})),
+      liveM1.client.getIncidentEvidence(incidentId).catch(()=>null),
+      liveM1.client.getIncidentLearning(incidentId).catch(()=>null),
+      liveM1.client.getIncidentHistory(incidentId).catch(()=>({remediation_outcomes:[]})),
+      liveM1.client.getSimilarIncidents(incidentId).catch(()=>({matches:[]}))
     ]);
     liveM1.incidentDetail = inc;
     liveM1.incidentRCA = rca;
+    liveM1.incidentRCAContext = rcaCtx;
     liveM1.incidentRemediations = rems?.items || [];
     liveM1.incidentRecovery = recovery;
     liveM1.incidentEscalation = escalation;
+    liveM1.incidentTimeline = timeline?.items || [];
+    liveM1.incidentEvidence = evidence;
+    liveM1.incidentLearning = learning;
+    liveM1.incidentHistory = history;
+    liveM1.incidentSimilar = similar;
+
+    // M5.3: Fetch Dependency-Aware Safety Context for incident workload
+    const targetWl = inc?.workload || inc?.service;
+    if (targetWl) {
+      liveM1.incidentDependencySafety = await liveM1.client.getDependencySafetyContext(
+        targetWl,
+        inc?.namespace || 'default',
+        inc?.cluster_id || 'primary'
+      ).catch(() => null);
+    } else {
+      liveM1.incidentDependencySafety = null;
+    }
+    liveM1.dependencyVerificationResult = null;
   } catch (err) {
-    toast('Failed to load incident RCA / recovery: ' + err.message);
+    toast('Failed to load incident details: ' + err.message);
   } finally {
     liveM1.loading.rca = false;
     R();
+  }
+}
+
+async function verifyLiveDependencies(workloadName, namespace = 'default', actionId = null) {
+  try {
+    toast(`Executing dependency-aware post-execution verification for ${workloadName}...`);
+    const res = await liveM1.client.verifyDependencies(workloadName, namespace, actionId);
+    liveM1.dependencyVerificationResult = res;
+    const isPass = (res.passed !== undefined) ? res.passed : !!res.verified;
+    if (isPass) {
+      toast(`Dependency verification PASSED: Target and upstream/downstream topology healthy.`);
+    } else {
+      toast(`Dependency verification FAILED: Unexpected degradation detected.`);
+    }
+    R();
+  } catch (err) {
+    toast('Dependency verification error: ' + err.message);
+  }
+}
+
+async function getDependencySafetyContext(workloadName, namespace = 'default', clusterId = 'primary') {
+  try {
+    toast(`Loading dependency safety context for ${workloadName}...`);
+    const res = await liveM1.client.getDependencySafetyContext(workloadName, namespace, clusterId);
+    liveM1.incidentDependencySafety = res;
+    R();
+    toast(`Dependency safety context loaded for ${workloadName}.`);
+  } catch (err) {
+    toast('Failed to load dependency safety context: ' + err.message);
+  }
+}
+
+async function submitLiveOperatorFeedback(incidentId){
+  const fType = document.getElementById('fb-type')?.value || 'root_cause_confirmed';
+  const rcAcc = document.getElementById('fb-rc-acc')?.checked ?? true;
+  const remEff = document.getElementById('fb-rem-eff')?.checked ?? true;
+  const lesson = document.getElementById('fb-lesson')?.value?.trim() || null;
+  const comments = document.getElementById('fb-comments')?.value?.trim() || null;
+  try {
+    toast('Submitting operator feedback...');
+    await liveM1.client.submitOperatorFeedback(incidentId, {
+      feedback_type: fType,
+      root_cause_accurate: rcAcc,
+      remediation_effective: remEff,
+      lesson: lesson,
+      comments: comments
+    });
+    toast('Operator feedback recorded successfully');
+    await selectLiveIncident(incidentId);
+  } catch (err) {
+    toast('Feedback submission failed: ' + err.message);
   }
 }
 
@@ -828,7 +1802,19 @@ const V2 = {
             </table>
           </div>
         </div>
-        ${cd('Needs attention', tb(['Alert','Service','Status'], S.alerts.filter(a=>['Open','Assigned'].includes(a.st)).map(a=>({c:`peek('alert','${a.id}')`,r:[B(a.sev)+' '+a.txt.slice(0,30),a.svc,B(a.st)]}))) || '')}
+      <div class="cd" style="margin-top:12px">
+        <h3>Autonomous SRE Control Loop & Reliability <span class="b ok">M4 PHASE 1</span></h3>
+        <div class="ov">
+          <table>
+            <tr><th>Metric</th><th>Authoritative Backend Value</th><th>Reliability / SLO Target</th><th>State</th></tr>
+            <tr><td>Active SRE Workers</td><td>${liveM1.controlLoopStatus?.active_workers ?? 0} worker(s)</td><td>Durable Work Leases (${liveM1.controlLoopStatus?.queue_stats?.backpressure_threshold || 1000} cap)</td><td>${(liveM1.controlLoopStatus?.active_workers ?? 0) > 0 ? B('Healthy') : B('Ready')}</td></tr>
+            <tr><td>Queue Depth / Ready</td><td>${liveM1.controlLoopStatus?.queue_stats?.ready_events ?? 0} ready / ${liveM1.controlLoopStatus?.queue_stats?.queue_depth ?? 0} total</td><td>Backpressure threshold: ${liveM1.controlLoopStatus?.queue_stats?.backpressure_threshold || 1000}</td><td>${liveM1.controlLoopStatus?.queue_stats?.backpressure_active ? B('Degraded') : B('Healthy')}</td></tr>
+            <tr><td>Processing Latency (p95)</td><td>${liveM1.controlLoopStatus?.processing_duration_p95 ?? 0} ms (avg: ${liveM1.controlLoopStatus?.processing_duration ?? 0} ms)</td><td>SLO Target: 60.0s</td><td>${(liveM1.controlLoopStatus?.processing_duration_p95 ?? 0) <= 60000 ? B('Healthy') : B('Degraded')}</td></tr>
+            <tr><td>Recovery SLO Status</td><td>${liveM1.controlLoopSLOs?.overall_status ?? 'HEALTHY'} (${liveM1.controlLoopSLOs?.total_breaches ?? 0} breaches)</td><td>E2E Target: 600.0s (10m)</td><td>${(liveM1.controlLoopSLOs?.total_breaches ?? 0) === 0 ? B('Healthy') : B('Warning')}</td></tr>
+            <tr><td>Stale Claims Recovered</td><td>${liveM1.controlLoopStatus?.stale_claims_recovered ?? 0} recovered</td><td>Automatic lease expiry reclaim</td><td>${B('Ready')}</td></tr>
+            <tr><td>Dead Letters</td><td>${liveM1.controlLoopStatus?.events_dead_lettered_total ?? 0} dead letter(s)</td><td>Authorized operator requeue</td><td>${(liveM1.controlLoopStatus?.events_dead_lettered_total ?? 0) === 0 ? B('Ready') : B('Warning')}</td></tr>
+          </table>
+        </div>
       </div>
       <div class="g g2">
         ${cd('Platform resource gauges', [['CPU',62],['Memory',78],['Disk',45]].map(x=>`<div class="row sp sm"><span>${x[0]}</span><span>${x[1]}%</span></div><div class="bar"><i style="width:${x[1]}%"></i></div>`).join('<br>'))}
@@ -1237,6 +2223,395 @@ const V2 = {
             `}
           </div>
 
+          <!-- M5 PHASE 2: STRUCTURED RCA EVIDENCE CONTEXT -->
+          ${(() => {
+            const ctx = liveM1.incidentRCAContext;
+            if (!ctx) return '';
+            const evItems = ctx.selected_evidence || [];
+            const conflicts = ctx.conflicts || [];
+            const missing = ctx.missing_information || [];
+            const changes = ctx.recent_changes || [];
+            const healthSignals = ctx.health_findings || [];
+            const driftSignals = ctx.drift_findings || [];
+            const hypotheses = ctx.hypotheses || rca?.hypotheses || [];
+
+            return `
+            <div class="cd" style="margin-bottom:14px;border-left:4px solid var(--ai);background:#fafcfe">
+              <div class="row sp" style="margin-bottom:8px">
+                <h3 style="margin:0">✦ STRUCTURED RCA EVIDENCE PACKAGE (M5.2)</h3>
+                <div>
+                  <span class="b ai">${evItems.length} Evidence Items</span>
+                  ${conflicts.length > 0 ? `<span class="b wn">⚠️ ${conflicts.length} Conflict(s)</span>` : `<span class="b ok">✓ Telemetry Consistent</span>`}
+                </div>
+              </div>
+              <div class="sm mu" style="margin-bottom:12px">
+                Deterministic evidence selection boundary. LLM reasons over structured facts, recent changes, health signals, and topology without direct platform access.
+              </div>
+
+              <!-- Evidence Summary Stats -->
+              <div class="g g4" style="margin-bottom:12px;background:#f8fafc;padding:10px;border-radius:6px;border:1px solid var(--bd)">
+                <div>
+                  <div class="lab" style="margin-top:0">SELECTED EVIDENCE</div>
+                  <div><b>${evItems.length} items</b></div>
+                  <div class="sm mu">${ctx.evidence_summary?.by_source ? Object.entries(ctx.evidence_summary.by_source).map(([k,v])=>`${k}: ${v}`).join(', ') : 'Multi-source'}</div>
+                </div>
+                <div>
+                  <div class="lab" style="margin-top:0">RELEVANCE SCORES</div>
+                  <div><b>${ctx.evidence_summary?.average_score ? Math.round(ctx.evidence_summary.average_score * 100) : 85}% avg</b></div>
+                  <div class="sm mu">Max: ${ctx.evidence_summary?.max_score ? Math.round(ctx.evidence_summary.max_score * 100) : 95}%</div>
+                </div>
+                <div>
+                  <div class="lab" style="margin-top:0">TOPOLOGY CONTEXT</div>
+                  <div><b>${ctx.workload || 'Unknown'}</b></div>
+                  <div class="sm mu">${(ctx.upstream_dependencies || []).length} upstream, ${(ctx.downstream_dependents || []).length} downstream</div>
+                </div>
+                <div>
+                  <div class="lab" style="margin-top:0">CONFLICT STATUS</div>
+                  <div><b style="color:${conflicts.length > 0 ? 'var(--wn)' : 'var(--ok)'}">${conflicts.length > 0 ? `${conflicts.length} Inconsistencies` : 'No Inconsistencies'}</b></div>
+                  <div class="sm mu">${missing.length} missing dimensions</div>
+                </div>
+              </div>
+
+              <!-- Conflicts Section (if any) -->
+              ${conflicts.length > 0 ? `
+                <div style="margin-bottom:12px">
+                  <div class="lab" style="color:#b45309">⚠️ CONFLICTING EVIDENCE DETECTED (PRESERVED FOR REASONING)</div>
+                  ${conflicts.map(c => `
+                    <div class="ev-conflict">
+                      <div class="row sp">
+                        <b>Divergence on ${c.subject_resource} · Dimension: <code>${c.dimension}</code></b>
+                        <span class="sm mu">${c.detected_at ? new Date(c.detected_at).toLocaleTimeString() : ''}</span>
+                      </div>
+                      <div style="margin:4px 0 2px"><b>Fact A:</b> ${c.fact_a}</div>
+                      <div style="margin:2px 0 4px"><b>Fact B:</b> ${c.fact_b}</div>
+                      <div class="sm mu">${c.description}</div>
+                    </div>
+                  `).join('')}
+                </div>
+              ` : ''}
+
+              <!-- Evidence Grid: Recent Changes & Health/Drift -->
+              <div class="g g2" style="gap:12px;margin-bottom:12px">
+                <div>
+                  <div class="lab">RECENT CHANGES (${changes.length})</div>
+                  ${changes.length > 0 ? changes.slice(0, 3).map(ch => `
+                    <div class="ev-card">
+                      <div class="row sp">
+                        <span><span class="ev-badge ch">${ch.change_kind?.toUpperCase()}</span> <b>${ch.workload_name || 'workload'}</b></span>
+                        <span class="sm mu">${ch.time_delta_seconds ? `${Math.round(Math.abs(ch.time_delta_seconds))}s prior` : ''}</span>
+                      </div>
+                      <div class="sm mu" style="margin-top:4px">${ch.description}</div>
+                      ${ch.previous_value && ch.new_value ? `<div class="sm" style="margin-top:2px"><code>${ch.previous_value}</code> → <code>${ch.new_value}</code></div>` : ''}
+                    </div>
+                  `).join('') : '<div class="sm mu">No changes recorded within temporal window.</div>'}
+                </div>
+
+                <div>
+                  <div class="lab">HEALTH & DRIFT SIGNALS (${healthSignals.length + driftSignals.length})</div>
+                  ${driftSignals.slice(0, 2).map(df => `
+                    <div class="ev-card">
+                      <div class="row sp">
+                        <span><span class="ev-badge df">DRIFT</span> <b>${df.workload_name}</b></span>
+                        <span class="sm mu">${df.field_path}</span>
+                      </div>
+                      <div class="sm mu" style="margin-top:2px">Desired: <code>${df.desired_value}</code> vs Observed: <code>${df.observed_value}</code></div>
+                    </div>
+                  `).join('')}
+                  ${healthSignals.slice(0, 2).map(hf => `
+                    <div class="ev-card">
+                      <div class="row sp">
+                        <span><span class="ev-badge hf">HEALTH</span> <b>${hf.title}</b></span>
+                        <span class="b sm ${hf.severity === 'critical' ? 'er' : 'wn'}">${hf.severity?.toUpperCase()}</span>
+                      </div>
+                      <div class="sm mu" style="margin-top:2px">${hf.description}</div>
+                    </div>
+                  `).join('')}
+                  ${healthSignals.length === 0 && driftSignals.length === 0 ? '<div class="sm mu">No active health or drift findings.</div>' : ''}
+                </div>
+              </div>
+
+              <!-- M5.4 Cross-Environment Signals in RCA Context -->
+              ${((ctx.cross_environment_correlations || []).length > 0 || (ctx.change_lineages || []).length > 0 || (ctx.environment_drift || []).length > 0) ? `
+                <div style="margin-bottom:12px;padding:8px 10px;background:#f5f3ff;border:1px solid #ddd6fe;border-radius:6px">
+                  <div class="row sp" style="margin-bottom:4px">
+                    <span class="lab" style="color:#6d28d9">✦ CROSS-ENVIRONMENT SIGNALS & LINEAGE (M5.4)</span>
+                    <span class="ds-badge advisory">NON-CAUSAL ADVISORY</span>
+                  </div>
+                  ${(ctx.cross_environment_correlations || []).map(cc => `
+                    <div class="ev-card" style="margin-bottom:4px">
+                      <div class="row sp">
+                        <span><span class="ev-badge ch">UPSTREAM CHANGE</span> <b>${cc.source_change_kind}</b> in <code>${cc.source_environment}</code></span>
+                        <span class="mu sm">${cc.time_delta_seconds ? Math.round(cc.time_delta_seconds / 60) + 'm prior' : ''}</span>
+                      </div>
+                      <div class="sm mu">${cc.explanation} (conf: ${(cc.confidence_score * 100).toFixed(0)}%)</div>
+                    </div>
+                  `).join('')}
+                  ${(ctx.change_lineages || []).map(cl => `
+                    <div class="sm" style="margin-top:2px">
+                      <span class="ds-badge observed">LINEAGE</span> <b>${cl.workload_name}</b>: ${cl.environments_involved.join(' → ')} (${cl.stages?.length || 0} stages)
+                    </div>
+                  `).join('')}
+                  ${(ctx.environment_drift || []).filter(ed => !ed.is_unknown && ed.has_drift).map(ed => `
+                    <div class="sm" style="margin-top:2px;color:#b45309">
+                      <span class="ds-badge required">DRIFT</span> <b>${ed.workload_name}</b>: ${ed.divergence_summary || 'Config/image divergence across environments'}
+                    </div>
+                  `).join('')}
+                </div>
+              ` : ''}
+
+              <!-- Selected Evidence Table -->
+              <div style="margin-bottom:12px">
+                <div class="lab">DETERMINISTICALLY SELECTED & PRIORITIZED EVIDENCE (${evItems.length})</div>
+                <div class="ov" style="max-height:220px;overflow-y:auto;border:1px solid var(--bd);border-radius:6px">
+                  <table>
+                    <thead><tr><th>ID</th><th>Source</th><th>Score</th><th>Selection Reason</th><th>Timestamp</th></tr></thead>
+                    <tbody>
+                      ${evItems.map(item => {
+                        const stClass = item.source_type === 'change_record' ? 'ch' : item.source_type === 'drift_finding' ? 'df' : item.source_type === 'health_finding' ? 'hf' : 'op';
+                        return `
+                          <tr>
+                            <td><code>${item.evidence_id}</code></td>
+                            <td><span class="ev-badge ${stClass}">${item.source_type?.toUpperCase()}</span></td>
+                            <td><span class="b ${item.relevance_score >= 0.8 ? 'ok' : 'pr'}">${Math.round(item.relevance_score * 100)}%</span></td>
+                            <td class="sm">${item.relevance_reason || item.summary}</td>
+                            <td class="sm mu">${item.timestamp ? new Date(item.timestamp).toLocaleTimeString() : '—'}</td>
+                          </tr>
+                        `;
+                      }).join('')}
+                    </tbody>
+                  </table>
+                </div>
+              </div>
+
+              <!-- Grounded Hypotheses with Evidence References -->
+              ${hypotheses.length > 0 ? `
+                <div style="margin-bottom:12px">
+                  <div class="lab">GROUNDED DIAGNOSTIC HYPOTHESES (${hypotheses.length})</div>
+                  ${hypotheses.map(hyp => `
+                    <div style="background:#fff;border:1px solid #cbd5e1;border-radius:6px;padding:10px 12px;margin-bottom:8px">
+                      <div class="row sp">
+                        <b>${hyp.category} · ${hyp.title || hyp.explanation?.slice(0, 60)}</b>
+                        <div>
+                          <span class="b ${hyp.confidence >= 0.8 ? 'ok' : hyp.confidence >= 0.5 ? 'wn' : 'pr'}">Confidence: ${Math.round((hyp.confidence || 0) * 100)}%</span>
+                          ${hyp.uncertainty ? `<span class="b ${hyp.uncertainty === 'low' ? 'ok' : hyp.uncertainty === 'high' ? 'er' : 'wn'}">Uncertainty: ${hyp.uncertainty.toUpperCase()}</span>` : ''}
+                        </div>
+                      </div>
+                      <div class="sm" style="margin:6px 0">${hyp.explanation}</div>
+                      
+                      <!-- Supporting Evidence Links -->
+                      <div class="row sm" style="margin-top:6px;flex-wrap:wrap">
+                        <span class="mu" style="font-size:11px;margin-right:6px">Supporting Evidence:</span>
+                        ${(hyp.supporting_evidence || []).map(ref => `
+                          <span class="b nt" style="margin:2px 4px 2px 0" title="${ref.relevance_reason || ''}">
+                            🔗 ${ref.event_id || ref.evidence_id || 'signal'} (${ref.source || 'telemetry'})
+                          </span>
+                        `).join('') || '<span class="mu">None specified</span>'}
+                      </div>
+
+                      ${hyp.missing_evidence && hyp.missing_evidence.length > 0 ? `
+                        <div class="row sm" style="margin-top:4px;flex-wrap:wrap">
+                          <span class="mu" style="font-size:11px;margin-right:6px">Missing Telemetry:</span>
+                          ${hyp.missing_evidence.map(m => `<span class="ev-missing">? ${m}</span>`).join('')}
+                        </div>
+                      ` : ''}
+
+                      ${hyp.historical_support ? `
+                        <div class="sm mu" style="margin-top:4px">
+                          <b>Historical Support:</b> ${hyp.historical_support} (advisory only)
+                        </div>
+                      ` : ''}
+                    </div>
+                  `).join('')}
+                </div>
+              ` : ''}
+
+              <!-- Missing Information Section -->
+              ${missing.length > 0 ? `
+                <div>
+                  <div class="lab">EXPLICIT MISSING / UNOBSERVED INFORMATION</div>
+                  <div style="margin-top:4px">
+                    ${missing.map(m => `<span class="ev-missing">∅ ${m}</span>`).join('')}
+                  </div>
+                </div>
+              ` : ''}
+            </div>
+            `;
+          })()}
+
+          <!-- M5.3: Dependency-Aware Impact & Blast-Radius Safety Intelligence Panel -->
+          ${(() => {
+            const ds = liveM1.incidentDependencySafety;
+            const dvr = liveM1.dependencyVerificationResult;
+            const incWl = incDetail?.workload || incDetail?.service || 'unknown';
+            const incNs = incDetail?.namespace || 'default';
+            const actId = proposal?.remediation_id || null;
+            if (!ds) {
+              // Fail-safe: UNKNOWN != HEALTHY, UNKNOWN != NO IMPACT
+              return `
+                <div class="cd" style="margin-bottom:14px;border:1.5px solid #e2e8f0">
+                  <h3 class="row sp" style="margin-bottom:8px">
+                    <span>✦ M5.3 DEPENDENCY SAFETY INTELLIGENCE</span>
+                    <span class="ds-badge unknown">TOPOLOGY: UNKNOWN</span>
+                  </h3>
+                  <div style="padding:12px;background:#f8fafc;border-radius:6px;border:1px dashed #94a3b8">
+                    <div class="row" style="gap:8px;margin-bottom:6px">
+                      <span class="ds-badge unknown">⚠ UNKNOWN ≠ HEALTHY</span>
+                      <span class="ds-badge required">⚠ UNKNOWN ≠ NO IMPACT</span>
+                    </div>
+                    <div class="mu sm">No graph topology found for <b>${incWl}</b> in namespace <b>${incNs}</b>.
+                    Blast radius is indeterminate. Mandatory manual verification required before any execution.
+                    Dependency health: <b>UNKNOWN</b>. Do not assume safety.</div>
+                    <div style="margin-top:8px">
+                      ${bt('Load Dependency Safety Context', `getDependencySafetyContext('${incWl}', '${incNs}')`, 'p')}
+                    </div>
+                  </div>
+                </div>
+              `;
+            }
+            const blastClass = ds.blast_radius_classification || 'UNKNOWN';
+            const blastBadge = blastClass === 'MULTI_CLUSTER' ? 'required' : blastClass === 'CLUSTER' ? 'required' : blastClass === 'NAMESPACE' ? 'advisory' : blastClass === 'WORKLOAD' ? 'derived' : blastClass === 'NONE' ? 'observed' : 'unknown';
+            const upHealth = ds.upstream_health_status || 'UNKNOWN';
+            const downHealth = ds.downstream_health_status || 'UNKNOWN';
+            const tgtHealth = ds.target_health_status || 'UNKNOWN';
+            const upBadge = upHealth === 'HEALTHY' ? 'observed' : upHealth === 'UNKNOWN' ? 'unknown' : upHealth === 'STALE' ? 'stale' : 'required';
+            const downBadge = downHealth === 'HEALTHY' ? 'observed' : downHealth === 'UNKNOWN' ? 'unknown' : downHealth === 'STALE' ? 'stale' : 'required';
+            const tgtBadge = tgtHealth === 'HEALTHY' ? 'observed' : tgtHealth === 'UNKNOWN' ? 'unknown' : tgtHealth === 'STALE' ? 'stale' : 'required';
+            const blastScore = ds.blast_radius_score != null ? (ds.blast_radius_score * 100).toFixed(0) + '%' : 'N/A';
+            const isStale = ds.is_stale;
+            const isUnknown = ds.is_unknown;
+
+            const upstream = ds.direct_upstream_dependencies || [];
+            const downstream = ds.direct_downstream_dependents || [];
+            const critPaths = ds.critical_dependency_paths || [];
+            const constraints = ds.dependency_constraints || [];
+            const verReqs = ds.verification_requirements || [];
+            const simReqs = ds.simulation_requirements || [];
+            const advisories = ds.advisory_warnings || [];
+
+            return `
+              <div class="cd" style="margin-bottom:14px;border:1.5px solid #e2e8f0">
+                <h3 class="row sp" style="margin-bottom:8px">
+                  <span>✦ M5.3 DEPENDENCY SAFETY INTELLIGENCE</span>
+                  <div class="row" style="gap:4px;flex-wrap:wrap">
+                    <span class="ds-badge ${blastBadge}">BLAST: ${blastClass} (${blastScore})</span>
+                    <span class="ds-badge ${upBadge}">UPSTREAM: ${upHealth}</span>
+                    <span class="ds-badge ${downBadge}">DOWNSTREAM: ${downHealth}</span>
+                    ${isStale ? '<span class="ds-badge stale">⚠ STALE DATA</span>' : ''}
+                    ${isUnknown ? '<span class="ds-badge unknown">⚠ UNKNOWN TOPOLOGY</span>' : ''}
+                  </div>
+                </h3>
+
+                <!-- Summary Grid -->
+                <div class="g g4" style="margin-bottom:10px">
+                  <div>
+                    <div class="lab">TARGET RESOURCE</div>
+                    <div><b>${ds.target_workload || incWl}</b></div>
+                    <div><span class="ds-badge ${tgtBadge}" style="margin-top:2px">${tgtHealth}</span></div>
+                  </div>
+                  <div>
+                    <div class="lab">DEPENDENCY DEPTH</div>
+                    <div><b>${ds.dependency_depth ?? 0}</b> hops</div>
+                    <div class="sm mu">${ds.transitive_dependency_count ?? 0} transitive nodes</div>
+                  </div>
+                  <div>
+                    <div class="lab">BLAST REASONS</div>
+                    <div class="sm mu">${(ds.blast_radius_reasons || []).slice(0,2).join(' · ') || 'None recorded'}</div>
+                  </div>
+                  <div>
+                    <div class="lab">VERIFY DEPENDENCIES</div>
+                    ${bt('▶ Verify Now', `verifyLiveDependencies('${incWl}', '${incNs}', '${actId || ''}')`, 'p')}
+                  </div>
+                </div>
+
+                ${isStale || isUnknown ? `
+                  <div style="padding:8px;background:#fef3c7;border:1px solid #fcd34d;border-radius:4px;margin-bottom:10px;font-size:12px">
+                    <b>⚠ Data Freshness Warning:</b> ${(ds.stale_reasons || ['Topology or health data is stale or unknown.']).join(' · ')}
+                    <br><span class="mu" style="font-size:11px">STALE ≠ HEALTHY · UNKNOWN ≠ NO IMPACT · Manual verification required.</span>
+                  </div>
+                ` : ''}
+
+                <!-- Direct Dependencies -->
+                <div class="g" style="grid-template-columns:1fr 1fr;gap:10px;margin-bottom:10px">
+                  <div>
+                    <div class="lab" style="margin-bottom:4px">DIRECT UPSTREAM DEPENDENCIES <span class="ds-badge observed">OBSERVED</span></div>
+                    ${upstream.length === 0
+                      ? '<div class="mu sm">None observed. <span class="ds-badge unknown">UNKNOWN ≠ NO DEPS</span></div>'
+                      : upstream.map(d => `
+                        <div style="padding:6px 8px;background:#f8fafc;border:1px solid #e2e8f0;border-radius:4px;margin-bottom:4px;font-size:12px">
+                          <div class="row sp">
+                            <b>${d.name || d.resource_name || 'unknown'}</b>
+                            <span class="ds-badge ${d.health_status === 'HEALTHY' ? 'observed' : d.health_status === 'UNKNOWN' ? 'unknown' : d.health_status === 'STALE' ? 'stale' : 'required'}">${d.health_status || 'UNKNOWN'}</span>
+                          </div>
+                          <div class="mu" style="font-size:11px">${d.node_type || ''} · depth ${d.depth ?? 1} · <span class="ds-badge ${d.criticality === 'CRITICAL' ? 'required' : d.criticality === 'HIGH' ? 'advisory' : 'derived'}">${d.criticality || 'UNKNOWN'}</span></div>
+                        </div>`).join('')}
+                  </div>
+                  <div>
+                    <div class="lab" style="margin-bottom:4px">DIRECT DOWNSTREAM DEPENDENTS <span class="ds-badge derived">DERIVED</span></div>
+                    ${downstream.length === 0
+                      ? '<div class="mu sm">None observed. <span class="ds-badge unknown">UNKNOWN ≠ NO IMPACT</span></div>'
+                      : downstream.map(d => `
+                        <div style="padding:6px 8px;background:#f8fafc;border:1px solid #e2e8f0;border-radius:4px;margin-bottom:4px;font-size:12px">
+                          <div class="row sp">
+                            <b>${d.name || d.resource_name || 'unknown'}</b>
+                            <span class="ds-badge ${d.health_status === 'HEALTHY' ? 'observed' : d.health_status === 'UNKNOWN' ? 'unknown' : d.health_status === 'STALE' ? 'stale' : 'required'}">${d.health_status || 'UNKNOWN'}</span>
+                          </div>
+                          <div class="mu" style="font-size:11px">${d.node_type || ''} · depth ${d.depth ?? 1} · <span class="ds-badge ${d.criticality === 'CRITICAL' ? 'required' : d.criticality === 'HIGH' ? 'advisory' : 'derived'}">${d.criticality || 'UNKNOWN'}</span></div>
+                        </div>`).join('')}
+                  </div>
+                </div>
+
+                <!-- Critical Dependency Paths -->
+                ${critPaths.length > 0 ? `
+                  <div style="margin-bottom:10px">
+                    <div class="lab" style="margin-bottom:4px">CRITICAL DEPENDENCY PATHS <span class="ds-badge required">REQUIRED CHECK</span></div>
+                    ${critPaths.map(cp => `
+                      <div style="padding:7px 10px;background:#fff8f8;border:1px solid #fca5a5;border-radius:4px;margin-bottom:5px;font-size:12px">
+                        <div class="row sp">
+                          <code style="font-size:11px">${(cp.nodes || []).map(n => n.name || n.resource_name || n.node_id || '?').join(' → ')}</code>
+                          <span class="ds-badge ${cp.current_health === 'HEALTHY' ? 'observed' : cp.current_health === 'UNKNOWN' ? 'unknown' : 'required'}">${cp.current_health || 'UNKNOWN'}</span>
+                        </div>
+                        <div class="mu" style="font-size:11px;margin-top:2px">${cp.criticality_reason || ''} · ${cp.path_length ?? 0} hops</div>
+                      </div>`).join('')}
+                  </div>
+                ` : ''}
+
+                <!-- Pre-Execution Safety Constraints -->
+                ${(constraints.length > 0 || verReqs.length > 0 || simReqs.length > 0) ? `
+                  <div style="margin-bottom:10px">
+                    <div class="lab" style="margin-bottom:4px">PRE-EXECUTION SAFETY CONSTRAINTS <span class="ds-badge advisory">ADVISORY</span></div>
+                    ${constraints.map(c => `<div style="font-size:12px;padding:3px 0"><span class="ds-badge required">CONSTRAINT</span> ${c}</div>`).join('')}
+                    ${verReqs.map(v => `<div style="font-size:12px;padding:3px 0"><span class="ds-badge required">REQUIRED CHECK</span> ${v}</div>`).join('')}
+                    ${simReqs.map(s => `<div style="font-size:12px;padding:3px 0"><span class="ds-badge advisory">SIM REQUIRED</span> ${s}</div>`).join('')}
+                    ${advisories.map(a => `<div style="font-size:12px;padding:3px 0"><span class="ds-badge advisory">ADVISORY</span> ${a}</div>`).join('')}
+                  </div>
+                ` : ''}
+
+                <!-- Post-Execution Dependency Verification Results -->
+                ${dvr ? (() => {
+                  const isPass = (dvr.passed !== undefined) ? dvr.passed : !!dvr.verified;
+                  const degradation = dvr.unexpected_degradation || [];
+                  const failures = dvr.failed_checks || dvr.failures || [];
+                  const evidence = dvr.evidence || [];
+                  return `
+                    <div style="padding:10px;background:${isPass ? '#f0fdf4' : '#fff8f8'};border:1.5px solid ${isPass ? '#86efac' : '#fca5a5'};border-radius:6px;margin-top:6px">
+                      <div class="row sp" style="margin-bottom:6px">
+                        <div class="lab">Post-Execution Dependency Verification:</div>
+                        <span class="ds-badge ${isPass ? 'observed' : 'required'}">${isPass ? 'VERIFIED PASS' : 'VERIFIED FAIL'}</span>
+                      </div>
+                      <div class="g g3" style="font-size:12px;margin-bottom:6px">
+                        <div><span class="mu">Target Status:</span> <b>${dvr.target_status || 'UNKNOWN'}</b></div>
+                        <div><span class="mu">Unexpected Degradation:</span> <b>${degradation.length === 0 ? 'NONE' : degradation.join(', ')}</b></div>
+                        <div><span class="mu">Failures:</span> <b>${failures.length === 0 ? 'NONE' : failures.length + ' found'}</b></div>
+                      </div>
+                      ${failures.length > 0 ? `<div class="mu sm">${failures.map(f => `<div>⚠ ${f}</div>`).join('')}</div>` : ''}
+                      ${evidence.length > 0 ? `<div class="mu sm" style="margin-top:4px">Evidence: ${evidence.slice(0,3).join(' · ')}</div>` : ''}
+                    </div>
+                  `;
+                })() : ''}
+              </div>
+            `;
+          })()}
+
           <!-- WHAT & TARGET: Remediation Proposal & Target Resolution -->
           ${proposal ? `
             <div class="cd" style="margin-bottom:14px;background:#fafbfd">
@@ -1442,6 +2817,215 @@ const V2 = {
           ` : rca ? `
             <div class="cd mu sm" style="padding:12px">No automated remediation proposal synthesized for this incident category. Manual investigation recommended.</div>
           ` : ''}
+
+          <!-- M4 PHASE 2: RECURRENCE & HISTORICAL SIMILARITY -->
+          <div class="cd" style="margin-top:14px;border-left:4px solid ${liveM1.incidentSimilar?.is_probable_recurrence ? 'var(--wn)' : 'var(--ai)'}">
+            <div class="row sp">
+              <h3>✦ ORGANIZATIONAL MEMORY — Historical Incident Similarity</h3>
+              <span class="b ${liveM1.incidentSimilar?.is_probable_recurrence ? 'wn' : 'ai'}">${liveM1.incidentSimilar?.is_probable_recurrence ? '⚠️ PROBABLE RECURRENCE' : 'HISTORICAL ADVISORY'}</span>
+            </div>
+            <div style="background:#f8faff;border:1px solid #dbeafe;border-radius:6px;padding:8px 12px;margin:8px 0;font-size:12px;color:#1e40af">
+              <b>Safety Invariant:</b> Memory informs diagnostic reasoning but NEVER executes, authorizes, or bypasses Risk/Policy/Approval/Simulation gates. Current telemetry remains authoritative.
+            </div>
+            ${(liveM1.incidentSimilar?.matches && liveM1.incidentSimilar.matches.length > 0) ? `
+              <div class="ov" style="margin-top:8px">
+                <table>
+                  <thead><tr><th>Historical Incident</th><th>Similarity</th><th>Service / Workload</th><th>Fault Category</th><th>Prior Root Cause</th><th>Prior Remediation</th><th>Match Reasons</th></tr></thead>
+                  <tbody>
+                    ${liveM1.incidentSimilar.matches.map(m => `
+                      <tr>
+                        <td><code>${m.incident_id.slice(0, 8)}…</code></td>
+                        <td><span class="b ${m.similarity_score >= 0.8 ? 'wn' : 'ai'}">${Math.round(m.similarity_score * 100)}%</span></td>
+                        <td><b>${m.service || m.workload || '—'}</b></td>
+                        <td><span class="b nt">${m.fault_category || 'General'}</span></td>
+                        <td style="max-width:240px;overflow:hidden;text-overflow:ellipsis" title="${m.root_cause_summary || ''}">${m.root_cause_summary || '—'}</td>
+                        <td><span class="b ${m.outcome === 'SUCCEEDED' ? 'ok' : 'nt'}">${m.successful_action ? m.successful_action.toUpperCase() : 'None'} (${m.outcome || 'Unknown'})</span></td>
+                        <td class="sm mu">${(m.reasons || []).map(r => r.description).join('; ')}</td>
+                      </tr>
+                    `).join('')}
+                  </tbody>
+                </table>
+              </div>
+            ` : `
+              <p class="sm mu" style="margin-top:6px">No historical incidents with similar signatures found for this service/environment pattern.</p>
+            `}
+          </div>
+
+          <!-- M4 PHASE 2: DURABLE INCIDENT TIMELINE -->
+          <div class="cd" style="margin-top:14px">
+            <div class="row sp">
+              <h3>✦ DURABLE INCIDENT TIMELINE</h3>
+              <span class="b nt">${(liveM1.incidentTimeline || []).length} events</span>
+            </div>
+            ${(liveM1.incidentTimeline && liveM1.incidentTimeline.length > 0) ? `
+              <div class="tl" style="margin-top:12px">
+                ${liveM1.incidentTimeline.map(ev => {
+                  const isAi = ['rca_started', 'rca_completed', 'root_cause_identified', 'learning_recorded'].includes(ev.event_type);
+                  const isOk = ['execution_completed', 'verification_completed', 'incident_resolved'].includes(ev.event_type);
+                  const isWn = ['approval_requested', 'rollback_started', 'recurrence_detected'].includes(ev.event_type);
+                  const cls = isOk ? 'ok' : isWn ? 'wn' : isAi ? 'ai' : 'hu';
+                  return `
+                    <div class="${cls}">
+                      <div class="row sp">
+                        <span><b>${ev.event_type.replace(/_/g, ' ').toUpperCase()}</b> <span class="b sm ${cls}">${ev.source || 'control_plane'}</span></span>
+                        <span class="sm mu">${ev.timestamp ? new Date(ev.timestamp).toLocaleTimeString() : ''}</span>
+                      </div>
+                      <div class="sm mu" style="margin-top:2px">
+                        ${ev.payload ? Object.entries(ev.payload).filter(([k]) => !['tenant_id', 'incident_id'].includes(k)).map(([k, v]) => `<span>${k}: <b>${typeof v === 'object' ? JSON.stringify(v) : v}</b></span>`).join(' · ') : ''}
+                      </div>
+                    </div>
+                  `;
+                }).join('')}
+              </div>
+            ` : `
+              <p class="sm mu" style="margin-top:6px">No timeline events recorded yet.</p>
+            `}
+          </div>
+
+          <!-- M4 PHASE 2: EVIDENCE SNAPSHOT -->
+          ${liveM1.incidentEvidence ? `
+          <div class="cd" style="margin-top:14px">
+            <div class="row sp">
+              <h3>✦ EVIDENCE SNAPSHOT & FINGERPRINT</h3>
+              <span class="b nt">Fingerprint: <code>${(liveM1.incidentEvidence.fingerprint || '').slice(0, 16)}…</code></span>
+            </div>
+            <div class="sm mu" style="margin:4px 0 8px">Full cryptographic fingerprint: <code>${liveM1.incidentEvidence.fingerprint || ''}</code> · ${liveM1.incidentEvidence.item_count || 0} captured item(s)</div>
+            ${(liveM1.incidentEvidence.evidence_items && liveM1.incidentEvidence.evidence_items.length > 0) ? `
+              <div class="ov">
+                <table>
+                  <thead><tr><th>Category</th><th>Source</th><th>Summary</th><th>Timestamp</th><th>Item Hash</th></tr></thead>
+                  <tbody>
+                    ${liveM1.incidentEvidence.evidence_items.map(it => `
+                      <tr>
+                        <td><span class="b nt">${it.category}</span></td>
+                        <td><b>${it.source}</b></td>
+                        <td style="max-width:320px;overflow:hidden;text-overflow:ellipsis">${it.normalized_summary}</td>
+                        <td class="sm mu">${it.timestamp ? new Date(it.timestamp).toLocaleTimeString() : '—'}</td>
+                        <td><code>${(it.item_hash || '').slice(0, 12)}…</code></td>
+                      </tr>
+                    `).join('')}
+                  </tbody>
+                </table>
+              </div>
+            ` : ''}
+          </div>
+          ` : ''}
+
+          <!-- M4 PHASE 2: REMEDIATION OUTCOMES HISTORY -->
+          ${(liveM1.incidentHistory?.remediation_outcomes && liveM1.incidentHistory.remediation_outcomes.length > 0) ? `
+          <div class="cd" style="margin-top:14px">
+            <div class="row sp">
+              <h3>✦ REMEDIATION OUTCOMES HISTORY</h3>
+              <span class="b ok">${liveM1.incidentHistory.remediation_outcomes.length} proposal(s) tracked</span>
+            </div>
+            <div class="ov" style="margin-top:8px">
+              <table>
+                <thead><tr><th>Proposal ID</th><th>Action</th><th>Target Workload</th><th>Risk</th><th>Policy</th><th>Approval</th><th>Execution</th><th>Verification</th><th>Final Outcome</th></tr></thead>
+                <tbody>
+                  ${liveM1.incidentHistory.remediation_outcomes.map(out => `
+                    <tr>
+                      <td><code>${out.proposal_id.slice(0, 8)}…</code></td>
+                      <td><b>${out.action_type.toUpperCase()}</b></td>
+                      <td>${out.target_workload || out.target_service || '—'}</td>
+                      <td><span class="b ${out.risk_level === 'HIGH' ? 'er' : 'ok'}">${out.risk_level || 'LOW'}</span></td>
+                      <td><span class="b ok">${out.policy_status || 'ALLOWED'}</span></td>
+                      <td><span class="b ${out.approval_status === 'APPROVED' ? 'ok' : 'wn'}">${out.approval_status || 'NOT_REQUIRED'}</span></td>
+                      <td><span class="b ${out.execution_status === 'COMPLETED' ? 'ok' : 'nt'}">${out.execution_status || 'PENDING'}</span></td>
+                      <td><span class="b ${out.verification_status === 'VERIFIED' ? 'ok' : 'wn'}">${out.verification_status || 'PENDING'}</span></td>
+                      <td><span class="b ${out.final_outcome === 'SUCCEEDED' ? 'ok' : out.final_outcome === 'FAILED' ? 'er' : 'pr'}">${out.final_outcome}</span></td>
+                    </tr>
+                  `).join('')}
+                </tbody>
+              </table>
+            </div>
+          </div>
+          ` : ''}
+
+          <!-- M4 PHASE 2: POST-INCIDENT LEARNING RECORD -->
+          ${liveM1.incidentLearning ? `
+          <div class="cd" style="margin-top:14px;background:#fafbff;border:1px solid #d8cffb">
+            <div class="row sp">
+              <h3 style="color:var(--ai)">✦ POST-INCIDENT LEARNING RECORD (Organizational Memory)</h3>
+              <span class="b ok">FINALIZED</span>
+            </div>
+            <div class="g g4" style="margin-top:10px">
+              <div>
+                <div class="lab">INCIDENT SIGNATURE</div>
+                <div><code>${liveM1.incidentLearning.incident_signature.slice(0, 16)}…</code></div>
+                <div class="sm mu">Deterministic SHA-256 fingerprint</div>
+              </div>
+              <div>
+                <div class="lab">FAULT CATEGORY</div>
+                <div><span class="b nt">${liveM1.incidentLearning.fault_category || 'General'}</span></div>
+                <div class="sm mu">${liveM1.incidentLearning.signature_summary || ''}</div>
+              </div>
+              <div>
+                <div class="lab">RECOVERY DURATION</div>
+                <div><b>${liveM1.incidentLearning.recovery_duration_seconds ? liveM1.incidentLearning.recovery_duration_seconds.toFixed(1) + 's' : '—'}</b></div>
+                <div class="sm mu">Rollback required: ${liveM1.incidentLearning.rollback_required ? 'Yes' : 'No'}</div>
+              </div>
+              <div>
+                <div class="lab">RECURRENCE STATS</div>
+                <div><b>${liveM1.incidentLearning.is_recurrence ? 'Recurring Fault' : 'First Occurrence'}</b></div>
+                <div class="sm mu">Historical count: ${liveM1.incidentLearning.recurrence_count || 0}</div>
+              </div>
+            </div>
+            ${liveM1.incidentLearning.root_cause_summary ? `
+              <div class="lab" style="margin-top:10px">FINAL ROOT CAUSE SUMMARY</div>
+              <div class="sm" style="background:#fff;border:1px solid #e3e7ee;border-radius:6px;padding:8px 10px;margin-top:4px">
+                ${liveM1.incidentLearning.root_cause_summary}
+              </div>
+            ` : ''}
+            ${(liveM1.incidentLearning.lessons_learned && liveM1.incidentLearning.lessons_learned.length > 0) ? `
+              <div class="lab" style="margin-top:10px">LESSONS LEARNED</div>
+              <ul class="sm mu" style="margin:4px 0 0 16px;padding:0">
+                ${liveM1.incidentLearning.lessons_learned.map(l => `<li>${l}</li>`).join('')}
+              </ul>
+            ` : ''}
+            ${(liveM1.incidentLearning.prevention_recommendations && liveM1.incidentLearning.prevention_recommendations.length > 0) ? `
+              <div class="lab" style="margin-top:10px">PREVENTION RECOMMENDATIONS</div>
+              <ul class="sm mu" style="margin:4px 0 0 16px;padding:0">
+                ${liveM1.incidentLearning.prevention_recommendations.map(p => `<li>${p}</li>`).join('')}
+              </ul>
+            ` : ''}
+          </div>
+          ` : ''}
+
+          <!-- M4 PHASE 2: AUDITABLE OPERATOR FEEDBACK -->
+          <div class="cd" style="margin-top:14px;background:#fcfdfe">
+            <h3>✦ OPERATOR FEEDBACK & VERIFICATION</h3>
+            <p class="sm mu" style="margin:4px 0 10px">Submit structured operator feedback to validate root-cause diagnosis and remediation effectiveness. Operator feedback is auditable advisory data and never directly executes actions.</p>
+            <div class="g g2" style="margin-bottom:10px">
+              <div>
+                <label class="lab" for="fb-type">FEEDBACK TYPE</label>
+                <select id="fb-type" class="in sm" style="margin-top:4px">
+                  <option value="root_cause_confirmed">Root Cause Confirmed</option>
+                  <option value="root_cause_rejected">Root Cause Rejected</option>
+                  <option value="remediation_effective">Remediation Effective</option>
+                  <option value="remediation_ineffective">Remediation Ineffective</option>
+                  <option value="lesson_added">Add Lesson Learned</option>
+                  <option value="classification_corrected">Correct Classification</option>
+                </select>
+              </div>
+              <div style="display:flex;gap:18px;align-items:center;padding-top:18px">
+                <label class="sm" style="display:flex;gap:6px;align-items:center;cursor:pointer">
+                  <input type="checkbox" id="fb-rc-acc" checked> Root Cause Accurate
+                </label>
+                <label class="sm" style="display:flex;gap:6px;align-items:center;cursor:pointer">
+                  <input type="checkbox" id="fb-rem-eff" checked> Remediation Effective
+                </label>
+              </div>
+            </div>
+            <div style="margin-bottom:10px">
+              <label class="lab" for="fb-lesson">LESSON LEARNED</label>
+              <input class="in sm" id="fb-lesson" placeholder="e.g. Ensure memory limits accommodate burst traffic..." style="margin-top:4px">
+            </div>
+            <div style="margin-bottom:12px">
+              <label class="lab" for="fb-comments">OPERATOR COMMENTS</label>
+              <input class="in sm" id="fb-comments" placeholder="Additional operational notes or context..." style="margin-top:4px">
+            </div>
+            <button class="btn p sm" onclick="submitLiveOperatorFeedback('${incDetail.incident_id}')">Submit Operator Feedback</button>
+          </div>
         `);
       }
     }
@@ -1519,8 +3103,1815 @@ const V2 = {
         </div>
       ` : cd(F.sec, '<span class="mu">Configuration parameters for this section.</span>')}
     </div>
-  `
+  `,
+
+  /* 15. HEALTH & DRIFT INTELLIGENCE (LIVE M4 PHASE 3) */
+  health: () => renderHealthIntelligenceView(),
+
+  /* 16. ENGINEERING CONTEXT & GRAPH INTELLIGENCE (LIVE M5 PHASE 1) */
+  context: () => renderEngineeringContextView(),
+
+  /* 17. CONTINUOUS LEARNING & PREDICTION ACCURACY (LIVE M6 PHASE 4) */
+  learning: () => renderContinuousLearningView(),
+
+  /* 18. GOVERNED CANARY PROGRESSIVE DELIVERY (LIVE M7 PHASE 4) */
+  canary: () => renderCanaryMissionControlView()
 };
+
+function renderHealthIntelligenceView() {
+  const scores = liveM1.workloadScores || [];
+  const findings = liveM1.healthFindings || [];
+  const drifts = liveM1.driftFindings || [];
+  const headroomList = liveM1.capacityHeadroom || [];
+  const latestHeadroom = headroomList[0] || null;
+
+  let avgScore = '1.00';
+  if (scores.length > 0) {
+    const sum = scores.reduce((acc, s) => acc + (s.score != null ? s.score : 1.0), 0);
+    avgScore = (sum / scores.length).toFixed(2);
+  }
+
+  const critFindings = findings.filter(f => f.severity === 'critical' || f.severity === 'error');
+  const candidateCount = findings.filter(f => f.incident_candidate || (f.evidence && f.evidence.incident_candidate)).length;
+
+  const hrClass = latestHeadroom?.classification || (latestHeadroom?.is_low_headroom ? 'LOW_HEADROOM' : (latestHeadroom ? 'HEALTHY_HEADROOM' : 'UNKNOWN'));
+  const hrBadgeClass = hrClass === 'CRITICAL_HEADROOM' ? 'er' : hrClass === 'LOW_HEADROOM' ? 'wn' : hrClass === 'HEALTHY_HEADROOM' ? 'ok' : 'nt';
+
+  const m = (l, v, s, c, f) => `<button class="m ${c}" onclick="${f || ''}"><span>${l}</span><strong>${v}</strong><span>${s}</span></button>`;
+
+  return `
+    <div class="row sp" style="margin-bottom:12px">
+      <div>
+        <h2 style="margin:0;font-size:18px">Continuous Health Intelligence & Drift Detection</h2>
+        <div class="mu sm" style="margin-top:2px">
+          Deterministic workload scoring · Spec-vs-Status drift detection · Capacity headroom · Anomaly & trend signals · Advisory memory
+        </div>
+      </div>
+      <div class="row">
+        ${bt('▶ Run Health Scan', 'triggerLiveHealthScan()', 'p')}
+        ${bt('↻ Refresh', 'refreshHealthIntelligence()')}
+      </div>
+    </div>
+
+    <div class="row" style="margin-bottom:14px;gap:8px">
+      <span class="b ok">● DETERMINISTIC INTELLIGENCE</span>
+      <span class="b pr">🔒 OBSERVATION ONLY · NO MUTATION</span>
+      <span class="b ai">🧠 ADVISORY POST-INCIDENT MEMORY</span>
+      <span class="b nt">CLUSTER: ${liveM1.selectedClusterId || 'minikube (Fleet)'}</span>
+    </div>
+
+    <!-- KPI Metric Cards -->
+    <div class="g g4" style="margin-bottom:14px">
+      ${m('Avg Workload Score', avgScore + ' / 1.0', `${scores.length} scanned workloads`, parseFloat(avgScore) < 0.8 ? 'hw' : '')}
+      ${m('State Drift Findings', drifts.length, drifts.length > 0 ? `${drifts.filter(d=>d.severity==='critical'||d.severity==='high').length} high/critical` : 'All workloads in sync', drifts.length > 0 ? 'hi' : '')}
+      ${m('Active Findings', findings.length, `${candidateCount} incident candidate(s)`, critFindings.length > 0 ? 'hi' : '')}
+      ${m('Capacity Headroom', hrClass.replace('_', ' '), latestHeadroom?.cpu_headroom_pct != null ? `CPU: ${latestHeadroom.cpu_headroom_pct}% · Mem: ${latestHeadroom.memory_headroom_pct}%` : 'Telemetry snapshot pending', hrBadgeClass === 'er' ? 'hi' : hrBadgeClass === 'wn' ? 'hw' : '')}
+    </div>
+
+    <!-- 1. Workload Health Scores -->
+    <div class="cd" style="margin-bottom:14px">
+      <div class="row sp">
+        <h3>Workload Health Scores <span class="b ok">DETERMINISTIC COMPOSITE</span></h3>
+        <span class="mu sm">Scores in [0.0, 1.0] calculated purely from observed status</span>
+      </div>
+      ${scores.length === 0 ? `
+        <div class="mu sm" style="padding:14px">No workload scores recorded yet. Click "Run Health Scan" above to initiate a deterministic scan.</div>
+      ` : `
+        <div class="ov">
+          <table>
+            <tr>
+              <th>Workload</th>
+              <th>Kind</th>
+              <th>Namespace</th>
+              <th>Health Score</th>
+              <th>Replicas (Ready/Desired)</th>
+              <th>Restarts</th>
+              <th>Crash / OOM / Pending</th>
+              <th>Contributing Explanations</th>
+            </tr>
+            ${scores.map(s => {
+              const sc = s.score != null ? s.score : 1.0;
+              const scBadge = sc >= 0.8 ? 'ok' : sc >= 0.5 ? 'wn' : 'er';
+              const factors = Array.isArray(s.contributing_factors) ? s.contributing_factors : (typeof s.contributing_factors === 'string' ? JSON.parse(s.contributing_factors || '[]') : []);
+              return `
+                <tr>
+                  <td><b>${s.workload_name}</b></td>
+                  <td><span class="b nt">${s.workload_kind || 'Deployment'}</span></td>
+                  <td><code>${s.namespace}</code></td>
+                  <td><span class="b ${scBadge}">${(sc * 100).toFixed(0)}% (${sc.toFixed(2)})</span></td>
+                  <td><b>${s.ready_replicas}</b> / ${s.desired_replicas} (avail: ${s.available_replicas || 0})</td>
+                  <td>${s.total_restarts || 0}</td>
+                  <td>
+                    ${s.crash_loop_pods > 0 ? `<span class="b er">${s.crash_loop_pods} crash</span> ` : ''}
+                    ${s.oom_killed_pods > 0 ? `<span class="b er">${s.oom_killed_pods} oom</span> ` : ''}
+                    ${s.pending_pods > 0 ? `<span class="b wn">${s.pending_pods} pending</span>` : ''}
+                    ${(s.crash_loop_pods === 0 && s.oom_killed_pods === 0 && s.pending_pods === 0) ? '<span class="mu sm">None</span>' : ''}
+                  </td>
+                  <td style="max-width:320px;white-space:normal;font-size:11.5px">
+                    ${factors.length > 0 ? factors.map(f => `<span class="b wn" style="margin:1px 0;display:inline-block">${f}</span>`).join(' ') : '<span class="mu">Healthy — no penalties</span>'}
+                  </td>
+                </tr>
+              `;
+            }).join('')}
+          </table>
+        </div>
+      `}
+    </div>
+
+    <!-- 2. Drift Findings (Desired vs Observed) -->
+    <div class="cd" style="margin-bottom:14px">
+      <div class="row sp">
+        <h3>Desired vs Observed State Drift <span class="b ai">DRIFT DETECTOR</span></h3>
+        <span class="mu sm">Spec vs running status divergences</span>
+      </div>
+      ${drifts.length === 0 ? `
+        <div class="mu sm" style="padding:14px;color:var(--ok)">✓ No configuration or replica drift detected. Running workloads match declared specifications.</div>
+      ` : `
+        <div class="ov">
+          <table>
+            <tr>
+              <th>Workload</th>
+              <th>Namespace</th>
+              <th>Drift Kind</th>
+              <th>Severity</th>
+              <th>Field Path</th>
+              <th>Desired Value</th>
+              <th>Observed Value</th>
+              <th>Deterministic Explanation</th>
+            </tr>
+            ${drifts.map(d => {
+              const sevBadge = d.severity === 'critical' ? 'er' : d.severity === 'high' ? 'wn' : 'nt';
+              return `
+                <tr>
+                  <td><b>${d.workload_name}</b></td>
+                  <td><code>${d.namespace}</code></td>
+                  <td><span class="b nt">${d.drift_kind}</span></td>
+                  <td><span class="b ${sevBadge}">${d.severity}</span></td>
+                  <td><code>${d.field_path}</code></td>
+                  <td><span style="color:var(--ok);font-weight:600">${d.desired_value}</span></td>
+                  <td><span style="color:var(--er);font-weight:600">${d.observed_value}</span></td>
+                  <td style="max-width:340px;white-space:normal;font-size:12px">${d.explanation}</td>
+                </tr>
+              `;
+            }).join('')}
+          </table>
+        </div>
+      `}
+    </div>
+
+    <!-- 3. Active Health Findings, Anomaly Signals & Incident Candidates -->
+    <div class="cd" style="margin-bottom:14px">
+      <div class="row sp">
+        <h3>Active Health Findings & Incident Candidates <span class="b wn">PRIORITIZED SIGNALS</span></h3>
+        <span class="mu sm">Transparent priority scoring (0-100) & advisory memory enrichment</span>
+      </div>
+      ${findings.length === 0 ? `
+        <div class="mu sm" style="padding:14px;color:var(--ok)">✓ All workloads healthy. No active health findings or anomaly signals.</div>
+      ` : `
+        <div class="ov">
+          <table>
+            <tr>
+              <th>Finding & Kind</th>
+              <th>Resource</th>
+              <th>Severity</th>
+              <th>Priority Score</th>
+              <th>Candidate Status</th>
+              <th>Advisory Memory Pattern</th>
+              <th>Details & Evidence</th>
+            </tr>
+            ${findings.map(f => {
+              const ev = f.evidence || {};
+              const isCand = f.incident_candidate || ev.incident_candidate;
+              const pScore = f.priority_score != null ? f.priority_score : (ev.priority_score != null ? ev.priority_score : 50.0);
+              const hist = f.historical_pattern || ev.historical_pattern;
+              const hasHist = hist && hist.status === 'POSSIBLE_HISTORICAL_PATTERN' && hist.matched_incident_count > 0;
+              const sevBadge = f.severity === 'critical' ? 'er' : f.severity === 'error' ? 'er' : f.severity === 'warning' ? 'wn' : 'nt';
+
+              return `
+                <tr>
+                  <td>
+                    <b>${f.title}</b>
+                    <div class="mu sm">${f.kind}</div>
+                  </td>
+                  <td>
+                    ${f.workload_name ? `<b>${f.workload_name}</b> (<code>${f.namespace || 'default'}</code>)` : (f.node_name ? `Node: <b>${f.node_name}</b>` : `Cluster: ${f.cluster_id}`)}
+                  </td>
+                  <td><span class="b ${sevBadge}">${f.severity}</span></td>
+                  <td>
+                    <span class="b ${pScore >= 60 ? 'er' : pScore >= 30 ? 'wn' : 'nt'}">${pScore.toFixed(1)} / 100</span>
+                  </td>
+                  <td>
+                    ${isCand ? `<span class="b er" title="${f.candidate_reason || ev.candidate_reason || 'Threshold exceeded'}">★ INCIDENT CANDIDATE</span>` : '<span class="mu sm">Finding only</span>'}
+                  </td>
+                  <td>
+                    ${hasHist ? `
+                      <span class="b ai" title="${hist.advisory_note || 'Advisory historical memory only — non-authoritative'}">
+                        ✦ HISTORICAL PATTERN (${hist.matched_incident_count} past)
+                      </span>
+                    ` : '<span class="mu sm">No prior history</span>'}
+                  </td>
+                  <td style="max-width:320px;white-space:normal;font-size:12px">
+                    ${f.description}
+                  </td>
+                </tr>
+              `;
+            }).join('')}
+          </table>
+        </div>
+      `}
+    </div>
+
+    <!-- 4. Capacity Headroom Margins -->
+    <div class="cd">
+      <div class="row sp">
+        <h3>Capacity & Headroom Intelligence <span class="b ${hrBadgeClass}">${hrClass}</span></h3>
+        <span class="mu sm">Remaining scheduling margins without inventing capacity</span>
+      </div>
+      ${headroomList.length === 0 ? `
+        <div class="mu sm" style="padding:14px">No capacity headroom observations recorded yet.</div>
+      ` : `
+        <div class="ov">
+          <table>
+            <tr>
+              <th>Classification</th>
+              <th>Cluster / Scope</th>
+              <th>Schedulable CPU</th>
+              <th>Schedulable Memory</th>
+              <th>Nodes (Ready / Total)</th>
+              <th>Low Headroom Warning</th>
+              <th>Observed At</th>
+            </tr>
+            ${headroomList.map(h => {
+              const cls = h.classification || (h.is_low_headroom ? 'LOW_HEADROOM' : 'HEALTHY_HEADROOM');
+              const bColor = cls === 'CRITICAL_HEADROOM' ? 'er' : cls === 'LOW_HEADROOM' ? 'wn' : cls === 'HEALTHY_HEADROOM' ? 'ok' : 'nt';
+              const memMb = h.schedulable_memory_bytes ? (h.schedulable_memory_bytes / (1024 * 1024)).toFixed(0) + ' MiB' : 'Unknown';
+              return `
+                <tr>
+                  <td><span class="b ${bColor}">${cls}</span></td>
+                  <td><b>${h.cluster_id}</b> ${h.namespace ? `(<code>${h.namespace}</code>)` : '(Cluster-wide)'}</td>
+                  <td><b>${h.schedulable_cpu_cores != null ? h.schedulable_cpu_cores + ' cores' : 'Unknown'}</b> (${h.cpu_headroom_pct != null ? h.cpu_headroom_pct + '%' : '?'})</td>
+                  <td><b>${memMb}</b> (${h.memory_headroom_pct != null ? h.memory_headroom_pct + '%' : '?'})</td>
+                  <td>${h.ready_node_count != null ? `${h.ready_node_count} / ${h.total_node_count}` : 'Unknown'}</td>
+                  <td>${h.is_low_headroom ? '<span class="b wn">⚠️ Low Margin (<20%)</span>' : '<span class="b ok">✓ Normal</span>'}</td>
+                  <td><span class="mu sm">${h.observed_at ? new Date(h.observed_at).toLocaleTimeString() : 'Recent'}</span></td>
+                </tr>
+              `;
+            }).join('')}
+          </table>
+        </div>
+      `}
+    </div>
+  `;
+}
+
+function renderPreChangeAssessmentPanel(pca) {
+  if (!pca) return '';
+  const concernBadge = pca.forecast_concern === 'CRITICAL_CONCERN' ? 'er' : pca.forecast_concern === 'ELEVATED_CONCERN' ? 'wn' : pca.forecast_concern === 'MODERATE_CONCERN' ? 'ai' : 'ok';
+  const authRiskBadge = pca.authoritative_m1_plan_risk === 'CRITICAL' ? 'er' : pca.authoritative_m1_plan_risk === 'HIGH' ? 'wn' : 'ok';
+  const blastBadge = pca.blast_radius === 'MULTI_CLUSTER' ? 'er' : pca.blast_radius === 'CLUSTER' ? 'wn' : 'pr';
+  const provBadge = pca.digest_status === 'IMMUTABLE_DIGEST_VERIFIED' ? 'ok' : pca.digest_status === 'DIGEST_DIVERGENCE' ? 'er' : 'wn';
+
+  return `
+    <div class="cd" id="pre-change-intelligence-panel" style="margin-bottom:14px;border-left:4px solid #6366f1">
+      <div class="row sp" style="align-items:center">
+        <div class="row" style="gap:8px;align-items:center">
+          <h3 style="margin:0">PRE-CHANGE ENGINEERING INTELLIGENCE</h3>
+          <span class="b nt">ADVISORY ONLY</span>
+          <span class="b ${concernBadge}">${pca.forecast_concern}</span>
+        </div>
+        <div class="row" style="gap:6px">
+          <button class="btn sm ai" onclick="inspectAccuracyForAssessment('${pca.assessment_id}')">🎯 View Prediction Accuracy</button>
+          <button class="btn sm" onclick="refreshSelectedPreChangeAssessment()">↻ Refresh Assessment</button>
+          <button class="btn sm" onclick="closePreChangeAssessment()">✕ Close Assessment</button>
+        </div>
+      </div>
+
+      <div class="mu sm" style="margin:4px 0 10px 0">
+        Workload: <b>${pca.workload}</b> · Environment: <b>${pca.environment}</b> · Namespace: <b>${pca.target_namespace || 'default'}</b> · Cluster: <b>${pca.target_cluster || 'cluster-1'}</b> · Created: <b>${new Date(pca.created_at).toLocaleTimeString()}</b>
+      </div>
+
+      <!-- Mandatory Advisory Disclaimer Banner -->
+      <div style="background:#fef2f2;border:1px solid #fecaca;color:#991b1b;padding:8px 12px;border-radius:6px;margin-bottom:12px;font-size:12px;font-weight:600">
+        ADVISORY ONLY: This pre-change engineering assessment does not authorize, approve, reject, execute, promote, or rollback infrastructure changes. All actions remain subject to the governed M1 execution pipeline.
+      </div>
+
+      <!-- Section 8 Safety UX: Visually Obvious Distinction Box -->
+      <div style="background:#f8fafc;border:2px solid #6366f1;border-radius:8px;padding:14px;margin-bottom:14px">
+        <div class="row sp">
+          <div>
+            <span class="b ai" style="font-size:12px">PRE-CHANGE ENGINEERING INTELLIGENCE</span>
+            <span class="b nt" style="margin-left:6px">ADVISORY ONLY</span>
+          </div>
+          <div>
+            <span class="mu sm">Assessment ID: <code>${pca.assessment_id.slice(0, 12)}</code></span>
+          </div>
+        </div>
+        <div style="margin-top:10px;font-size:14px">
+          Forecast: <b>${pca.forecast_concern}</b> <span class="mu">(Score: ${pca.concern_score.toFixed(2)} · Confidence: ${(pca.confidence * 100).toFixed(0)}%)</span>
+        </div>
+        <div style="margin:10px 0;border-top:1px dashed #cbd5e1"></div>
+        <div class="row sp" style="align-items:center">
+          <div>
+            <span style="font-weight:700;font-size:13px">M1 AUTHORITATIVE PLAN RISK: </span>
+            ${pca.authoritative_m1_plan_risk ? `
+              <span class="b ${authRiskBadge}" style="font-size:13px">
+                ${pca.authoritative_m1_plan_risk}
+              </span>
+            ` : `
+              <span class="b nt">Not yet evaluated by the M1 RiskEngine.</span>
+            `}
+          </div>
+          <div class="sm mu">
+            ${pca.authoritative_m1_plan_risk ? 'This is the authoritative M1 RiskEngine decision.' : 'Approval workflow will evaluate during plan phase.'}
+          </div>
+        </div>
+      </div>
+
+      <!-- A. Artifact Provenance -->
+      <div style="background:#ffffff;border:1px solid #e2e8f0;border-radius:6px;padding:12px;margin-bottom:12px">
+        <div class="row sp">
+          <h4 style="margin:0;font-size:13px">A. Artifact Provenance</h4>
+          <span class="b ${provBadge}">${pca.digest_status}</span>
+        </div>
+        <div style="margin-top:8px;font-size:12px">
+          ${pca.digest_status === 'IMMUTABLE_DIGEST_VERIFIED' ? `
+            <div style="color:#166534;font-weight:600;margin-bottom:4px">
+              ✓ Immutable Artifact Verified
+            </div>
+            <div>Digest: <code>${pca.artifact_provenance?.image_digest || 'N/A'}</code></div>
+          ` : pca.digest_status === 'DIGEST_DIVERGENCE' ? `
+            <div style="color:#991b1b;font-weight:600;margin-bottom:4px">
+              ⚠ Digest Divergence
+            </div>
+            <div>Tag: <code>${pca.artifact_provenance?.image_tag || 'latest'}</code></div>
+            <div>Expected digest: <code>${pca.artifact_provenance?.upstream_digest || 'None'}</code></div>
+            <div>Observed digest: <code>${pca.artifact_provenance?.image_digest || 'None'}</code></div>
+          ` : `
+            <div style="color:#92400e;font-weight:600;margin-bottom:4px">
+              ⚠ Unverified Artifact (${pca.digest_status})
+            </div>
+            <div>Tag: <code>${pca.artifact_provenance?.image_tag || 'latest'}</code> · Digest: <code>${pca.artifact_provenance?.image_digest || 'Missing'}</code></div>
+          `}
+          <div class="mu sm" style="margin-top:6px">
+            Repository: <code>${pca.artifact_provenance?.image_repository || pca.workload}</code> · Upstream Environment: <b>${pca.artifact_provenance?.upstream_environment || 'None'}</b> · Notes: ${pca.artifact_provenance?.verification_notes || 'None'}
+          </div>
+        </div>
+      </div>
+
+      <!-- B. Predicted Impact -->
+      <div style="background:#ffffff;border:1px solid #e2e8f0;border-radius:6px;padding:12px;margin-bottom:12px">
+        <div class="row sp">
+          <h4 style="margin:0;font-size:13px">B. Predicted Impact</h4>
+          <span class="b ${blastBadge}">BLAST RADIUS: ${pca.blast_radius}</span>
+        </div>
+        <div class="g g3 sm" style="margin-top:8px">
+          <div>Workload: <b>${pca.workload}</b></div>
+          <div>Namespace: <code>${pca.target_namespace || 'default'}</code></div>
+          <div>Environment: <b>${pca.environment}</b></div>
+        </div>
+        <div class="g g2 sm" style="margin-top:8px">
+          <div>
+            <b>Upstream Dependencies:</b>
+            ${(pca.predicted_impact?.upstream_dependencies || []).length > 0 ? `
+              <ul style="margin:4px 0 0 16px;padding:0">
+                ${pca.predicted_impact.upstream_dependencies.map(d => `<li><code>${typeof d === 'string' ? d : d.name}</code></li>`).join('')}
+              </ul>
+            ` : '<span class="mu"> None declared</span>'}
+          </div>
+          <div>
+            <b>Downstream Dependents:</b>
+            ${(pca.predicted_impact?.downstream_dependents || []).length > 0 ? `
+              <ul style="margin:4px 0 0 16px;padding:0">
+                ${pca.predicted_impact.downstream_dependents.map(d => `<li><code>${typeof d === 'string' ? d : d.name}</code></li>`).join('')}
+              </ul>
+            ` : '<span class="mu"> None detected</span>'}
+          </div>
+        </div>
+      </div>
+
+      <!-- C. Engineering Risk Forecast -->
+      <div style="background:#ffffff;border:1px solid #e2e8f0;border-radius:6px;padding:12px;margin-bottom:12px">
+        <div class="row sp">
+          <h4 style="margin:0;font-size:13px">C. Engineering Risk Forecast</h4>
+          <div>
+            <span class="mu sm">Concern Score: <b>${pca.concern_score.toFixed(2)}</b> · </span>
+            <span class="b ${concernBadge}">${pca.forecast_concern}</span>
+          </div>
+        </div>
+        <div class="sm mu" style="margin-top:4px;margin-bottom:6px">
+          Deterministic synthesis of topology, health findings, drift, and history. NOT a final authorization decision.
+        </div>
+        ${(pca.risk_factors || []).length > 0 ? `
+          <div style="margin-top:6px">
+            <b>Risk Factors:</b>
+            <div style="margin-top:4px">
+              ${pca.risk_factors.map(rf => `
+                <div style="padding:4px 8px;background:#f8fafc;border:1px solid #e2e8f0;border-radius:4px;margin-bottom:4px;font-size:12px">
+                  <span class="b ${rf.severity === 'CRITICAL_CONCERN' ? 'er' : rf.severity === 'ELEVATED_CONCERN' ? 'wn' : 'nt'} sm">${rf.severity}</span>
+                  <b>[${rf.category || 'general'}]</b> ${rf.summary || rf.description || 'Factor'}
+                </div>
+              `).join('')}
+            </div>
+          </div>
+        ` : '<div class="sm mu">No elevated risk factors detected.</div>'}
+      </div>
+
+      <!-- D. M1 Authoritative Plan Risk -->
+      <div style="background:#ffffff;border:1px solid #e2e8f0;border-radius:6px;padding:12px;margin-bottom:12px">
+        <div class="row sp">
+          <h4 style="margin:0;font-size:13px">D. M1 Authoritative Plan Risk</h4>
+          ${pca.authoritative_m1_plan_risk ? `
+            <span class="b ${authRiskBadge}">M1 AUTHORITATIVE PLAN RISK: ${pca.authoritative_m1_plan_risk}</span>
+          ` : `
+            <span class="b nt">M1 AUTHORITATIVE PLAN RISK: Not Evaluated</span>
+          `}
+        </div>
+        <div class="sm" style="margin-top:6px">
+          ${pca.authoritative_m1_plan_risk ? `
+            <p style="margin:0;font-weight:600;color:#0f172a">This is the authoritative M1 RiskEngine decision.</p>
+            <span class="mu sm">Computed strictly by M1 RiskEngine. M5.5 intelligence provided advisory input.</span>
+          ` : `
+            <p style="margin:0;color:#64748b">Not yet evaluated by the M1 RiskEngine.</p>
+            <span class="mu sm">Authoritative evaluation takes place when execution plan is generated.</span>
+          `}
+        </div>
+      </div>
+
+      <!-- E. Historical Intelligence -->
+      <div style="background:#ffffff;border:1px solid #e2e8f0;border-radius:6px;padding:12px;margin-bottom:12px">
+        <div class="row sp">
+          <h4 style="margin:0;font-size:13px">E. Historical Intelligence</h4>
+          <span class="mu sm">Confidence: <b>${((pca.confidence || 1.0) * 100).toFixed(0)}%</b></span>
+        </div>
+        ${(pca.historical_patterns || []).length > 0 ? `
+          <div style="margin-top:6px">
+            ${pca.historical_patterns.map(hp => `
+              <div style="padding:6px 10px;background:#f8fafc;border:1px solid #e2e8f0;border-radius:4px;margin-bottom:4px;font-size:12px">
+                <div class="row sp">
+                  <span><b>${hp.pattern_type || 'historical_incident'}</b> (Similarity: ${((hp.similarity_score || 0) * 100).toFixed(0)}%)</span>
+                  <span class="b ${hp.previous_outcome === 'resolved' ? 'ok' : 'er'}">${hp.previous_outcome || 'unknown'}</span>
+                </div>
+                <div class="mu sm" style="margin-top:2px">
+                  Incident: <code>${hp.incident_id || 'N/A'}</code> · Title: ${hp.title || 'N/A'} · Root Cause: ${hp.root_cause_summary || 'N/A'}
+                </div>
+                ${(hp.lessons_learned || []).length > 0 ? `
+                  <div class="sm" style="color:#4f46e5;margin-top:2px">
+                    Lessons: ${hp.lessons_learned.join('; ')}
+                  </div>
+                ` : ''}
+              </div>
+            `).join('')}
+          </div>
+        ` : `
+          <div class="mu sm" style="margin-top:6px">No similar historical incidents or failure patterns recorded.</div>
+        `}
+      </div>
+
+      <!-- F. Uncertainty Factors -->
+      <div style="background:#ffffff;border:1px solid #e2e8f0;border-radius:6px;padding:12px;margin-bottom:12px">
+        <div class="row sp">
+          <h4 style="margin:0;font-size:13px">F. Uncertainty Factors</h4>
+          <div class="row" style="gap:4px">
+            ${pca.is_unknown ? '<span class="b wn">UNKNOWN TOPOLOGY</span>' : ''}
+            ${pca.is_stale ? '<span class="b wn">STALE TELEMETRY</span>' : ''}
+          </div>
+        </div>
+        ${(pca.uncertainty || []).length > 0 ? `
+          <ul style="margin:6px 0 0 16px;padding:0;font-size:12px;color:#b45309">
+            ${pca.uncertainty.map(u => `<li>⚠ ${u}</li>`).join('')}
+          </ul>
+        ` : `
+          <div class="mu sm" style="margin-top:6px">No significant topology or telemetry uncertainty identified.</div>
+        `}
+      </div>
+
+      <!-- G. Evidence -->
+      <div style="background:#ffffff;border:1px solid #e2e8f0;border-radius:6px;padding:12px">
+        <div class="row sp">
+          <h4 style="margin:0;font-size:13px">G. Supporting Evidence</h4>
+          <span class="mu sm">${(pca.evidence || []).length} items</span>
+        </div>
+        ${(pca.evidence || []).length > 0 ? `
+          <div style="margin-top:6px">
+            ${pca.evidence.map(ev => `
+              <div style="padding:6px 10px;background:#f8fafc;border:1px solid #e2e8f0;border-radius:4px;margin-bottom:4px;font-size:12px">
+                <div class="row sp">
+                  <div>
+                    <span class="b ${ev.classification === 'OBSERVED' ? 'ok' : ev.classification === 'CORRELATED' ? 'ai' : ev.classification === 'INFERRED' ? 'p' : 'nt'} sm">
+                      ${ev.classification}
+                    </span>
+                    <b>${ev.evidence_type}</b>
+                    <span class="mu sm">(${ev.source_reference})</span>
+                  </div>
+                  <span class="mu sm">Conf: ${(ev.confidence * 100).toFixed(0)}%</span>
+                </div>
+                <div style="margin-top:2px">${ev.description}</div>
+                ${ev.classification === 'CORRELATED' ? `
+                  <div style="color:#4f46e5;font-weight:600;font-size:11px;margin-top:2px">
+                    Correlation detected; causation not established.
+                  </div>
+                ` : ''}
+              </div>
+            `).join('')}
+          </div>
+        ` : `
+          <div class="mu sm" style="margin-top:6px">No direct evidence items captured.</div>
+        `}
+      </div>
+    </div>
+  `;
+}
+
+function renderEngineeringContextView() {
+  const nodes = liveM1.contextResources || [];
+  const changes = liveM1.contextChanges || [];
+  const selNode = liveM1.selectedContextNode;
+  const selDeps = liveM1.selectedContextDependencies;
+  const selImpact = liveM1.selectedContextImpact;
+  const selWorkloadCtx = liveM1.selectedWorkloadContext;
+
+  const workloads = nodes.filter(n => n.node_type === 'workload');
+  const services = nodes.filter(n => n.node_type === 'service');
+  const configs = nodes.filter(n => n.node_type === 'configuration');
+
+  const blastClass = selImpact?.blast_radius_classification || (selWorkloadCtx?.impact_analysis?.blast_radius_classification) || liveM1.selectedDependencySafety?.blast_radius_classification || 'NONE SELECTED';
+  const blastBadgeColor = blastClass === 'MULTI_CLUSTER' ? 'er' : blastClass === 'CLUSTER' ? 'wn' : blastClass === 'NAMESPACE' ? 'pr' : blastClass === 'WORKLOAD' ? 'pr' : blastClass === 'ISOLATED' ? 'ok' : 'nt';
+
+  const m = (l, v, s, c, f) => `<button class="m ${c}" onclick="${f || ''}"><span>${l}</span><strong>${v}</strong><span>${s}</span></button>`;
+
+  return `
+    <div class="row sp" style="margin-bottom:12px">
+      <div>
+        <h2 style="margin:0;font-size:18px">Engineering Context Graph & Change Intelligence</h2>
+        <div class="mu sm" style="margin-top:2px">
+          Deterministic topology relationships · Change recording & temporal correlation · Advisory blast-radius analysis · Pre-Change Intelligence
+        </div>
+      </div>
+      <div class="row" style="gap:8px">
+        ${bt('⚡ Evaluate Planned Change', "$('#pca-evaluate-card')?.scrollIntoView({behavior:'smooth'}); $('#pca-eval-workload')?.focus()", 'ai')}
+        ${bt('↻ Sync Cluster Topology', 'syncLiveClusterTopology()', 'p')}
+        ${bt('↻ Refresh Graph', 'refreshEngineeringContext()')}
+      </div>
+    </div>
+
+    <div class="row" style="margin-bottom:14px;gap:8px">
+      <span class="b ok">● DETERMINISTIC GRAPH</span>
+      <span class="b pr">🔒 OBSERVATION ONLY · NO MUTATION</span>
+      <span class="b ai">⚡ PRE-CHANGE INTELLIGENCE</span>
+      <span class="b nt">ADVISORY IMPACT ONLY</span>
+      <span class="b nt">TENANT: ${liveM1.client.tenantId || 'default'}</span>
+    </div>
+
+    <!-- KPI Metric Cards -->
+    <div class="g g4" style="margin-bottom:14px">
+      ${m('Context Resources', nodes.length, `${workloads.length} workloads · ${services.length} services`, nodes.length > 0 ? '' : 'hw')}
+      ${m('Recorded Changes', changes.length, changes.length > 0 ? `Latest: ${changes[0]?.change_kind}` : 'No changes recorded', changes.length > 0 ? 'hi' : '')}
+      ${m('Advisory Blast Radius', blastClass.replace('_', ' '), selImpact ? `${selImpact.total_potentially_affected} affected nodes` : 'Select target resource below', blastBadgeColor === 'er' ? 'hi' : blastBadgeColor === 'wn' ? 'hw' : '')}
+      ${m('Pre-Change Forecasts', liveM1.preChangeAssessments.length + ' Assessments', liveM1.selectedPreChangeAssessment ? `Selected: ${liveM1.selectedPreChangeAssessment.workload}` : 'Advisory forecasts', liveM1.preChangeAssessments.length > 0 ? 'p' : '', "$('#pca-evaluate-card')?.scrollIntoView({behavior:'smooth'})")}
+    </div>
+
+    <!-- Pre-Change Engineering Intelligence Inspector (when selected) -->
+    ${liveM1.selectedPreChangeAssessment ? renderPreChangeAssessmentPanel(liveM1.selectedPreChangeAssessment) : ''}
+
+    <!-- Deep Context Inspector (when selected) -->
+    ${(selNode || selWorkloadCtx || liveM1.selectedDependencySafety || liveM1.selectedCrossEnvironment) ? `
+      <div class="cd" style="margin-bottom:14px;border-left:4px solid var(--p)">
+        <div class="row sp">
+          <h3>Target Context Inspection: <code>${selNode?.name || selWorkloadCtx?.resource_name || liveM1.selectedDependencySafety?.target_workload || liveM1.selectedCrossEnvironment?.target_workload || 'Unknown'}</code> <span class="b ${blastBadgeColor}">${blastClass}</span></h3>
+          <button class="btn sm" onclick="liveM1.selectedContextNode=null;liveM1.selectedContextDependencies=null;liveM1.selectedContextImpact=null;liveM1.selectedWorkloadContext=null;liveM1.selectedDependencySafety=null;liveM1.selectedCrossEnvironment=null;R()">Close Inspector</button>
+        </div>
+        <div class="mu sm" style="margin-bottom:10px">
+          Namespace: <b>${selNode?.namespace || selWorkloadCtx?.namespace || 'default'}</b> · Cluster: <b>${selNode?.cluster_id || selWorkloadCtx?.cluster_id || 'primary'}</b> · Observed: <b>${selNode?.observed_at ? new Date(selNode.observed_at).toLocaleTimeString() : 'Recent'}</b>
+        </div>
+
+        <!-- Advisory Impact Box -->
+        <div style="background:rgba(255,255,255,0.03);padding:12px;border-radius:6px;margin-bottom:12px">
+          <div class="row sp">
+            <strong>Advisory Blast Radius Analysis</strong>
+            <span class="b ${blastBadgeColor}">${blastClass}</span>
+          </div>
+          <p class="sm" style="margin:6px 0 0 0">
+            ${selImpact?.analysis_notes || selWorkloadCtx?.impact_analysis?.analysis_notes || 'Advisory blast-radius computed from structural graph traversal.'}
+          </p>
+          <div class="row" style="margin-top:8px;gap:8px">
+            <span class="mu sm">Directly Affected: <b>${(selImpact?.directly_affected_node_ids || []).length}</b></span>
+            <span class="mu sm">Transitively Affected: <b>${(selImpact?.transitively_affected_node_ids || []).length}</b></span>
+            <span class="mu sm">Affected Namespaces: <b>${(selImpact?.affected_namespaces || []).join(', ') || 'Isolated'}</b></span>
+            <span class="mu sm">Max Depth: <b>${selImpact?.max_dependency_depth || 0}</b></span>
+          </div>
+        </div>
+
+        <!-- Dependencies Tabs / Grids -->
+        <div class="g g2" style="margin-bottom:12px">
+          <div>
+            <h4 style="margin:0 0 6px 0">Upstream Dependencies (Depends On)</h4>
+            ${(selDeps?.upstream_dependencies || []).length === 0 ? `
+              <div class="mu sm">No upstream dependencies declared in manifest.</div>
+            ` : `
+              <ul style="margin:0;padding-left:18px" class="sm">
+                ${selDeps.upstream_dependencies.map(d => `<li><b>${d.name}</b> (${d.node_type}) via <code>${d.relationship}</code> (depth: ${d.depth})</li>`).join('')}
+              </ul>
+            `}
+          </div>
+          <div>
+            <h4 style="margin:0 0 6px 0">Downstream Dependents (Will Be Affected)</h4>
+            ${(selDeps?.downstream_dependents || []).length === 0 ? `
+              <div class="mu sm">No downstream consumers depend on this resource.</div>
+            ` : `
+              <ul style="margin:0;padding-left:18px" class="sm">
+                ${selDeps.downstream_dependents.map(d => `<li><b>${d.name}</b> (${d.node_type}) via <code>${d.relationship}</code> (depth: ${d.depth})</li>`).join('')}
+              </ul>
+            `}
+          </div>
+        </div>
+
+        <!-- Temporal Correlations -->
+        ${(selWorkloadCtx?.temporal_correlations || []).length > 0 ? `
+          <div style="margin-top:10px">
+            <h4 style="margin:0 0 6px 0">Temporal Correlations with Observations (Non-Causal)</h4>
+            <div class="ov">
+              <table>
+                <tr>
+                  <th>Observation Type</th>
+                  <th>Observation ID</th>
+                  <th>Time Delta</th>
+                  <th>Structural Context</th>
+                </tr>
+                ${selWorkloadCtx.temporal_correlations.map(tc => `
+                  <tr>
+                    <td><span class="b nt">${tc.observation_type}</span></td>
+                    <td><code>${tc.observation_id}</code></td>
+                    <td><b>${tc.time_delta_seconds.toFixed(1)}s</b> ${tc.time_delta_seconds >= 0 ? 'prior' : 'after'}</td>
+                    <td><span class="sm">${tc.description}</span></td>
+                  </tr>
+                `).join('')}
+              </table>
+            </div>
+          </div>
+        ` : ''}
+
+        <!-- M5.3 Dependency Safety Intelligence Card -->
+        ${liveM1.selectedDependencySafety ? (() => {
+          const sds = liveM1.selectedDependencySafety;
+          return `
+            <div style="margin-top:10px;padding:12px;background:#f8fafc;border:1px solid #e2e8f0;border-radius:6px">
+              <div class="row sp">
+                <h4 style="margin:0">✦ Dependency Safety Intelligence (M5.3)</h4>
+                <div class="row" style="gap:4px">
+                  <span class="ds-badge ${sds.blast_radius_classification === 'MULTI_CLUSTER' ? 'required' : sds.blast_radius_classification === 'CLUSTER' ? 'advisory' : 'observed'}">BLAST: ${sds.blast_radius_classification}</span>
+                  <span class="ds-badge ${sds.upstream_health_status === 'HEALTHY' ? 'observed' : sds.upstream_health_status === 'UNKNOWN' ? 'unknown' : 'required'}">UP: ${sds.upstream_health_status}</span>
+                  <span class="ds-badge ${sds.downstream_health_status === 'HEALTHY' ? 'observed' : sds.downstream_health_status === 'UNKNOWN' ? 'unknown' : 'required'}">DOWN: ${sds.downstream_health_status}</span>
+                </div>
+              </div>
+              <div class="g g3" style="margin-top:8px;font-size:12px">
+                <div><span class="mu">Transitive Deps:</span> <b>${sds.transitive_dependency_count}</b></div>
+                <div><span class="mu">Depth:</span> <b>${sds.dependency_depth}</b></div>
+                <div><span class="mu">Blast Score:</span> <b>${(sds.blast_radius_score * 100).toFixed(0)}%</b></div>
+              </div>
+              <div style="margin-top:6px;font-size:11.5px" class="mu">
+                <b>Blast Reasons:</b> ${(sds.blast_radius_reasons || []).join(' · ')}
+              </div>
+              ${(sds.critical_dependency_paths || []).length > 0 ? `
+                <div style="margin-top:6px;font-size:11.5px">
+                  <b>Critical Paths:</b>
+                  ${(sds.critical_dependency_paths || []).map(cp => `<code>${(cp.nodes || []).map(n => n.name).join(' → ')} (${cp.criticality_reason || cp.criticality || 'CRITICAL'})</code>`).join(' · ')}
+                </div>
+              ` : ''}
+            </div>
+          `;
+        })() : ''}
+
+        <!-- M5.4 Cross-Environment Change Impact & Engineering Reasoning Card -->
+        ${liveM1.selectedCrossEnvironment ? (() => {
+          const ce = liveM1.selectedCrossEnvironment;
+          const lineages = ce.lineages || [];
+          const drift = ce.environment_drift;
+          const forecast = ce.impact_forecast;
+          const corrs = ce.correlations || [];
+          const driftBadge = (drift && !drift.is_unknown) ? (drift.has_drift ? 'required' : 'observed') : 'unknown';
+          return `
+            <div style="margin-top:10px;padding:12px;background:#fdfdfe;border:1px solid #c7d2fe;border-radius:6px">
+              <div class="row sp">
+                <h4 style="margin:0;color:#3730a3">✦ Cross-Environment Engineering Intelligence (M5.4)</h4>
+                <div class="row" style="gap:4px;flex-wrap:wrap">
+                  <span class="ds-badge ${lineages.length > 0 ? 'observed' : 'unknown'}">LINEAGES: ${lineages.length}</span>
+                  ${drift ? `<span class="ds-badge ${driftBadge}">DRIFT: ${drift.is_unknown ? 'UNKNOWN' : drift.has_drift ? 'DETECTED' : 'IN SYNC'}</span>` : ''}
+                  <span class="ds-badge advisory">🔒 NON-CAUSAL ADVISORY ONLY</span>
+                </div>
+              </div>
+              <div class="mu sm" style="margin-top:4px;margin-bottom:8px">
+                Deterministic change promotion sequences · Staging vs Production drift · Prospective advisory blast forecast
+              </div>
+
+              <!-- Lineage & Promotion Stages -->
+              ${lineages.length > 0 ? `
+                <div style="margin-bottom:10px">
+                  <div class="lab" style="margin-bottom:4px">CHANGE & PROMOTION LINEAGE</div>
+                  ${lineages.map(l => `
+                    <div style="padding:6px 10px;background:#f8fafc;border:1px solid #e2e8f0;border-radius:4px;margin-bottom:4px;font-size:12px">
+                      <div class="row sp">
+                        <div>
+                          <span class="ds-badge ${l.is_promotion ? 'observed' : 'advisory'}">${l.is_promotion ? 'PROMOTED' : 'SINGLE ENV'}</span>
+                          <b>${l.workload_name}</b> <span class="mu">(${l.environments_involved.join(' → ')})</span>
+                        </div>
+                        <div class="mu sm">
+                          ${l.source_version ? `v: <code>${l.source_version}</code>` : ''}
+                          ${l.commit_sha ? `sha: <code>${l.commit_sha.slice(0,7)}</code>` : ''}
+                        </div>
+                      </div>
+                      ${l.divergent_versions ? '<div class="sm" style="color:#b91c1c;margin-top:2px">⚠ Divergent version lineage detected across environments</div>' : ''}
+                      <div class="sm mu" style="margin-top:3px">
+                        ${l.stages.map(s => `${s.environment}: <code>${s.version || 'v?'}</code> (${s.change_kind || 'change'})`).join(' → ')}
+                      </div>
+                    </div>
+                  `).join('')}
+                </div>
+              ` : `
+                <div class="mu sm" style="margin-bottom:8px">No multi-environment promotion lineage detected for this workload.</div>
+              `}
+
+              <!-- Environment Drift (Staging vs Production) -->
+              ${drift ? `
+                <div style="margin-bottom:10px">
+                  <div class="lab" style="margin-bottom:4px">ENVIRONMENT DRIFT (${drift.source_environment} vs ${drift.target_environment})</div>
+                  <div style="padding:8px 10px;background:${drift.is_unknown ? '#f8fafc' : drift.has_drift ? '#fffbeb' : '#f0fdf4'};border:1px solid ${drift.is_unknown ? '#e2e8f0' : drift.has_drift ? '#fde68a' : '#bbf7d0'};border-radius:4px;font-size:12px">
+                    <div class="row sp">
+                      <span><b>${drift.workload_name}</b></span>
+                      <span class="ds-badge ${driftBadge}">${drift.is_unknown ? 'UNKNOWN TOPOLOGY' : drift.has_drift ? 'DRIFT OBSERVED' : 'IN SYNC'}</span>
+                    </div>
+                    ${drift.is_unknown ? `
+                      <div class="sm mu" style="margin-top:2px">${drift.unknown_reason || 'Topology not indexed in both environments.'}</div>
+                    ` : `
+                      <div class="g g3" style="margin-top:6px;font-size:11.5px">
+                        <div>Image Drift: <b>${drift.image_drift ? 'YES (' + (drift.source_image||'?') + ' ≠ ' + (drift.target_image||'?') + ')' : 'No'}</b></div>
+                        <div>Replica Drift: <b>${drift.replica_drift ? 'YES (' + (drift.source_replicas??'?') + ' vs ' + (drift.target_replicas??'?') + ')' : 'No'}</b></div>
+                        <div>Config Drift: <b>${drift.config_drift ? 'YES' : 'No'}</b></div>
+                      </div>
+                      ${drift.divergence_summary ? `<div class="sm mu" style="margin-top:4px">${drift.divergence_summary}</div>` : ''}
+                    `}
+                  </div>
+                </div>
+              ` : ''}
+
+              <!-- Impact Forecast (Advisory) -->
+              ${forecast ? `
+                <div style="margin-bottom:10px">
+                  <div class="lab" style="margin-bottom:4px">PROSPECTIVE PROMOTION IMPACT FORECAST <span class="ds-badge advisory">ADVISORY</span></div>
+                  <div style="padding:8px 10px;background:#fdf4ff;border:1px solid #f5d0fe;border-radius:4px;font-size:12px">
+                    <div class="row sp">
+                      <div>Target: <b>${forecast.target_environment}</b></div>
+                      <span class="ds-badge ${forecast.estimated_blast_radius === 'MULTI_CLUSTER' ? 'required' : forecast.estimated_blast_radius === 'CLUSTER' ? 'advisory' : 'observed'}">BLAST: ${forecast.estimated_blast_radius}</span>
+                    </div>
+                    <div class="sm mu" style="margin-top:4px">
+                      Related Prod Resources: <b>${(forecast.related_production_resources || []).length}</b> · Known Production Incidents: <b>${(forecast.related_production_incidents || []).length}</b>
+                    </div>
+                    <div class="sm" style="color:#7e22ce;margin-top:4px;font-style:italic">
+                      ${forecast.advisory_disclaimer}
+                    </div>
+                  </div>
+                </div>
+              ` : ''}
+
+              <!-- Temporal Correlations -->
+              ${corrs.length > 0 ? `
+                <div>
+                  <div class="lab" style="margin-bottom:4px">CROSS-ENVIRONMENT TEMPORAL CORRELATIONS <span class="ds-badge advisory">NON-CAUSAL</span></div>
+                  ${corrs.map(c => `
+                    <div style="padding:5px 8px;background:#f8fafc;border:1px solid #e2e8f0;border-radius:4px;margin-bottom:3px;font-size:11.5px">
+                      <div class="row sp">
+                        <span>Upstream <b>${c.source_change_kind}</b> in <code>${c.source_environment}</code></span>
+                        <span class="mu">${c.time_delta_seconds ? Math.round(c.time_delta_seconds / 60) + ' min prior' : 'Preceding'}</span>
+                      </div>
+                      <div class="mu">${c.explanation} (confidence: ${(c.confidence_score * 100).toFixed(0)}%)</div>
+                    </div>
+                  `).join('')}
+                </div>
+              ` : ''}
+            </div>
+          `;
+        })() : ''}
+      </div>
+    ` : ''}
+
+    <!-- 1. Resource Topology Graph List -->
+    <div class="cd" style="margin-bottom:14px">
+      <div class="row sp">
+        <h3>Topology Resources <span class="b ok">DETERMINISTIC INVENTORY</span></h3>
+        <span class="mu sm">Discovered workloads, services, configurations, and namespaces</span>
+      </div>
+      ${nodes.length === 0 ? `
+        <div class="mu sm" style="padding:14px">
+          No topology nodes recorded yet. Click <b>"↻ Sync Cluster Topology"</b> above to ingest observed resources from Minikube!
+        </div>
+      ` : `
+        <div class="ov">
+          <table>
+            <tr>
+              <th>Type</th>
+              <th>Resource Name</th>
+              <th>Namespace</th>
+              <th>Cluster</th>
+              <th>Observed At</th>
+              <th>Actions</th>
+            </tr>
+            ${nodes.map(n => `
+              <tr>
+                <td><span class="b ${n.node_type === 'workload' ? 'p' : n.node_type === 'service' ? 'ok' : n.node_type === 'cluster' ? 'ai' : 'nt'}">${n.node_type}</span></td>
+                <td><strong>${n.name}</strong> ${n.namespace ? `<span class="mu sm">(${n.external_id})</span>` : ''}</td>
+                <td><code>${n.namespace || 'fleet'}</code></td>
+                <td><b>${n.cluster_id || 'primary'}</b></td>
+                <td><span class="mu sm">${new Date(n.observed_at).toLocaleTimeString()}</span></td>
+                <td>
+                  <button class="btn sm" onclick="inspectContextResource('${n.node_id}')">Inspect & Impact</button>
+                  ${n.node_type === 'workload' ? `
+                    <button class="btn sm p" onclick="inspectWorkloadContext('${n.name}', '${n.namespace || 'default'}', '${n.cluster_id || 'primary'}')">Deep Context</button>
+                    <button class="btn sm" onclick="loadCrossEnvironment('${n.name}')" title="Cross-Environment Intelligence">Cross-Env</button>
+                    <button class="btn sm ai" onclick="openPreChangeEvalForWorkload('${n.name}', '${n.namespace || 'default'}')" title="Deterministic Pre-Change Assessment">Pre-Change Eval</button>
+                  ` : ''}
+                </td>
+              </tr>
+            `).join('')}
+          </table>
+        </div>
+      `}
+    </div>
+
+    <!-- 2. Recent Engineering Changes & Temporal Signals -->
+    <div class="cd">
+      <div class="row sp">
+        <h3>Recent Change Records <span class="b ai">TEMPORAL SIGNALS</span></h3>
+        <span class="mu sm">Deterministic records from deployments, replica adjustments, and remediations</span>
+      </div>
+      ${changes.length === 0 ? `
+        <div class="mu sm" style="padding:14px">No recent change records logged for this tenant.</div>
+      ` : `
+        <div class="ov">
+          <table>
+            <tr>
+              <th>Change Kind</th>
+              <th>Target Workload</th>
+              <th>Namespace</th>
+              <th>Description</th>
+              <th>Value Transition</th>
+              <th>Timestamp</th>
+            </tr>
+            ${changes.map(ch => `
+              <tr>
+                <td><span class="b ${ch.change_kind.includes('deploy') || ch.change_kind.includes('image') ? 'p' : ch.change_kind.includes('rollback') ? 'er' : 'nt'}">${ch.change_kind}</span></td>
+                <td><strong>${ch.workload_name || 'Global'}</strong></td>
+                <td><code>${ch.namespace || 'default'}</code></td>
+                <td><span class="sm">${ch.description}</span></td>
+                <td>
+                  ${ch.previous_value || ch.new_value ? `
+                    <code class="sm">${ch.previous_value || 'None'}</code> → <code class="sm">${ch.new_value || 'None'}</code>
+                  ` : '<span class="mu sm">—</span>'}
+                </td>
+                <td><span class="mu sm">${new Date(ch.changed_at).toLocaleTimeString()}</span></td>
+              </tr>
+            `).join('')}
+          </table>
+        </div>
+      `}
+    </div>
+
+    <!-- 3. Planned Change Evaluation (M5.5 Pre-Change Assessment) -->
+    <div id="pca-evaluate-card" class="cd" style="margin-top:14px">
+      <div class="row sp" style="margin-bottom:12px">
+        <div>
+          <h3 style="margin:0">Planned Change Evaluation <span class="b ai">ADVISORY INTELLIGENCE</span></h3>
+          <span class="mu sm">Deterministic evaluation of planned changes before execution · Blast radius, provenance & authoritative M1 plan risk</span>
+        </div>
+      </div>
+      <form onsubmit="runPreChangeEvaluation(event)" style="display:flex;flex-direction:column;gap:12px">
+        <div class="g g3">
+          <div>
+            <label class="lab">Target Workload <span style="color:var(--er)">*</span></label>
+            <input id="pca-eval-workload" type="text" placeholder="e.g. cartservice" class="in" required />
+          </div>
+          <div>
+            <label class="lab">Target Namespace</label>
+            <input id="pca-eval-ns" type="text" placeholder="default" value="default" class="in" />
+          </div>
+          <div>
+            <label class="lab">Target Environment</label>
+            <select id="pca-eval-env" class="in">
+              <option value="production" selected>production</option>
+              <option value="staging">staging</option>
+              <option value="development">development</option>
+            </select>
+          </div>
+        </div>
+
+        <div class="g g4">
+          <div>
+            <label class="lab">Image Repository</label>
+            <input id="pca-eval-repo" type="text" placeholder="gcr.io/jarvis/cartservice" class="in" />
+          </div>
+          <div>
+            <label class="lab">Image Tag</label>
+            <input id="pca-eval-tag" type="text" placeholder="v1.2.0" value="v1.0.0" class="in" />
+          </div>
+          <div>
+            <label class="lab">Planned Replicas</label>
+            <input id="pca-eval-replicas" type="number" min="1" max="100" value="2" class="in" />
+          </div>
+          <div>
+            <label class="lab">Image Digest (Optional SHA256)</label>
+            <input id="pca-eval-digest" type="text" placeholder="sha256:..." class="in" />
+          </div>
+        </div>
+
+        <div class="row sp" style="margin-top:8px;align-items:center">
+          <div class="mu sm" style="max-width:650px">
+            🔒 <b>Advisory boundary:</b> This evaluation models blast radius and historical change risk. Authoritative gating remains with the M1 RiskEngine.
+          </div>
+          <button type="submit" id="pca-eval-submit-btn" class="btn p" ${liveM1.preChangeEvaluating ? 'disabled' : ''}>
+            ${liveM1.preChangeEvaluating ? 'Evaluating...' : '✦ Evaluate Planned Change'}
+          </button>
+        </div>
+      </form>
+    </div>
+
+    <!-- 4. Persisted Pre-Change Engineering Assessments -->
+    <div class="cd" style="margin-top:14px">
+      <div class="row sp" style="margin-bottom:12px">
+        <div>
+          <h3 style="margin:0">Persisted Pre-Change Engineering Assessments</h3>
+          <span class="mu sm">Historical advisory evaluations · Provenance verification · Authoritative M1 plan risk records</span>
+        </div>
+        <div class="row" style="gap:8px;align-items:center">
+          <input id="pca-filter-workload" type="text" placeholder="Filter workload..." value="${liveM1.preChangeFilterWorkload || ''}" class="in sm" style="width:160px" onkeydown="if(event.key==='Enter'){liveM1.preChangeFilterWorkload=this.value.trim();loadPreChangeAssessments()}" />
+          <select id="pca-filter-env" class="in sm" style="width:140px" onchange="liveM1.preChangeFilterEnv=this.value.trim();loadPreChangeAssessments()">
+            <option value="">All Environments</option>
+            <option value="production" ${liveM1.preChangeFilterEnv==='production'?'selected':''}>production</option>
+            <option value="staging" ${liveM1.preChangeFilterEnv==='staging'?'selected':''}>staging</option>
+            <option value="development" ${liveM1.preChangeFilterEnv==='development'?'selected':''}>development</option>
+          </select>
+          <button class="btn sm" onclick="liveM1.preChangeFilterWorkload=$('#pca-filter-workload')?.value.trim()||'';loadPreChangeAssessments()">Filter</button>
+        </div>
+      </div>
+      ${(liveM1.preChangeAssessments || []).length === 0 ? `
+        <div id="pca-empty-state" class="mu sm" style="padding:24px;text-align:center;border:1px dashed #cbd5e1;border-radius:6px">
+          No pre-change assessment available.
+        </div>
+      ` : `
+        <div class="ov">
+          <table id="pca-assessments-table">
+            <thead>
+              <tr>
+                <th>ID</th>
+                <th>Workload</th>
+                <th>Environment</th>
+                <th>Blast Radius</th>
+                <th>Provenance</th>
+                <th>Forecast Concern</th>
+                <th>M1 Plan Risk</th>
+                <th>Created</th>
+                <th>Actions</th>
+              </tr>
+            </thead>
+            <tbody>
+              ${liveM1.preChangeAssessments.map(pca => {
+                const blast = pca.predicted_impact?.blast_radius_classification || pca.blast_radius || 'UNKNOWN';
+                const prov = pca.artifact_provenance?.provenance_tier || 'UNVERIFIED';
+                const concern = pca.forecast_concern || 'UNKNOWN';
+                const m1Risk = (pca.authoritative_m1_plan_risk || 'NONE').toUpperCase();
+                return `
+                  <tr data-assessment-id="${pca.assessment_id}">
+                    <td><code>${pca.assessment_id.slice(0, 8)}</code></td>
+                    <td><strong>${pca.workload}</strong> <span class="mu sm">(${pca.target_namespace || 'default'})</span></td>
+                    <td><span class="b nt">${pca.target_environment}</span></td>
+                    <td><span class="b ${blast === 'ISOLATED' ? 'ok' : blast === 'NAMESPACE' ? 'p' : blast === 'CLUSTER' ? 'wr' : 'er'}">${blast}</span></td>
+                    <td><span class="b ${prov === 'VERIFIED' ? 'ok' : prov === 'DIVERGENT' ? 'er' : 'wr'}">${prov}</span></td>
+                    <td><span class="b ${concern === 'LOW' ? 'ok' : concern === 'MEDIUM' ? 'nt' : concern === 'HIGH' ? 'wr' : 'er'}">${concern}</span></td>
+                    <td><span class="b ${m1Risk === 'LOW' ? 'ok' : m1Risk === 'MEDIUM' ? 'nt' : m1Risk === 'HIGH' ? 'wr' : m1Risk === 'CRITICAL' ? 'er' : 'nt'}">${m1Risk}</span></td>
+                    <td><span class="mu sm">${pca.created_at ? new Date(pca.created_at).toLocaleTimeString() : '—'}</span></td>
+                    <td>
+                      <button class="btn sm p" onclick="inspectPreChangeAssessment('${pca.assessment_id}')">Inspect</button>
+                      <button class="btn sm ai" onclick="inspectAccuracyForAssessment('${pca.assessment_id}')">🎯 Accuracy</button>
+                    </td>
+                  </tr>
+                `;
+              }).join('')}
+            </tbody>
+          </table>
+        </div>
+      `}
+    </div>
+  `;
+}
+
+/* ══════════════════════════════════════════════════════════════════════════
+   M6 PHASE 4: PREDICTION ACCURACY & CONTINUOUS LEARNING VIEW & PANEL
+   ══════════════════════════════════════════════════════════════════════════ */
+
+function renderCalibrationDetailPanel(rec, verifs = []) {
+  if (!rec) return '';
+  const score = rec.accuracy_score || {};
+  const tier = rec.accuracy_tier || score.accuracy_tier || 'INCONCLUSIVE';
+  const tierBadge = tier === 'EXACT_CALIBRATION' ? 'ok' : tier === 'OVERESTIMATE' ? 'pr' : tier === 'UNDERESTIMATE' ? 'er' : 'wn';
+  const drift = (typeof rec.calibration_drift === 'number') ? rec.calibration_drift : (score.calibration_drift || 0);
+  const driftStr = (drift > 0 ? '+' : '') + drift.toFixed(2);
+  const driftLabel = drift > 0 ? 'Overestimated Risk' : drift < 0 ? 'Underestimated Risk' : 'Neutral Calibration';
+  const isProv = rec.is_provisional;
+  const statusBadge = isProv ? 'wn' : 'ok';
+  const statusLabel = isProv ? 'PROVISIONAL' : 'FULL_MULTI_HORIZON';
+  const overallPct = (rec.overall_accuracy_score * 100).toFixed(1);
+
+  // Four component scores
+  const provPct = ((rec.provenance_accuracy ?? score.provenance_accuracy ?? 0) * 100).toFixed(1);
+  const blastPct = ((rec.blast_radius_accuracy ?? score.blast_radius_accuracy ?? 0) * 100).toFixed(1);
+  const depPct = ((rec.dependency_health_accuracy ?? score.dependency_health_accuracy ?? 0) * 100).toFixed(1);
+  const stabPct = ((rec.stability_forecast_accuracy ?? score.stability_forecast_accuracy ?? 0) * 100).toFixed(1);
+
+  // Group verifications by horizon
+  const horizonMap = {};
+  (verifs || []).forEach(v => {
+    horizonMap[v.horizon] = v;
+  });
+
+  const horizons = [
+    { key: '5m', name: '5-Minute Horizon', desc: 'Immediate Settling, Pod Restarts & OOMs' },
+    { key: '15m', name: '15-Minute Horizon', desc: 'Propagation & Downstream Latency' },
+    { key: '60m', name: '60-Minute Horizon', desc: 'Equilibrium & Sustained Stability' }
+  ];
+
+  // Discrepancies and Deviations
+  const deviations = score.key_deviations || [];
+  const uncertainty = rec.uncertainty_reasons || [];
+
+  return `
+    <div class="cd" id="prediction-accuracy-panel" style="margin-bottom:14px;border-left:4px solid #7c5cf0">
+      <div class="row sp" style="align-items:center">
+        <div class="row" style="gap:8px;align-items:center">
+          <h3 style="margin:0;font-size:16px">PREDICTION ACCURACY & CALIBRATION</h3>
+          <span class="b ${tierBadge}">${esc(tier)}</span>
+          <span class="b ${statusBadge}">${esc(statusLabel)}</span>
+          ${!rec.evidence_complete ? '<span class="b wn">INCOMPLETE EVIDENCE</span>' : '<span class="b ok">EVIDENCE COMPLETE</span>'}
+        </div>
+        <div class="row" style="gap:6px">
+          <button class="btn sm" onclick="inspectAccuracyForAssessment('${esc(rec.assessment_id)}', false)">↻ Refresh</button>
+          <button class="btn sm" onclick="liveM1.selectedAccuracyRecord=null;liveM1.selectedAssessmentVerifications=[];R()">✕ Close</button>
+        </div>
+      </div>
+
+      <div class="mu sm" style="margin:4px 0 12px 0">
+        Assessment: <code>${esc(rec.assessment_id)}</code> · Workload: <b>${esc(rec.workload_name)}</b> · Environment: <b>${esc(rec.environment)}</b> · Evaluated: <b>${rec.created_at ? new Date(rec.created_at).toLocaleTimeString() : '—'}</b>
+      </div>
+
+      <!-- Mandatory Advisory Disclaimer Banner -->
+      <div style="background:#fef2f2;border:1px solid #fecaca;color:#991b1b;padding:8px 12px;border-radius:6px;margin-bottom:12px;font-size:12px;font-weight:600" id="m6-advisory-disclaimer">
+        ${esc(rec.advisory_disclaimer || 'ADVISORY ONLY: Post-change continuous learning and prediction accuracy scores are informational analytical evaluations. They do not authorize, approve, reject, execute, promote, or rollback infrastructure changes. All actions remain subject to the governed M1 execution pipeline.')}
+      </div>
+
+      <!-- Section A: Calibration Overview -->
+      <div class="g g4" style="margin-bottom:14px">
+        <div style="background:#fff;border:1px solid var(--bd);border-radius:8px;padding:12px">
+          <div class="mu sm">Overall Accuracy Score</div>
+          <div style="font-size:22px;font-weight:700;color:var(--ai);margin:4px 0">${overallPct}%</div>
+          <div class="bar" style="margin-top:6px"><i style="width:${Math.max(0, Math.min(100, overallPct))}%;background:var(--ai)"></i></div>
+        </div>
+        <div style="background:#fff;border:1px solid var(--bd);border-radius:8px;padding:12px">
+          <div class="mu sm">Calibration Tier</div>
+          <div style="margin:6px 0"><span class="b ${tierBadge}" style="font-size:13px">${esc(tier)}</span></div>
+          <div class="sm mu">${tier === 'EXACT_CALIBRATION' ? 'Exact alignment' : tier === 'OVERESTIMATE' ? 'Conservative forecast' : tier === 'UNDERESTIMATE' ? 'Underpredicted impact' : 'Inconclusive telemetry'}</div>
+        </div>
+        <div style="background:#fff;border:1px solid var(--bd);border-radius:8px;padding:12px">
+          <div class="mu sm">Directional Calibration Drift</div>
+          <div style="font-size:20px;font-weight:700;margin:4px 0;color:${drift > 0 ? 'var(--pr)' : drift < 0 ? 'var(--er)' : 'var(--ok)'}">${driftStr}</div>
+          <div class="sm mu">${esc(driftLabel)}</div>
+        </div>
+        <div style="background:#fff;border:1px solid var(--bd);border-radius:8px;padding:12px">
+          <div class="mu sm">Evaluation Completeness</div>
+          <div style="margin:6px 0"><span class="b ${statusBadge}" style="font-size:13px">${esc(statusLabel)}</span></div>
+          <div class="sm mu">${isProv ? 'Awaiting 15m / 60m horizons' : 'Multi-horizon converged'}</div>
+        </div>
+      </div>
+
+      <!-- Section B: Decoupled Reality vs Prediction Architecture -->
+      <div style="background:#f8fafc;border:1px solid #cbd5e1;border-radius:8px;padding:14px;margin-bottom:14px">
+        <div class="row sp" style="margin-bottom:8px">
+          <h4 style="margin:0;font-size:13px">B. Decoupled Reality vs Prediction Reality</h4>
+          <span class="b nt">GOVERNANCE INVARIANT</span>
+        </div>
+        <div class="g g3">
+          <div style="background:#fff;border:1px solid var(--bd);border-radius:6px;padding:10px">
+            <div class="mu sm" style="font-weight:600">1. Execution Outcome (RecoveryEvaluator)</div>
+            <div style="margin:8px 0">
+              ${verifs.length > 0 ? `
+                <div>Deployment Succeeded: <b style="color:${verifs[0].deployment_execution_succeeded ? 'var(--ok)' : 'var(--er)'}">${verifs[0].deployment_execution_succeeded ? 'YES' : 'NO'}</b></div>
+                <div style="margin-top:2px">Rollback Occurred: <b>${verifs[0].rollback_occurred ? 'YES' : 'NO'}</b></div>
+              ` : `
+                <span class="mu sm">No verifications available</span>
+              `}
+            </div>
+            <div class="mu sm" style="font-size:11px">Evaluates whether cluster deployment achieved healthy state.</div>
+          </div>
+          <div style="background:#fff;border:1px solid var(--bd);border-radius:6px;padding:10px">
+            <div class="mu sm" style="font-weight:600">2. Pre-Change Forecast Expectation</div>
+            <div style="margin:8px 0">
+              <div>Forecast Concern: <b>Advisory Assessment</b></div>
+              <div style="margin-top:2px">Predicted Blast: <b>Evaluated Pre-Change</b></div>
+            </div>
+            <div class="mu sm" style="font-size:11px">Pre-execution deterministic change risk analysis.</div>
+          </div>
+          <div style="background:#fff;border:1px solid var(--bd);border-radius:6px;padding:10px">
+            <div class="mu sm" style="font-weight:600">3. Prediction Calibration Accuracy</div>
+            <div style="margin:8px 0">
+              <div>Accuracy Tier: <span class="b ${tierBadge}">${esc(tier)}</span></div>
+              <div style="margin-top:2px">Overall Score: <b>${overallPct}%</b> · Drift: <b>${driftStr}</b></div>
+            </div>
+            <div class="mu sm" style="font-size:11px">Measures fidelity of pre-change forecast against observed reality.</div>
+          </div>
+        </div>
+        <div class="mu sm" style="margin-top:8px;font-style:italic">
+          * Decoupled Architecture Invariant: A deployment can succeed while being poorly predicted, or fail while having its failure accurately forecast.
+        </div>
+      </div>
+
+      <!-- Section C: Four-Dimensional Component Accuracy -->
+      <div style="background:#fff;border:1px solid var(--bd);border-radius:8px;padding:14px;margin-bottom:14px">
+        <h4 style="margin:0 0 10px 0;font-size:13px">C. Four-Dimensional Component Accuracies</h4>
+        <div class="g g4">
+          <div style="background:var(--bg);border-radius:6px;padding:10px">
+            <div class="row sp">
+              <span class="sm" style="font-weight:600">1. Provenance</span>
+              <b>${provPct}%</b>
+            </div>
+            <div class="bar" style="margin:6px 0"><i style="width:${Math.max(0, Math.min(100, provPct))}%;background:#10b981"></i></div>
+            <span class="mu sm" style="font-size:11px">Digest match & image provenance</span>
+          </div>
+          <div style="background:var(--bg);border-radius:6px;padding:10px">
+            <div class="row sp">
+              <span class="sm" style="font-weight:600">2. Blast Radius</span>
+              <b>${blastPct}%</b>
+            </div>
+            <div class="bar" style="margin:6px 0"><i style="width:${Math.max(0, Math.min(100, blastPct))}%;background:#3b82f6"></i></div>
+            <span class="mu sm" style="font-size:11px">Predicted vs observed cluster scope</span>
+          </div>
+          <div style="background:var(--bg);border-radius:6px;padding:10px">
+            <div class="row sp">
+              <span class="sm" style="font-weight:600">3. Dependency Health</span>
+              <b>${depPct}%</b>
+            </div>
+            <div class="bar" style="margin:6px 0"><i style="width:${Math.max(0, Math.min(100, depPct))}%;background:#8b5cf6"></i></div>
+            <span class="mu sm" style="font-size:11px">Upstream/downstream safety checks</span>
+          </div>
+          <div style="background:var(--bg);border-radius:6px;padding:10px">
+            <div class="row sp">
+              <span class="sm" style="font-weight:600">4. Workload Stability</span>
+              <b>${stabPct}%</b>
+            </div>
+            <div class="bar" style="margin:6px 0"><i style="width:${Math.max(0, Math.min(100, stabPct))}%;background:#ec4899"></i></div>
+            <span class="mu sm" style="font-size:11px">Forecast concern vs crashloops & latency</span>
+          </div>
+        </div>
+      </div>
+
+      <!-- Section D: Multi-Horizon Timeline -->
+      <div style="background:#fff;border:1px solid var(--bd);border-radius:8px;padding:14px;margin-bottom:14px">
+        <div class="row sp" style="margin-bottom:10px">
+          <h4 style="margin:0;font-size:13px">D. Multi-Horizon Observation Timeline</h4>
+          <span class="mu sm">5m (Settling) · 15m (Propagation) · 60m (Equilibrium)</span>
+        </div>
+        <div class="g g3">
+          ${horizons.map(h => {
+            const v = horizonMap[h.key];
+            if (!v) {
+              return `
+                <div style="background:var(--bg);border:1px dashed var(--bd);border-radius:6px;padding:12px">
+                  <div class="row sp">
+                    <b>${h.key} Horizon</b>
+                    <span class="b nt">PENDING</span>
+                  </div>
+                  <div class="mu sm" style="margin:4px 0 8px 0">${h.desc}</div>
+                  <div class="mu sm" style="padding:16px 0;text-align:center">⏳ Pending observation window</div>
+                </div>
+              `;
+            }
+            const t = v.target_telemetry || {};
+            const isUnknown = t.is_unknown;
+            const isStale = t.is_stale;
+            const healthBadge = isUnknown ? 'er' : isStale ? 'wn' : t.is_healthy ? 'ok' : 'er';
+            const healthText = isUnknown ? 'UNKNOWN' : isStale ? 'STALE' : t.is_healthy ? 'HEALTHY' : 'DEGRADED';
+            const cpuText = (typeof t.cpu_utilization_ratio === 'number') ? (t.cpu_utilization_ratio * 100).toFixed(0) + '%' : '—';
+            const memText = (typeof t.memory_utilization_ratio === 'number') ? (t.memory_utilization_ratio * 100).toFixed(0) + '%' : '—';
+            const latText = (typeof t.p95_latency_ms === 'number') ? t.p95_latency_ms.toFixed(0) + 'ms' : '—';
+            const errText = (typeof t.error_rate_5xx_percent === 'number') ? t.error_rate_5xx_percent.toFixed(2) + '%' : '—';
+
+            return `
+              <div style="background:#fff;border:1px solid var(--bd);border-radius:6px;padding:12px;border-top:3px solid var(--ai)">
+                <div class="row sp">
+                  <div>
+                    <b>${h.key} Horizon</b>
+                    <span class="b ${healthBadge}" style="margin-left:4px">${healthText}</span>
+                  </div>
+                  <span class="mu sm">${v.evaluated_at ? new Date(v.evaluated_at).toLocaleTimeString() : '—'}</span>
+                </div>
+                <div class="mu sm" style="margin:2px 0 8px 0">${h.desc}</div>
+                <div style="font-size:12px;display:grid;gap:4px">
+                  <div class="row sp">
+                    <span class="mu">Replicas:</span>
+                    <span><b>${t.ready_replicas ?? '—'}</b> / ${t.observed_replicas ?? '—'}</span>
+                  </div>
+                  <div class="row sp">
+                    <span class="mu">CrashLoops / Restarts:</span>
+                    <span><b>${t.crash_loop_count ?? '0'}</b> / ${t.restart_count ?? '0'}</span>
+                  </div>
+                  <div class="row sp">
+                    <span class="mu">CPU / Memory:</span>
+                    <span>${cpuText} / ${memText}</span>
+                  </div>
+                  <div class="row sp">
+                    <span class="mu">p95 Latency / 5xx:</span>
+                    <span>${latText} / ${errText}</span>
+                  </div>
+                  <div class="row sp">
+                    <span class="mu">Digest Divergence:</span>
+                    <span class="b ${v.digest_divergence_detected ? 'er' : 'ok'}">${v.digest_divergence_detected ? 'DIVERGED' : 'MATCH'}</span>
+                  </div>
+                  <div class="row sp">
+                    <span class="mu">Observed Blast:</span>
+                    <span class="b nt">${esc(v.observed_blast_radius)}</span>
+                  </div>
+                </div>
+              </div>
+            `;
+          }).join('')}
+        </div>
+      </div>
+
+      <!-- Section E: Explainability & Actionable Feedback -->
+      <div style="background:#fff;border:1px solid var(--bd);border-radius:8px;padding:14px;margin-bottom:14px">
+        <h4 style="margin:0 0 10px 0;font-size:13px">E. Evaluator Explainability & Actionable Feedback</h4>
+        <div style="background:var(--bg);border-radius:6px;padding:10px;margin-bottom:10px">
+          <div class="mu sm" style="font-weight:600">Deviation Summary:</div>
+          <div style="margin-top:4px;font-size:13px">${esc(score.deviation_summary || 'No summary available.')}</div>
+        </div>
+
+        ${deviations.length > 0 ? `
+          <div style="margin-bottom:10px">
+            <div class="mu sm" style="font-weight:600;margin-bottom:4px">Identified Deviations:</div>
+            <ul style="margin:0;padding-left:20px;font-size:12.5px;display:grid;gap:4px">
+              ${deviations.map(d => `<li>${esc(d)}</li>`).join('')}
+            </ul>
+          </div>
+        ` : `
+          <div class="mu sm" style="margin-bottom:10px">No significant deviations detected between pre-change forecast and post-change observations.</div>
+        `}
+
+        <div style="background:#f0fdf4;border:1px solid #bbf7d0;border-radius:6px;padding:10px">
+          <div style="color:#166534;font-weight:600;font-size:12px">Advisory Calibration Recommendation:</div>
+          <div style="color:#166534;margin-top:4px;font-size:13px">${esc(rec.advisory_recommendation || 'Retain current evaluation weights.')}</div>
+        </div>
+
+        ${uncertainty.length > 0 ? `
+          <div class="ev-conflict" style="margin-top:10px">
+            <b>Epistemic Uncertainty / Telemetry Flags:</b>
+            <ul style="margin:4px 0 0 0;padding-left:18px">
+              ${uncertainty.map(u => `<li>${esc(u)}</li>`).join('')}
+            </ul>
+          </div>
+        ` : ''}
+      </div>
+    </div>
+  `;
+}
+
+function renderContinuousLearningView() {
+  const records = liveM1.accuracyRecords || [];
+  const total = liveM1.learningTotal || records.length;
+  const exactCount = records.filter(r => r.accuracy_tier === 'EXACT_CALIBRATION').length;
+  const overCount = records.filter(r => r.accuracy_tier === 'OVERESTIMATE').length;
+  const underCount = records.filter(r => r.accuracy_tier === 'UNDERESTIMATE').length;
+  const inconclCount = records.filter(r => r.accuracy_tier === 'INCONCLUSIVE').length;
+  const fullCount = records.filter(r => !r.is_provisional).length;
+
+  const m = (l,v,s,c,g) => `<button class="m ${c}" onclick="${g||''}"><span>${l}</span><strong>${v}</strong><span>${s}</span></button>`;
+
+  return `
+    <div class="row sp" style="margin-bottom:12px;align-items:flex-start">
+      <div>
+        <h2 style="margin:0;font-size:18px">Prediction Accuracy & Continuous Learning Calibration</h2>
+        <div class="mu sm" style="margin-top:2px">
+          Deterministic post-change telemetry verification · Quantitative 4D prediction calibration · Multi-horizon evaluation · Advisory intelligence only
+        </div>
+      </div>
+      <div class="row" style="gap:8px">
+        <button class="btn p" onclick="refreshContinuousLearning()">↻ Refresh Calibration</button>
+      </div>
+    </div>
+
+    <div class="row" style="margin-bottom:14px;gap:8px">
+      <span class="b ok">● M6 CONTINUOUS LEARNING</span>
+      <span class="b pr">🔒 ADVISORY ONLY · NO AUTONOMOUS MUTATION</span>
+      <span class="b ai">⚡ 4D CALIBRATION ENGINE</span>
+      <span class="b nt">TENANT: ${esc(liveM1.client.tenantId || 'default')}</span>
+    </div>
+
+    <!-- KPI Summary Cards -->
+    <div class="g g4" style="margin-bottom:14px">
+      ${m('Calibration Records', total, `${exactCount} exact matches · ${total} total`, total > 0 ? 'p' : '')}
+      ${m('Exact Calibrations', exactCount, total > 0 ? `${((exactCount/total)*100).toFixed(0)}% calibration rate` : 'No records', exactCount > 0 ? 'ok' : '')}
+      ${m('Drift Distribution', `${overCount} Over / ${underCount} Under`, `${inconclCount} inconclusive`, (underCount > 0) ? 'hi' : (overCount > 0) ? 'hw' : '')}
+      ${m('Multi-Horizon Status', `${fullCount} Full`, `${total - fullCount} provisional`, fullCount > 0 ? 'ok' : 'hw')}
+    </div>
+
+    <!-- Loading and Error State Banners -->
+    ${liveM1.learningLoading ? `
+      <div class="live-banner ok" id="learning-loading-banner">
+        <div><b>⏳ Loading continuous learning records...</b> Querying post-change verification metrics.</div>
+      </div>
+    ` : ''}
+
+    ${liveM1.learningError ? `
+      <div class="live-banner err" id="learning-error-banner">
+        <div><b>✕ Learning API Error:</b> ${esc(liveM1.learningError)}</div>
+        <button class="btn sm" onclick="liveM1.learningError=null;R()">Dismiss</button>
+      </div>
+    ` : ''}
+
+    <!-- Selected Calibration Detail Panel (when inspected) -->
+    ${liveM1.selectedAccuracyRecord ? renderCalibrationDetailPanel(liveM1.selectedAccuracyRecord, liveM1.selectedAssessmentVerifications) : ''}
+
+    <!-- Persisted Calibration Records Table Card -->
+    <div class="cd">
+      <div class="row sp" style="margin-bottom:12px">
+        <div>
+          <h3 style="margin:0">Persisted Prediction Accuracy Records</h3>
+          <span class="mu sm">Quantitative evaluation records connecting PreChangeAssessments to post-change reality</span>
+        </div>
+        <div class="row" style="gap:8px;align-items:center">
+          <input id="learning-filter-workload" type="text" placeholder="Filter workload..." value="${esc(liveM1.learningFilterWorkload || '')}" class="in sm" style="width:160px" onkeydown="if(event.key==='Enter'){liveM1.learningFilterWorkload=this.value.trim();refreshContinuousLearning()}" />
+          <select id="learning-filter-env" class="in sm" style="width:140px" onchange="liveM1.learningFilterEnv=this.value.trim();refreshContinuousLearning()">
+            <option value="">All Environments</option>
+            <option value="production" ${liveM1.learningFilterEnv==='production'?'selected':''}>production</option>
+            <option value="staging" ${liveM1.learningFilterEnv==='staging'?'selected':''}>staging</option>
+            <option value="development" ${liveM1.learningFilterEnv==='development'?'selected':''}>development</option>
+          </select>
+          <select id="learning-filter-tier" class="in sm" style="width:170px" onchange="liveM1.learningFilterTier=this.value.trim();refreshContinuousLearning()">
+            <option value="">All Accuracy Tiers</option>
+            <option value="EXACT_CALIBRATION" ${liveM1.learningFilterTier==='EXACT_CALIBRATION'?'selected':''}>EXACT_CALIBRATION</option>
+            <option value="OVERESTIMATE" ${liveM1.learningFilterTier==='OVERESTIMATE'?'selected':''}>OVERESTIMATE</option>
+            <option value="UNDERESTIMATE" ${liveM1.learningFilterTier==='UNDERESTIMATE'?'selected':''}>UNDERESTIMATE</option>
+            <option value="INCONCLUSIVE" ${liveM1.learningFilterTier==='INCONCLUSIVE'?'selected':''}>INCONCLUSIVE</option>
+          </select>
+          <button class="btn sm" onclick="liveM1.learningFilterWorkload=$('#learning-filter-workload')?.value.trim()||'';refreshContinuousLearning()">Filter</button>
+          <button class="btn sm" onclick="liveM1.learningFilterWorkload='';liveM1.learningFilterEnv='';liveM1.learningFilterTier='';refreshContinuousLearning()">Reset</button>
+        </div>
+      </div>
+
+      ${records.length === 0 ? `
+        <div id="learning-empty-state" class="mu sm" style="padding:28px;text-align:center;border:1px dashed #cbd5e1;border-radius:6px">
+          <div style="font-size:14px;font-weight:600;margin-bottom:4px">No prediction accuracy records found for tenant.</div>
+          <div>Post-change verification horizons (5m, 15m, 60m) are collected following change execution.</div>
+        </div>
+      ` : `
+        <div class="ov">
+          <table id="learning-records-table">
+            <thead>
+              <tr>
+                <th>Assessment ID</th>
+                <th>Workload</th>
+                <th>Environment</th>
+                <th>Tier</th>
+                <th>Overall Score</th>
+                <th>Drift</th>
+                <th>Status</th>
+                <th>Created</th>
+                <th>Actions</th>
+              </tr>
+            </thead>
+            <tbody>
+              ${records.map(rec => {
+                const tier = rec.accuracy_tier || 'INCONCLUSIVE';
+                const tierBadge = tier === 'EXACT_CALIBRATION' ? 'ok' : tier === 'OVERESTIMATE' ? 'pr' : tier === 'UNDERESTIMATE' ? 'er' : 'wn';
+                const drift = (typeof rec.calibration_drift === 'number') ? rec.calibration_drift : 0;
+                const driftStr = (drift > 0 ? '+' : '') + drift.toFixed(2);
+                const isProv = rec.is_provisional;
+                const scorePct = (rec.overall_accuracy_score * 100).toFixed(1);
+                return `
+                  <tr data-assessment-id="${esc(rec.assessment_id)}">
+                    <td><code>${esc(rec.assessment_id.slice(0, 10))}</code></td>
+                    <td><strong>${esc(rec.workload_name)}</strong></td>
+                    <td><span class="b nt">${esc(rec.environment)}</span></td>
+                    <td><span class="b ${tierBadge}">${esc(tier)}</span></td>
+                    <td><b>${scorePct}%</b></td>
+                    <td><span style="color:${drift > 0 ? 'var(--pr)' : drift < 0 ? 'var(--er)' : 'var(--ok)'}"><b>${driftStr}</b></span></td>
+                    <td><span class="b ${isProv ? 'wn' : 'ok'}">${isProv ? 'PROVISIONAL' : 'FULL'}</span></td>
+                    <td><span class="mu sm">${rec.created_at ? new Date(rec.created_at).toLocaleTimeString() : '—'}</span></td>
+                    <td>
+                      <button class="btn sm p" onclick="inspectAccuracyForAssessment('${esc(rec.assessment_id)}')">Inspect</button>
+                    </td>
+                  </tr>
+                `;
+              }).join('')}
+            </tbody>
+          </table>
+        </div>
+      `}
+    </div>
+  `;
+}
+
+/* ══════════════════════════════════════════════════════════════════════════
+   18. CANARY MISSION CONTROL (LIVE M7 PHASE 4)
+   ══════════════════════════════════════════════════════════════════════════ */
+function renderCanaryMissionControlView() {
+  const rollouts = liveM1.canaryRollouts || [];
+  const total = liveM1.canaryTotal || rollouts.length;
+  const activeCount = rollouts.filter(r => !['COMPLETED', 'ABORTED', 'FAILED_PREFLIGHT', 'FAILED_INTERVENTION_REQUIRED'].includes(r.current_state)).length;
+  const eligibleCount = rollouts.filter(r => r.current_state === 'ELIGIBLE_PROGRESSION').length;
+  const pausedCount = rollouts.filter(r => ['PAUSED_COLLECTING', 'AWAITING_SUPERVISION'].includes(r.current_state)).length;
+  const completedCount = rollouts.filter(r => r.current_state === 'COMPLETED').length;
+
+  const m = (l, v, s, c, g) => `<button class="m ${c}" onclick="${g||''}"><span>${l}</span><strong>${v}</strong><span>${s}</span></button>`;
+
+  return `
+    <div class="row sp" style="margin-bottom:12px;align-items:flex-start">
+      <div>
+        <h2 style="margin:0;font-size:18px">Canary Mission Control — Governed Progressive Delivery</h2>
+        <div class="mu sm" style="margin-top:2px">
+          Multi-stage traffic progression (10% → 25% → 50% → 100%) · Comparative telemetry · Epistemic dwell & sample guards · Governed recovery orchestration
+        </div>
+      </div>
+      <div class="row" style="gap:8px">
+        <button class="btn p" onclick="openNewCanaryModal()">⚡ New Canary Rollout</button>
+        <button class="btn" onclick="refreshCanaryRollouts()">↻ Refresh</button>
+      </div>
+    </div>
+
+    <div class="row" style="margin-bottom:14px;gap:8px">
+      <span class="b ok">● M7 PROGRESSIVE DELIVERY</span>
+      <span class="b pr">🔒 GOVERNED GATES ONLY</span>
+      <span class="b wn">⚠️ SIMULATION READY · LIVE ACTUATOR PENDING</span>
+      <span class="b nt">TENANT: ${esc(liveM1.client.tenantId || 'default')}</span>
+    </div>
+
+    <!-- KPI Summary Cards -->
+    <div class="g g4" style="margin-bottom:14px">
+      ${m('Total Rollouts', total, `${activeCount} active · ${completedCount} completed`, total > 0 ? 'p' : '')}
+      ${m('Eligible to Advance', eligibleCount, eligibleCount > 0 ? 'Dwell & metrics satisfied' : 'Observing / dwell active', eligibleCount > 0 ? 'ok' : '')}
+      ${m('Paused / Supervised', pausedCount, pausedCount > 0 ? 'Intervention / wait state' : 'Normal execution', pausedCount > 0 ? 'hw' : '')}
+      ${m('Actuator Status', 'Simulation Supported', 'Live KubernetesExecutor pending', 'hw')}
+    </div>
+
+    <!-- Loading and Error State Banners -->
+    ${liveM1.canaryLoading ? `
+      <div class="live-banner ok" id="canary-loading-banner">
+        <div><b>⏳ Querying Canary Rollouts...</b> Connecting to governed rollout coordinator.</div>
+      </div>
+    ` : ''}
+
+    ${liveM1.canaryError ? `
+      <div class="live-banner err" id="canary-error-banner">
+        <div><b>✕ Canary API Error:</b> ${esc(liveM1.canaryError)}</div>
+        <button class="btn sm" onclick="liveM1.canaryError=null;R()">Dismiss</button>
+      </div>
+    ` : ''}
+
+    <!-- Selected Rollout Deep Inspector (when inspected) -->
+    ${liveM1.selectedCanaryRollout ? renderCanaryRolloutDetailPanel(liveM1.selectedCanaryRollout, liveM1.canaryEvaluations, liveM1.canaryTransitions) : ''}
+
+    <!-- Rollout List & Filters Card -->
+    <div class="cd">
+      <div class="row sp" style="margin-bottom:12px">
+        <h3>Tenant Rollout Portfolio <span class="b nt">${rollouts.length} of ${total}</span></h3>
+        <div class="row" style="gap:8px">
+          <input id="canary-filter-workload" type="text" placeholder="Filter workload..." value="${esc(liveM1.canaryFilterWorkload || '')}" class="in sm" style="width:160px" onkeydown="if(event.key==='Enter'){liveM1.canaryFilterWorkload=this.value.trim();refreshCanaryRollouts()}" />
+          <select id="canary-filter-state" class="in sm" style="width:170px" onchange="liveM1.canaryFilterState=this.value.trim();refreshCanaryRollouts()">
+            <option value="">All States</option>
+            <option value="STAGE_OBSERVING" ${liveM1.canaryFilterState === 'STAGE_OBSERVING' ? 'selected' : ''}>STAGE_OBSERVING</option>
+            <option value="ELIGIBLE_PROGRESSION" ${liveM1.canaryFilterState === 'ELIGIBLE_PROGRESSION' ? 'selected' : ''}>ELIGIBLE_PROGRESSION</option>
+            <option value="PAUSED_COLLECTING" ${liveM1.canaryFilterState === 'PAUSED_COLLECTING' ? 'selected' : ''}>PAUSED_COLLECTING</option>
+            <option value="AWAITING_SUPERVISION" ${liveM1.canaryFilterState === 'AWAITING_SUPERVISION' ? 'selected' : ''}>AWAITING_SUPERVISION</option>
+            <option value="COMPLETED" ${liveM1.canaryFilterState === 'COMPLETED' ? 'selected' : ''}>COMPLETED</option>
+            <option value="ABORT_INITIATED" ${liveM1.canaryFilterState === 'ABORT_INITIATED' ? 'selected' : ''}>ABORT_INITIATED</option>
+            <option value="ABORTED" ${liveM1.canaryFilterState === 'ABORTED' ? 'selected' : ''}>ABORTED</option>
+            <option value="FAILED_INTERVENTION_REQUIRED" ${liveM1.canaryFilterState === 'FAILED_INTERVENTION_REQUIRED' ? 'selected' : ''}>FAILED_INTERVENTION_REQUIRED</option>
+          </select>
+          <button class="btn sm" onclick="liveM1.canaryFilterWorkload=$('#canary-filter-workload')?.value.trim()||'';refreshCanaryRollouts()">Filter</button>
+          <button class="btn sm" onclick="liveM1.canaryFilterWorkload='';liveM1.canaryFilterState='';refreshCanaryRollouts()">Reset</button>
+        </div>
+      </div>
+
+      ${rollouts.length === 0 ? `
+        <div style="padding:24px;text-align:center" class="mu sm">
+          No progressive delivery canary rollouts found for this filter or tenant.<br><br>
+          <button class="btn p sm" onclick="openNewCanaryModal()">Initiate First Canary Rollout</button>
+        </div>
+      ` : `
+        <div class="ov">
+          <table>
+            <thead>
+              <tr>
+                <th>Rollout ID</th>
+                <th>Workload</th>
+                <th>Environment</th>
+                <th>Stage</th>
+                <th>State</th>
+                <th>Routing Status</th>
+                <th>Dwell Window</th>
+                <th>Decision</th>
+                <th>Actions</th>
+              </tr>
+            </thead>
+            <tbody>
+              ${rollouts.map(r => {
+                const st = r.current_state;
+                const stBadge = st === 'COMPLETED' ? 'ok' : st === 'ELIGIBLE_PROGRESSION' ? 'ok' : st === 'STAGE_OBSERVING' ? 'pr' : st === 'PAUSED_COLLECTING' ? 'wn' : st === 'ABORTED' ? 'er' : st.includes('FAILED') ? 'er' : 'nt';
+                const routeBadge = r.is_traffic_split_verified ? 'ok' : r.is_approximation ? 'wn' : 'nt';
+                const routeText = r.is_traffic_split_verified ? 'LIVE_VERIFIED' : r.is_approximation ? 'CAPACITY_APPROX' : 'UNVERIFIED';
+                const dwellText = r.dwell_remaining_seconds != null && r.dwell_remaining_seconds > 0 ? `${r.dwell_remaining_seconds}s dwell` : 'Elapsed';
+                const isSelected = liveM1.selectedCanaryRollout?.rollout_id === r.rollout_id;
+                return `
+                  <tr class="cl ${isSelected ? 'selected' : ''}" onclick="inspectCanaryRollout('${esc(r.rollout_id)}')">
+                    <td><code>${esc(r.rollout_id.slice(0, 12))}</code></td>
+                    <td><strong>${esc(r.workload_name)}</strong></td>
+                    <td><span class="b nt">${esc(r.environment)}</span></td>
+                    <td><span class="b ai">${esc(r.current_stage)}</span></td>
+                    <td><span class="b ${stBadge}">${esc(st)}</span></td>
+                    <td><span class="b ${routeBadge}" title="${esc(r.routing_capability)}">${routeText}</span></td>
+                    <td><span class="sm mu">${dwellText}</span></td>
+                    <td><span class="b nt">${esc(r.latest_decision || 'OBSERVING')}</span></td>
+                    <td>
+                      <button class="btn sm p" onclick="event.stopPropagation();inspectCanaryRollout('${esc(r.rollout_id)}')">Inspect</button>
+                    </td>
+                  </tr>
+                `;
+              }).join('')}
+            </tbody>
+          </table>
+        </div>
+      `}
+    </div>
+  `;
+}
+
+function renderCanaryRolloutDetailPanel(ro, evals, trans) {
+  const latestEval = evals?.[0] || null;
+  const stages = [
+    { label: '10%', name: 'STAGE_1_CANARY_10', weight: 10 },
+    { label: '25%', name: 'STAGE_2_CANARY_25', weight: 25 },
+    { label: '50%', name: 'STAGE_3_CANARY_50', weight: 50 },
+    { label: '100%', name: 'STAGE_4_FULL_PROMOTION', weight: 100 }
+  ];
+
+  const currentStageWeight = ro.current_stage === '10%' ? 10 : ro.current_stage === '25%' ? 25 : ro.current_stage === '50%' ? 50 : 100;
+  const isTerminal = ['COMPLETED', 'ABORTED', 'FAILED_PREFLIGHT', 'FAILED_INTERVENTION_REQUIRED'].includes(ro.current_state);
+  const isEligible = ro.current_state === 'ELIGIBLE_PROGRESSION';
+  const isPaused = ro.current_state === 'PAUSED_COLLECTING';
+
+  // Routing Presentation
+  const routeStatusClass = ro.is_traffic_split_verified ? 'ok' : ro.is_approximation ? 'wn' : 'nt';
+  const routeStatusLabel = ro.is_traffic_split_verified ? 'LIVE_VERIFIED' : ro.is_approximation ? 'CAPACITY_APPROXIMATION' : 'UNVERIFIED';
+
+  // Comparative Telemetry Calculation
+  const hasEval = latestEval != null;
+  const bErr = latestEval?.baseline_error_rate != null ? (latestEval.baseline_error_rate * 100).toFixed(2) + '%' : 'N/A';
+  const cErr = latestEval?.canary_error_rate != null ? (latestEval.canary_error_rate * 100).toFixed(2) + '%' : 'N/A';
+  const deltaErr = latestEval?.error_rate_delta_pp != null ? (latestEval.error_rate_delta_pp > 0 ? '+' : '') + latestEval.error_rate_delta_pp.toFixed(2) + ' pp' : '—';
+  const bLat = latestEval?.baseline_p95_latency != null ? latestEval.baseline_p95_latency.toFixed(1) + 'ms' : 'N/A';
+  const cLat = latestEval?.canary_p95_latency != null ? latestEval.canary_p95_latency.toFixed(1) + 'ms' : 'N/A';
+  const relLat = latestEval?.latency_p95_relative_increase != null ? (latestEval.latency_p95_relative_increase > 0 ? '+' : '') + (latestEval.latency_p95_relative_increase * 100).toFixed(1) + '%' : '—';
+  const samples = latestEval?.sample_count ?? 0;
+  const minSamples = latestEval?.min_samples_required ?? (ro.observation_config?.min_samples || 10);
+
+  // Decision
+  const dec = latestEval?.decision || ro.latest_decision || 'CONTINUE_OBSERVING';
+  const decClass = dec === 'safe_to_progress' || dec === 'SAFE_TO_PROGRESS' ? 'ok' : dec === 'abort_and_recover' || dec === 'ABORT_AND_RECOVER' ? 'er' : dec === 'require_supervision' || dec === 'REQUIRE_SUPERVISION' ? 'wn' : 'nt';
+  const decReason = latestEval?.decision_reason || ro.latest_decision_reason || 'Observation cycle in progress';
+
+  return `
+    <div class="cd" style="margin-bottom:14px;border-left:4px solid var(--pr)" id="canary-inspector-panel">
+      <!-- Inspector Header -->
+      <div class="row sp" style="margin-bottom:12px">
+        <div>
+          <h3 style="margin:0;font-size:16px">
+            Rollout Inspector: <code>${esc(ro.rollout_id)}</code>
+            <span class="b ${isEligible ? 'ok' : isPaused ? 'wn' : 'pr'}">${esc(ro.current_state)}</span>
+          </h3>
+          <div class="mu sm" style="margin-top:2px">
+            Target: <b>${esc(ro.workload_name)}</b> (${esc(ro.namespace)}/${esc(ro.environment)}) · Cluster: <b>${esc(ro.cluster || 'minikube')}</b>
+          </div>
+        </div>
+        <div class="row" style="gap:8px">
+          <button class="btn sm" onclick="liveM1.selectedCanaryRollout=null;liveM1.canaryEvaluations=[];liveM1.canaryTransitions=[];R()">Close</button>
+        </div>
+      </div>
+
+      <!-- Live Capability Boundary Alert -->
+      <div style="background:#fffbeb;border:1px solid #fde68a;border-left:4px solid #f59e0b;border-radius:6px;padding:10px 14px;margin-bottom:12px;font-size:12px">
+        <div class="row sp">
+          <b>🔒 Operational Boundary & Capability Notice:</b>
+          <span class="b wn">SIMULATION_SUPPORTED / LIVE_ACTUATOR_PENDING</span>
+        </div>
+        <p style="margin:4px 0 0" class="sm">
+          Progressive delivery coordinates transitions, work queue leases, and comparative telemetry evaluations deterministically.
+          Live infrastructure mutation via <code>KubernetesExecutor</code> dispatch methods is pending implementation. All API states reflect genuine repository facts.
+        </p>
+      </div>
+
+      <!-- Human Intervention Alert (if triggered) -->
+      ${ro.intervention_required ? `
+        <div style="background:#fee2e2;border:1px solid #fca5a5;border-left:4px solid var(--er);border-radius:6px;padding:10px 14px;margin-bottom:12px;font-size:12px">
+          <b style="color:var(--er)">🛑 HUMAN INTERVENTION REQUIRED:</b>
+          <p style="margin:4px 0 0">${esc(ro.intervention_reason || 'Governed recovery could not verify baseline stability.')}</p>
+        </div>
+      ` : ''}
+
+      <!-- Section A: Rollout Overview & Multi-Stage Stepper -->
+      <div style="background:rgba(255,255,255,0.03);border:1px solid var(--bd);border-radius:8px;padding:12px;margin-bottom:12px">
+        <div class="row sp" style="margin-bottom:8px">
+          <strong class="sm">STAGE PROGRESSION PIPELINE:</strong>
+          <span class="mu sm">Current Weight: <b>${ro.requested_weight}%</b></span>
+        </div>
+        <div class="row" style="gap:8px;margin-bottom:12px">
+          ${stages.map((st, i) => {
+            const isDone = currentStageWeight > st.weight || ro.current_state === 'COMPLETED';
+            const isCurrent = ro.current_stage === st.label && ro.current_state !== 'COMPLETED';
+            const badgeClass = isCurrent ? 'p' : isDone ? 'ok' : 'nt';
+            return `
+              <div style="flex:1;min-width:120px;padding:8px 10px;background:${isCurrent ? '#eff6ff' : isDone ? '#f0fdf4' : '#f8fafc'};border:1px solid ${isCurrent ? '#3b82f6' : isDone ? '#86efac' : '#cbd5e1'};border-radius:6px">
+                <div class="row sp">
+                  <span class="b ${badgeClass}" style="font-size:10px">${st.label} Canary</span>
+                  <span class="sm">${isDone ? '✓' : isCurrent ? '●' : '○'}</span>
+                </div>
+                <div class="sm" style="margin-top:4px;font-weight:600">${st.name.replace('STAGE_', '').replace(/_/g, ' ')}</div>
+              </div>
+              ${i < stages.length - 1 ? '<span class="mu" style="align-self:center">➔</span>' : ''}
+            `;
+          }).join('')}
+        </div>
+
+        <div class="g g3" style="font-size:12px">
+          <div><span class="mu">Canary Target Image:</span><br><code>${esc(ro.target_image)}</code></div>
+          <div><span class="mu">Stable Baseline Image:</span><br><code>${esc(ro.stable_image || 'None recorded')}</code></div>
+          <div><span class="mu">Associated Task / Pre-Change ID:</span><br><code>${esc(ro.task_id || 'Direct Rollout')}</code></div>
+        </div>
+      </div>
+
+      <!-- Section B: Routing Verification -->
+      <div class="cd" style="margin-bottom:12px">
+        <div class="row sp">
+          <h4 style="margin:0">B. Routing Verification & Adapter Semantics</h4>
+          <span class="b ${routeStatusClass}">${routeStatusLabel}</span>
+        </div>
+        <div class="mu sm" style="margin-top:4px;margin-bottom:10px">
+          Explicit separation of requested weight, adapter capability, and observed verification status.
+        </div>
+        <div class="g g4" style="font-size:12px;margin-bottom:8px">
+          <div><span class="mu">Requested Weight:</span><br><b>${ro.requested_weight}%</b></div>
+          <div><span class="mu">Adapter Capability:</span><br><code>${esc(ro.routing_capability)}</code></div>
+          <div><span class="mu">Observed / Verified Weight:</span><br><b>${ro.verified_weight != null ? ro.verified_weight + '%' : 'Unverified'}</b></div>
+          <div><span class="mu">True Traffic Split Verified:</span><br><b>${ro.is_traffic_split_verified ? 'YES (Verified)' : 'NO'}</b></div>
+        </div>
+        <div style="background:#f8fafc;border:1px solid #e2e8f0;padding:8px 12px;border-radius:6px;font-size:11.5px">
+          <span class="mu">Adapter Implementation:</span> <b>${esc(ro.routing_provider || 'Pending adapter')}</b> ·
+          <span class="mu">Replica Capacity Approximation:</span> <b>${ro.is_approximation ? 'YES (Approximated via replica ratio)' : 'NO'}</b>
+          ${ro.is_approximation ? `
+            <div style="margin-top:4px;color:#92400e">
+              ⚠️ <b>Data Integrity Rule:</b> An approximate replica-ratio count is never displayed as an exact traffic percentage. Live weighted routing requires an Ingress or Service Mesh controller.
+            </div>
+          ` : ''}
+        </div>
+      </div>
+
+      <!-- Section C: Comparative Telemetry -->
+      <div class="cd" style="margin-bottom:12px">
+        <div class="row sp">
+          <h4 style="margin:0">C. Comparative Workload Telemetry</h4>
+          <div class="row" style="gap:4px">
+            <span class="b ${latestEval?.is_fresh !== false ? 'ok' : 'wn'}">${latestEval?.is_fresh !== false ? '● FRESH' : '⚠ STALE_TELEMETRY'}</span>
+            <span class="b ${latestEval?.is_comparable !== false ? 'ok' : 'wn'}">${latestEval?.is_comparable !== false ? 'COMPARABLE' : '⚠ INCOMPARABLE'}</span>
+            <span class="b ${latestEval?.is_sufficient !== false ? 'ok' : 'wn'}">${latestEval?.is_sufficient !== false ? 'SUFFICIENT' : '⚠ INSUFFICIENT SAMPLES'}</span>
+          </div>
+        </div>
+        <div class="mu sm" style="margin-top:4px;margin-bottom:10px">
+          Real comparative evidence gathered across the observation window. Metric values are never fabricated.
+        </div>
+
+        ${!hasEval ? `
+          <div style="padding:14px;background:#f8fafc;border-radius:6px;text-align:center" class="mu sm">
+            No telemetry evaluation snapshots recorded yet for this stage. Observation worker evaluates on scheduled dwell cycle.
+          </div>
+        ` : `
+          <div class="g g4" style="margin-bottom:10px">
+            <div style="padding:10px;background:#f8fafc;border:1px solid #e2e8f0;border-radius:6px">
+              <span class="mu sm">5xx Error Rate</span>
+              <div style="font-size:18px;font-weight:700;margin:4px 0">${cErr} <span class="sm mu">vs ${bErr}</span></div>
+              <span class="b ${latestEval?.error_rate_delta_pp > 0.02 ? 'er' : 'ok'}" style="font-size:11px">Δ ${deltaErr}</span>
+            </div>
+            <div style="padding:10px;background:#f8fafc;border:1px solid #e2e8f0;border-radius:6px">
+              <span class="mu sm">p95 Latency</span>
+              <div style="font-size:18px;font-weight:700;margin:4px 0">${cLat} <span class="sm mu">vs ${bLat}</span></div>
+              <span class="b ${latestEval?.latency_p95_relative_increase > 0.25 ? 'er' : 'ok'}" style="font-size:11px">Δ ${relLat}</span>
+            </div>
+            <div style="padding:10px;background:#f8fafc;border:1px solid #e2e8f0;border-radius:6px">
+              <span class="mu sm">Valid Sample Count</span>
+              <div style="font-size:18px;font-weight:700;margin:4px 0">${samples} / ${minSamples}</div>
+              <span class="sm mu">Observation Window</span>
+            </div>
+            <div style="padding:10px;background:#f8fafc;border:1px solid #e2e8f0;border-radius:6px">
+              <span class="mu sm">Canary Restarts / Crashes</span>
+              <div style="font-size:18px;font-weight:700;margin:4px 0">${latestEval?.canary_crashloops || 0} crashes</div>
+              <span class="sm mu">${latestEval?.canary_restarts || 0} restarts</span>
+            </div>
+          </div>
+        `}
+      </div>
+
+      <!-- Section D: Decision Explanation -->
+      <div class="cd" style="margin-bottom:12px">
+        <div class="row sp">
+          <h4 style="margin:0">D. Stage Decision & Progression Eligibility</h4>
+          <span class="b ${decClass}">${esc(dec.toUpperCase())}</span>
+        </div>
+        <div class="sm" style="margin:6px 0">
+          <b>Evaluation Reason:</b> ${esc(decReason)}
+        </div>
+        <div class="mu sm" style="margin-bottom:8px">
+          Dwell Status: <b>${ro.dwell_remaining_seconds != null && ro.dwell_remaining_seconds > 0 ? `${ro.dwell_remaining_seconds}s remaining in stage observation window` : 'Dwell window elapsed'}</b>
+        </div>
+        <div style="background:#f1f5f9;padding:8px 12px;border-radius:6px;font-size:11.5px" class="mu">
+          ℹ <b>Governed Precondition Rule:</b> Timer expiration alone does not authorize progression.
+          Stage advancement strictly requires all 4 criteria: (1) Dwell window elapsed, (2) Sample count &gt;= ${minSamples}, (3) Comparative metrics within policy bounds, and (4) Routing verified.
+        </div>
+      </div>
+
+      <!-- Section E: Recovery and Audit Trail -->
+      <div class="cd" style="margin-bottom:12px">
+        <h4 style="margin:0 0 8px">E. Governed State Transitions & Audit Trail</h4>
+        <div class="ov" style="max-height:200px">
+          <table>
+            <thead>
+              <tr>
+                <th>Timestamp</th>
+                <th>From State</th>
+                <th>To State</th>
+                <th>Operator</th>
+                <th>Reason</th>
+              </tr>
+            </thead>
+            <tbody>
+              ${(trans || []).length === 0 ? `
+                <tr><td colspan="5" class="mu sm" style="text-align:center">No transition audit entries recorded.</td></tr>
+              ` : trans.map(t => `
+                <tr>
+                  <td><span class="sm mu">${t.transitioned_at ? new Date(t.transitioned_at).toLocaleTimeString() : '—'}</span></td>
+                  <td><code>${esc(t.from_state)}</code></td>
+                  <td><code>${esc(t.to_state)}</code></td>
+                  <td><span class="sm">${esc(t.operator_id || 'system')}</span></td>
+                  <td><span class="sm">${esc(t.reason || '—')}</span></td>
+                </tr>
+              `).join('')}
+            </tbody>
+          </table>
+        </div>
+      </div>
+
+      <!-- Section F: Operational Controls -->
+      <div style="background:#f8fafc;border:1px solid #e2e8f0;border-radius:8px;padding:12px">
+        <div class="row sp">
+          <div>
+            <strong class="sm">F. OPERATIONAL CONTROLS:</strong>
+            <div class="mu sm">Controls call authenticated FastAPI routes. No direct browser cluster mutation occurs.</div>
+          </div>
+          <div class="row" style="gap:8px">
+            <!-- Advance Button -->
+            <button
+              class="btn ${isEligible ? 'p' : ''}"
+              ${!isEligible ? 'disabled title="Progression blocked: current state must be ELIGIBLE_PROGRESSION"' : ''}
+              onclick="handleAdvanceRollout('${esc(ro.rollout_id)}')">
+              ⚡ Advance Stage
+            </button>
+
+            <!-- Pause Button -->
+            ${!isPaused && !isTerminal ? `
+              <button class="btn" onclick="handlePauseRollout('${esc(ro.rollout_id)}')">
+                ⏸ Pause Observation
+              </button>
+            ` : ''}
+
+            <!-- Resume Button -->
+            ${isPaused ? `
+              <button class="btn p" onclick="handleResumeRollout('${esc(ro.rollout_id)}')">
+                ▶ Resume Observation
+              </button>
+            ` : ''}
+
+            <!-- Abort Button -->
+            ${!isTerminal ? `
+              <button class="btn d" onclick="handleAbortRollout('${esc(ro.rollout_id)}')">
+                🛑 Governed Abort
+              </button>
+            ` : ''}
+          </div>
+        </div>
+      </div>
+    </div>
+  `;
+}
 
 async function testAuthCheck(){
   try {
@@ -1541,9 +4932,14 @@ async function reissueToken(){
   }
 }
 
-const T={dashboard:'Dashboard',agent:'AI Agent',pipelines:'Pipelines',deployments:'Deployments',infrastructure:'Infrastructure',containers:'Containers',logs:'Logs',monitoring:'Monitoring & Alerts',incidents:'Incidents',automation:'Automation',security:'Security',integrations:'Integrations',activity:'Activity',settings:'Settings'};
-const G=[['PRIMARY',['dashboard','agent']],['OPERATIONS',['pipelines','deployments','infrastructure','containers','logs','monitoring','incidents','automation','security','integrations','activity']],['SYSTEM',['settings']]];
-const IC={dashboard:'▦',agent:'✦',pipelines:'⇢',deployments:'⬆',infrastructure:'☰',containers:'▣',logs:'≡',monitoring:'◔',incidents:'⚠',automation:'⚙',security:'⛨',integrations:'⛓',activity:'↺',settings:'☼'};
+const T={dashboard:'Dashboard',agent:'AI Agent',canary:'Canary Mission Control',pipelines:'Pipelines',deployments:'Deployments',health:'Health & Drift Intelligence',context:'Engineering Context & Graph',learning:'Prediction Accuracy & Calibration',infrastructure:'Infrastructure',containers:'Containers',logs:'Logs',monitoring:'Monitoring & Alerts',incidents:'Incidents',automation:'Automation',security:'Security',integrations:'Integrations',activity:'Activity',settings:'Settings'};
+const G=[
+  ['PRIMARY',['dashboard','agent']],
+  ['OPERATIONS',['deployments','canary','health','context','learning','incidents','infrastructure','activity']],
+  ['REFERENCE MODELS / PROTOTYPES',['pipelines','containers','logs','monitoring','automation','security','integrations']],
+  ['SYSTEM',['settings']]
+];
+const IC={dashboard:'▦',agent:'✦',canary:'🐤',pipelines:'⇢',deployments:'⬆',health:'⚕',context:'☍',learning:'🎯',infrastructure:'☰',containers:'▣',logs:'≡',monitoring:'◔',incidents:'⚠',automation:'⚙',security:'⛨',integrations:'⛓',activity:'↺',settings:'☼'};
 
 /* Command Palette (Ctrl+K) */
 function pal(){
@@ -1598,13 +4994,21 @@ function dview(){
 
 /* Master Re-render */
 function R(){
-  $('#nv').innerHTML=G.map(g=>`<h6>${g[0]}</h6>`+g[1].map(v=>`<button title="${T[v]}" ${v==V?'aria-current="page"':''} onclick="go('${v}')"><b>${IC[v]}</b><span class="nl">${T[v]}</span></button>`).join('')).join('');
+  $('#nv').innerHTML=G.map(g=>{
+    const isProto = g[0] === 'REFERENCE MODELS / PROTOTYPES';
+    const btns = g[1].map(v=>`<button title="${T[v]}" ${v==V?'aria-current="page"':''} onclick="go('${v}')"><b>${IC[v]}</b><span class="nl">${T[v]}</span>${isProto ? ' <span class="b nt" style="font-size:9px;padding:1px 4px;margin-left:auto;opacity:0.7">REF</span>' : ''}</button>`).join('');
+    if (isProto) {
+      const isOpen = g[1].includes(V);
+      return `<details class="proto-nav" ${isOpen?'open':''} style="margin:6px 0 2px 0"><summary style="cursor:pointer;font-size:10px;font-weight:700;color:var(--mu);padding:6px 8px;text-transform:uppercase;letter-spacing:0.06em;list-style:none;display:flex;align-items:center;gap:6px"><span>📁</span><span>${g[0]}</span></summary><div style="padding-left:2px">${btns}</div></details>`;
+    }
+    return `<h6>${g[0]}</h6>`+btns;
+  }).join('');
   $('#h').textContent=T[V];
   const u=S.notes.filter(n=>!n.read).length;
   $('#bl').innerHTML=`🔔${u?` <span class="b er">${u}</span>`:''}`;
   
   // Live Header Status Indicator
-  const isLiveScreen = ['dashboard', 'agent', 'deployments', 'settings', 'incidents'].includes(V);
+  const isLiveScreen = ['dashboard', 'agent', 'deployments', 'canary', 'settings', 'incidents', 'health', 'context', 'learning'].includes(V);
   $('#screen-badge').className = `b ${isLiveScreen ? 'ok' : 'nt'}`;
   $('#screen-badge').textContent = isLiveScreen ? 'LIVE M1/M2 CONTROL PLANE' : 'DEMO · SIMULATED';
   

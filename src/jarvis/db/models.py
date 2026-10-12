@@ -1,4 +1,4 @@
-from datetime import datetime
+from datetime import datetime, timezone
 from uuid import uuid4
 from sqlalchemy import JSON
 
@@ -143,7 +143,7 @@ class RollbackStateModel(Base):
     )
 
 class IdempotencyRecordModel(Base):
-    """Persistent execution result used to prevent duplicate actions."""
+    """Persistent execution result and distributed lease lock."""
 
     __tablename__ = "idempotency_records"
 
@@ -172,14 +172,48 @@ class IdempotencyRecordModel(Base):
         nullable=False,
     )
 
-    result: Mapped[dict] = mapped_column(
-        JSON,
+    status: Mapped[str] = mapped_column(
+        String(32),
         nullable=False,
+        default="COMPLETED",
+        server_default="COMPLETED",
+    )
+
+    owner_id: Mapped[str | None] = mapped_column(
+        String(255),
+        nullable=True,
+    )
+
+    fencing_token: Mapped[int] = mapped_column(
+        Integer,
+        nullable=False,
+        default=1,
+        server_default="1",
+    )
+
+    lease_expires_at: Mapped[datetime | None] = mapped_column(
+        DateTime(timezone=True),
+        nullable=True,
+    )
+
+    payload_hash: Mapped[str | None] = mapped_column(
+        String(64),
+        nullable=True,
+    )
+
+    result: Mapped[dict | None] = mapped_column(
+        JSON,
+        nullable=True,
     )
 
     created_at: Mapped[datetime] = mapped_column(
         DateTime(timezone=True),
         nullable=False,
+    )
+
+    updated_at: Mapped[datetime | None] = mapped_column(
+        DateTime(timezone=True),
+        nullable=True,
     )
 
 class ApprovalModel(Base):
@@ -398,7 +432,7 @@ class IncidentModel(Base):
     )
 
     status: Mapped[str] = mapped_column(
-        String(20),
+        String(50),
         nullable=False,
         index=True,
     )
@@ -1302,13 +1336,17 @@ class WorkloadFailoverProposalModel(Base):
 
 
 class ControlLoopEventModel(Base):
-    """Durable control-loop event record for the M3 Phase 4 OperationalWorkQueue.
+    """Durable control-loop event record for the M4 Phase 1 OperationalWorkQueue.
 
-    Implements the transactional outbox pattern:
-    - Events are written atomically alongside business state changes
-    - Workers claim events with SELECT FOR UPDATE SKIP LOCKED
-    - Retry count and backoff schedule are tracked here
-    - Dead-lettered events remain queryable for operator visibility
+    M4 additions (lease, heartbeat, SLO, priority, dead-letter hardening):
+    - lease_expires_at: hard expiry for work ownership (crash recovery)
+    - heartbeat_at: last heartbeat from the processing worker
+    - processing_attempt: monotonic attempt counter for this lease epoch
+    - priority: scheduling priority (CRITICAL/HIGH/MEDIUM/LOW)
+    - dead_lettered_at: timestamp when event was dead-lettered
+    - completed_at: timestamp when event was successfully completed
+    - slo_breach_at: timestamp when processing exceeded SLO threshold
+    - enqueued_at: immutable ingestion timestamp (for queue-wait SLO)
     """
 
     __tablename__ = "control_loop_events"
@@ -1405,10 +1443,1598 @@ class ControlLoopEventModel(Base):
         index=True,
     )
 
+    # -----------------------------------------------------------------------
+    # M4 Phase 1 additions
+    # -----------------------------------------------------------------------
+
+    #: Hard expiry for the current work lease (crash recovery boundary)
+    lease_expires_at: Mapped[datetime | None] = mapped_column(
+        DateTime(timezone=True),
+        nullable=True,
+        index=True,
+    )
+
+    #: Last heartbeat timestamp from the claiming worker
+    heartbeat_at: Mapped[datetime | None] = mapped_column(
+        DateTime(timezone=True),
+        nullable=True,
+    )
+
+    #: Monotonic attempt counter — incremented on each reclaim
+    processing_attempt: Mapped[int] = mapped_column(
+        Integer,
+        nullable=False,
+        default=0,
+    )
+
+    #: Scheduling priority: CRITICAL=0, HIGH=1, MEDIUM=2, LOW=3
+    priority: Mapped[int] = mapped_column(
+        Integer,
+        nullable=False,
+        default=2,
+        index=True,
+    )
+
+    #: Timestamp when this event was dead-lettered (null if not)
+    dead_lettered_at: Mapped[datetime | None] = mapped_column(
+        DateTime(timezone=True),
+        nullable=True,
+    )
+
+    #: Timestamp when this event was successfully completed
+    completed_at: Mapped[datetime | None] = mapped_column(
+        DateTime(timezone=True),
+        nullable=True,
+    )
+
+    #: Timestamp when processing first exceeded the SLO threshold
+    slo_breach_at: Mapped[datetime | None] = mapped_column(
+        DateTime(timezone=True),
+        nullable=True,
+    )
+
+    #: Immutable ingestion timestamp (set at enqueue, never updated)
+    #: Used for queue-wait SLO measurement
+    enqueued_at: Mapped[datetime | None] = mapped_column(
+        DateTime(timezone=True),
+        nullable=True,
+        index=True,
+    )
+
     __table_args__ = (
         UniqueConstraint("tenant_id", "event_id", name="uq_control_loop_tenant_event"),
         Index("ix_cl_events_status_created", "status", "created_at"),
         Index("ix_cl_events_tenant_status", "tenant_id", "status"),
         Index("ix_cl_events_tenant_aggregate", "tenant_id", "aggregate_id"),
         Index("ix_cl_events_tenant_correlation", "tenant_id", "correlation_id"),
+        # M4: Lease expiry index for stale-work recovery
+        Index("ix_cl_events_lease_expires", "status", "lease_expires_at"),
+        # M4: Priority + creation ordering for scheduling
+        Index("ix_cl_events_priority_created", "priority", "created_at"),
+        # M4: Dead-letter query index
+        Index("ix_cl_events_dead_lettered_at", "tenant_id", "dead_lettered_at"),
+    )
+
+
+# ===========================================================================
+# M4 Phase 2 — Production Incident Management & Post-Incident Learning / Memory
+# ===========================================================================
+
+
+class IncidentTimelineEventModel(Base):
+    """Persistent structured event in an incident timeline."""
+
+    __tablename__ = "incident_timeline_events"
+
+    timeline_id: Mapped[str] = mapped_column(
+        String(64),
+        primary_key=True,
+    )
+
+    incident_id: Mapped[str] = mapped_column(
+        String(64),
+        ForeignKey("incidents.incident_id", ondelete="CASCADE"),
+        nullable=False,
+        index=True,
+    )
+
+    tenant_id: Mapped[str] = mapped_column(
+        String(36),
+        nullable=False,
+        index=True,
+    )
+
+    event_type: Mapped[str] = mapped_column(
+        String(64),
+        nullable=False,
+        index=True,
+    )
+
+    source: Mapped[str] = mapped_column(
+        String(64),
+        nullable=False,
+        default="control_plane",
+    )
+
+    timestamp: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True),
+        nullable=False,
+        index=True,
+    )
+
+    correlation_id: Mapped[str | None] = mapped_column(
+        String(64),
+        nullable=True,
+        index=True,
+    )
+
+    causation_id: Mapped[str | None] = mapped_column(
+        String(64),
+        nullable=True,
+    )
+
+    task_id: Mapped[str | None] = mapped_column(
+        String(64),
+        nullable=True,
+    )
+
+    proposal_id: Mapped[str | None] = mapped_column(
+        String(64),
+        nullable=True,
+    )
+
+    rca_analysis_id: Mapped[str | None] = mapped_column(
+        String(64),
+        nullable=True,
+    )
+
+    payload: Mapped[dict] = mapped_column(
+        JSON,
+        nullable=False,
+        default=dict,
+    )
+
+    created_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True),
+        nullable=False,
+    )
+
+    __table_args__ = (
+        Index("ix_timeline_tenant_incident_ts", "tenant_id", "incident_id", "timestamp"),
+        Index("ix_timeline_tenant_event_type", "tenant_id", "event_type"),
+    )
+
+
+class RemediationOutcomeModel(Base):
+    """Persistent record tracking the full lifecycle and real-world outcome of a remediation proposal."""
+
+    __tablename__ = "remediation_outcomes"
+
+    outcome_id: Mapped[str] = mapped_column(
+        String(64),
+        primary_key=True,
+    )
+
+    tenant_id: Mapped[str] = mapped_column(
+        String(36),
+        nullable=False,
+        index=True,
+    )
+
+    incident_id: Mapped[str] = mapped_column(
+        String(64),
+        ForeignKey("incidents.incident_id", ondelete="CASCADE"),
+        nullable=False,
+        index=True,
+    )
+
+    proposal_id: Mapped[str] = mapped_column(
+        String(64),
+        nullable=False,
+        index=True,
+    )
+
+    rca_analysis_id: Mapped[str | None] = mapped_column(
+        String(64),
+        nullable=True,
+    )
+
+    action_type: Mapped[str] = mapped_column(
+        String(50),
+        nullable=False,
+    )
+
+    target_service: Mapped[str] = mapped_column(
+        String(100),
+        nullable=False,
+    )
+
+    target_workload: Mapped[str | None] = mapped_column(
+        String(100),
+        nullable=True,
+    )
+
+    target_environment: Mapped[str] = mapped_column(
+        String(50),
+        nullable=False,
+        default="production",
+    )
+
+    target_namespace: Mapped[str | None] = mapped_column(
+        String(100),
+        nullable=True,
+    )
+
+    target_cluster_id: Mapped[str | None] = mapped_column(
+        String(50),
+        nullable=True,
+    )
+
+    proposed_intent: Mapped[dict | None] = mapped_column(
+        JSON,
+        nullable=True,
+    )
+
+    risk_level: Mapped[str | None] = mapped_column(
+        String(50),
+        nullable=True,
+    )
+
+    risk_assessment: Mapped[dict | None] = mapped_column(
+        JSON,
+        nullable=True,
+    )
+
+    policy_status: Mapped[str | None] = mapped_column(
+        String(50),
+        nullable=True,
+    )
+
+    policy_evaluation: Mapped[dict | None] = mapped_column(
+        JSON,
+        nullable=True,
+    )
+
+    requires_approval: Mapped[bool] = mapped_column(
+        Boolean,
+        nullable=False,
+        default=False,
+    )
+
+    approval_status: Mapped[str | None] = mapped_column(
+        String(50),
+        nullable=True,
+    )
+
+    simulation_passed: Mapped[bool | None] = mapped_column(
+        Boolean,
+        nullable=True,
+    )
+
+    simulation_result: Mapped[dict | None] = mapped_column(
+        JSON,
+        nullable=True,
+    )
+
+    task_id: Mapped[str | None] = mapped_column(
+        String(64),
+        nullable=True,
+        index=True,
+    )
+
+    execution_status: Mapped[str | None] = mapped_column(
+        String(50),
+        nullable=True,
+    )
+
+    execution_result: Mapped[dict | None] = mapped_column(
+        JSON,
+        nullable=True,
+    )
+
+    verification_status: Mapped[str | None] = mapped_column(
+        String(50),
+        nullable=True,
+    )
+
+    verification_result: Mapped[dict | None] = mapped_column(
+        JSON,
+        nullable=True,
+    )
+
+    rollback_occurred: Mapped[bool] = mapped_column(
+        Boolean,
+        nullable=False,
+        default=False,
+    )
+
+    rollback_result: Mapped[dict | None] = mapped_column(
+        JSON,
+        nullable=True,
+    )
+
+    final_outcome: Mapped[str] = mapped_column(
+        String(50),
+        nullable=False,
+        default="PROPOSED",
+        index=True,
+    )
+
+    recovery_duration_seconds: Mapped[float | None] = mapped_column(
+        Float,
+        nullable=True,
+    )
+
+    created_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True),
+        nullable=False,
+    )
+
+    updated_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True),
+        nullable=False,
+    )
+
+    __table_args__ = (
+        Index("ix_rem_outcomes_tenant_incident", "tenant_id", "incident_id"),
+        Index("ix_rem_outcomes_tenant_proposal", "tenant_id", "proposal_id"),
+        Index("ix_rem_outcomes_tenant_outcome", "tenant_id", "final_outcome"),
+    )
+
+
+class PostIncidentLearningModel(Base):
+    """Persistent organizational memory record synthesized upon incident resolution."""
+
+    __tablename__ = "post_incident_learning_records"
+
+    learning_id: Mapped[str] = mapped_column(
+        String(64),
+        primary_key=True,
+    )
+
+    tenant_id: Mapped[str] = mapped_column(
+        String(36),
+        nullable=False,
+        index=True,
+    )
+
+    incident_id: Mapped[str] = mapped_column(
+        String(64),
+        ForeignKey("incidents.incident_id", ondelete="CASCADE"),
+        nullable=False,
+        unique=True,
+        index=True,
+    )
+
+    incident_signature: Mapped[str] = mapped_column(
+        String(64),
+        nullable=False,
+        index=True,
+    )
+
+    signature_summary: Mapped[str] = mapped_column(
+        String(255),
+        nullable=False,
+    )
+
+    environment: Mapped[str] = mapped_column(
+        String(50),
+        nullable=False,
+        default="production",
+    )
+
+    cluster_id: Mapped[str] = mapped_column(
+        String(50),
+        nullable=False,
+        default="minikube",
+    )
+
+    namespace: Mapped[str | None] = mapped_column(
+        String(100),
+        nullable=True,
+    )
+
+    service: Mapped[str | None] = mapped_column(
+        String(100),
+        nullable=True,
+        index=True,
+    )
+
+    workload: Mapped[str | None] = mapped_column(
+        String(100),
+        nullable=True,
+        index=True,
+    )
+
+    fault_category: Mapped[str | None] = mapped_column(
+        String(50),
+        nullable=True,
+        index=True,
+    )
+
+    symptoms: Mapped[list] = mapped_column(
+        JSON,
+        nullable=False,
+        default=list,
+    )
+
+    evidence_summary: Mapped[list] = mapped_column(
+        JSON,
+        nullable=False,
+        default=list,
+    )
+
+    root_cause_summary: Mapped[str | None] = mapped_column(
+        Text,
+        nullable=True,
+    )
+
+    contributing_factors: Mapped[list] = mapped_column(
+        JSON,
+        nullable=False,
+        default=list,
+    )
+
+    successful_remediations: Mapped[list] = mapped_column(
+        JSON,
+        nullable=False,
+        default=list,
+    )
+
+    unsuccessful_remediations: Mapped[list] = mapped_column(
+        JSON,
+        nullable=False,
+        default=list,
+    )
+
+    final_remediation_outcome: Mapped[str | None] = mapped_column(
+        String(30),
+        nullable=True,
+    )
+
+    verification_result: Mapped[str | None] = mapped_column(
+        String(50),
+        nullable=True,
+    )
+
+    rollback_required: Mapped[bool] = mapped_column(
+        Boolean,
+        nullable=False,
+        default=False,
+    )
+
+    recovery_duration_seconds: Mapped[float | None] = mapped_column(
+        Float,
+        nullable=True,
+    )
+
+    operator_interventions: Mapped[list] = mapped_column(
+        JSON,
+        nullable=False,
+        default=list,
+    )
+
+    lessons_learned: Mapped[list] = mapped_column(
+        JSON,
+        nullable=False,
+        default=list,
+    )
+
+    prevention_recommendations: Mapped[list] = mapped_column(
+        JSON,
+        nullable=False,
+        default=list,
+    )
+
+    is_recurrence: Mapped[bool] = mapped_column(
+        Boolean,
+        nullable=False,
+        default=False,
+    )
+
+    recurrence_count: Mapped[int] = mapped_column(
+        Integer,
+        nullable=False,
+        default=0,
+    )
+
+    created_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True),
+        nullable=False,
+    )
+
+    updated_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True),
+        nullable=False,
+    )
+
+    __table_args__ = (
+        Index("ix_pil_tenant_sig", "tenant_id", "incident_signature"),
+        Index("ix_pil_tenant_svc_fault", "tenant_id", "service", "fault_category"),
+        Index("ix_pil_tenant_workload", "tenant_id", "workload"),
+    )
+
+
+class IncidentOperatorFeedbackModel(Base):
+    """Persistent structured feedback submitted by human operators on incidents and diagnoses."""
+
+    __tablename__ = "incident_operator_feedback"
+
+    feedback_id: Mapped[str] = mapped_column(
+        String(64),
+        primary_key=True,
+    )
+
+    tenant_id: Mapped[str] = mapped_column(
+        String(36),
+        nullable=False,
+        index=True,
+    )
+
+    incident_id: Mapped[str] = mapped_column(
+        String(64),
+        ForeignKey("incidents.incident_id", ondelete="CASCADE"),
+        nullable=False,
+        index=True,
+    )
+
+    user_id: Mapped[str] = mapped_column(
+        String(64),
+        nullable=False,
+    )
+
+    feedback_type: Mapped[str] = mapped_column(
+        String(50),
+        nullable=False,
+        index=True,
+    )
+
+    root_cause_accurate: Mapped[bool | None] = mapped_column(
+        Boolean,
+        nullable=True,
+    )
+
+    remediation_effective: Mapped[bool | None] = mapped_column(
+        Boolean,
+        nullable=True,
+    )
+
+    corrected_root_cause: Mapped[str | None] = mapped_column(
+        String(255),
+        nullable=True,
+    )
+
+    corrected_fault_category: Mapped[str | None] = mapped_column(
+        String(50),
+        nullable=True,
+    )
+
+    lesson: Mapped[str | None] = mapped_column(
+        Text,
+        nullable=True,
+    )
+
+    comments: Mapped[str | None] = mapped_column(
+        Text,
+        nullable=True,
+    )
+
+    metadata_json: Mapped[dict] = mapped_column(
+        JSON,
+        nullable=False,
+        default=dict,
+    )
+
+    created_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True),
+        nullable=False,
+    )
+
+    __table_args__ = (
+        Index("ix_op_fb_tenant_incident", "tenant_id", "incident_id"),
+        Index("ix_op_fb_tenant_type", "tenant_id", "feedback_type"),
+    )
+
+
+class IncidentEvidenceSnapshotModel(Base):
+    """Persistent evidence snapshot associated with an incident."""
+
+    __tablename__ = "incident_evidence_snapshots"
+
+    snapshot_id: Mapped[str] = mapped_column(
+        String(64),
+        primary_key=True,
+    )
+
+    tenant_id: Mapped[str] = mapped_column(
+        String(36),
+        nullable=False,
+        index=True,
+    )
+
+    incident_id: Mapped[str] = mapped_column(
+        String(64),
+        ForeignKey("incidents.incident_id", ondelete="CASCADE"),
+        nullable=False,
+        index=True,
+    )
+
+    fingerprint: Mapped[str] = mapped_column(
+        String(64),
+        nullable=False,
+        index=True,
+    )
+
+    item_count: Mapped[int] = mapped_column(
+        Integer,
+        nullable=False,
+        default=0,
+    )
+
+    evidence_items: Mapped[list] = mapped_column(
+        JSON,
+        nullable=False,
+        default=list,
+    )
+
+    created_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True),
+        nullable=False,
+    )
+
+    __table_args__ = (
+        Index("ix_ev_snap_tenant_incident", "tenant_id", "incident_id"),
+    )
+
+
+# ---------------------------------------------------------------------------
+# M5 Phase 1 — Engineering Context Graph Models
+# ---------------------------------------------------------------------------
+
+
+class ContextNodeModel(Base):
+    """Persistent representation of an infrastructure context node."""
+
+    __tablename__ = "context_nodes"
+
+    node_id: Mapped[str] = mapped_column(
+        String(64),
+        primary_key=True,
+    )
+
+    tenant_id: Mapped[str] = mapped_column(
+        String(36),
+        nullable=False,
+        index=True,
+    )
+
+    node_type: Mapped[str] = mapped_column(
+        String(64),
+        nullable=False,
+        index=True,
+    )
+
+    external_id: Mapped[str] = mapped_column(
+        String(256),
+        nullable=False,
+        index=True,
+    )
+
+    name: Mapped[str] = mapped_column(
+        String(256),
+        nullable=False,
+    )
+
+    namespace: Mapped[str | None] = mapped_column(
+        String(128),
+        nullable=True,
+        index=True,
+    )
+
+    cluster_id: Mapped[str | None] = mapped_column(
+        String(64),
+        nullable=True,
+        index=True,
+    )
+
+    environment: Mapped[str | None] = mapped_column(
+        String(64),
+        nullable=True,
+    )
+
+    labels: Mapped[dict] = mapped_column(
+        JSON,
+        nullable=False,
+        default=dict,
+    )
+
+    properties: Mapped[dict] = mapped_column(
+        JSON,
+        nullable=False,
+        default=dict,
+    )
+
+    observed_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True),
+        nullable=False,
+    )
+
+    created_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True),
+        nullable=False,
+    )
+
+    updated_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True),
+        nullable=False,
+    )
+
+    is_active: Mapped[bool] = mapped_column(
+        Boolean,
+        nullable=False,
+        default=True,
+    )
+
+    __table_args__ = (
+        Index("ix_ctx_node_tenant_type_ext", "tenant_id", "node_type", "external_id", unique=True),
+        Index("ix_ctx_node_tenant_namespace", "tenant_id", "namespace"),
+        Index("ix_ctx_node_tenant_cluster", "tenant_id", "cluster_id"),
+    )
+
+
+class ContextEdgeModel(Base):
+    """Persistent representation of a directed relationship between two context nodes."""
+
+    __tablename__ = "context_edges"
+
+    edge_id: Mapped[str] = mapped_column(
+        String(64),
+        primary_key=True,
+    )
+
+    tenant_id: Mapped[str] = mapped_column(
+        String(36),
+        nullable=False,
+        index=True,
+    )
+
+    source_node_id: Mapped[str] = mapped_column(
+        String(64),
+        ForeignKey("context_nodes.node_id", ondelete="CASCADE"),
+        nullable=False,
+        index=True,
+    )
+
+    target_node_id: Mapped[str] = mapped_column(
+        String(64),
+        ForeignKey("context_nodes.node_id", ondelete="CASCADE"),
+        nullable=False,
+        index=True,
+    )
+
+    edge_type: Mapped[str] = mapped_column(
+        String(64),
+        nullable=False,
+        index=True,
+    )
+
+    confidence: Mapped[str] = mapped_column(
+        String(32),
+        nullable=False,
+        default="FACT",
+    )
+
+    rationale: Mapped[str] = mapped_column(
+        Text,
+        nullable=False,
+        default="",
+    )
+
+    temporal_offset_seconds: Mapped[float | None] = mapped_column(
+        Float,
+        nullable=True,
+    )
+
+    properties: Mapped[dict] = mapped_column(
+        JSON,
+        nullable=False,
+        default=dict,
+    )
+
+    observed_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True),
+        nullable=False,
+    )
+
+    created_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True),
+        nullable=False,
+    )
+
+    __table_args__ = (
+        Index("ix_ctx_edge_tenant_source", "tenant_id", "source_node_id"),
+        Index("ix_ctx_edge_tenant_target", "tenant_id", "target_node_id"),
+        Index("ix_ctx_edge_tenant_type", "tenant_id", "edge_type"),
+        Index("ix_ctx_edge_unique_rel", "tenant_id", "source_node_id", "target_node_id", "edge_type", unique=True),
+    )
+
+
+class ChangeRecordModel(Base):
+    """Persistent representation of an observed change event."""
+
+    __tablename__ = "change_records"
+
+    change_id: Mapped[str] = mapped_column(
+        String(64),
+        primary_key=True,
+    )
+
+    tenant_id: Mapped[str] = mapped_column(
+        String(36),
+        nullable=False,
+        index=True,
+    )
+
+    change_kind: Mapped[str] = mapped_column(
+        String(64),
+        nullable=False,
+        index=True,
+    )
+
+    source_type: Mapped[str] = mapped_column(
+        String(64),
+        nullable=False,
+    )
+
+    source_id: Mapped[str] = mapped_column(
+        String(256),
+        nullable=False,
+        index=True,
+    )
+
+    target_resource_id: Mapped[str | None] = mapped_column(
+        String(64),
+        nullable=True,
+        index=True,
+    )
+
+    cluster_id: Mapped[str | None] = mapped_column(
+        String(64),
+        nullable=True,
+    )
+
+    namespace: Mapped[str | None] = mapped_column(
+        String(128),
+        nullable=True,
+    )
+
+    workload_name: Mapped[str | None] = mapped_column(
+        String(128),
+        nullable=True,
+        index=True,
+    )
+
+    environment: Mapped[str | None] = mapped_column(
+        String(64),
+        nullable=True,
+    )
+
+    description: Mapped[str] = mapped_column(
+        Text,
+        nullable=False,
+    )
+
+    previous_value: Mapped[str | None] = mapped_column(
+        Text,
+        nullable=True,
+    )
+
+    new_value: Mapped[str | None] = mapped_column(
+        Text,
+        nullable=True,
+    )
+
+    image_digest: Mapped[str | None] = mapped_column(
+        String(128),
+        nullable=True,
+    )
+
+    changed_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True),
+        nullable=False,
+        index=True,
+    )
+
+    correlation_id: Mapped[str | None] = mapped_column(
+        String(64),
+        nullable=True,
+        index=True,
+    )
+
+    causation_id: Mapped[str | None] = mapped_column(
+        String(64),
+        nullable=True,
+    )
+
+    metadata_json: Mapped[dict] = mapped_column(
+        JSON,
+        nullable=False,
+        default=dict,
+    )
+
+    created_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True),
+        nullable=False,
+    )
+
+    __table_args__ = (
+        Index("ix_change_rec_tenant_workload", "tenant_id", "workload_name"),
+        Index("ix_change_rec_tenant_changed_at", "tenant_id", "changed_at"),
+        Index("ix_change_rec_tenant_kind", "tenant_id", "change_kind"),
+        Index("ix_change_rec_tenant_digest", "tenant_id", "image_digest"),
+    )
+
+
+class PreChangeAssessmentModel(Base):
+    """
+    M5 Phase 5 — Pre-Change Engineering Intelligence Assessment Persistence Model.
+
+    Stores tenant-isolated pre-change assessments.
+    Relational columns provide indexed querying by tenant, workload, task, and action,
+    while payload preserves the full serialized PreChangeAssessment document.
+    """
+
+    __tablename__ = "pre_change_assessments"
+
+    assessment_id: Mapped[str] = mapped_column(
+        String(64),
+        primary_key=True,
+    )
+
+    tenant_id: Mapped[str] = mapped_column(
+        String(36),
+        nullable=False,
+        index=True,
+    )
+
+    task_id: Mapped[str | None] = mapped_column(
+        String(64),
+        nullable=True,
+    )
+
+    action_id: Mapped[str | None] = mapped_column(
+        String(64),
+        nullable=True,
+    )
+
+    workload_name: Mapped[str] = mapped_column(
+        String(128),
+        nullable=False,
+        index=True,
+    )
+
+    target_environment: Mapped[str] = mapped_column(
+        String(64),
+        nullable=False,
+    )
+
+    status: Mapped[str] = mapped_column(
+        String(32),
+        nullable=False,
+        default="COMPLETED",
+    )
+
+    overall_concern: Mapped[str | None] = mapped_column(
+        String(32),
+        nullable=True,
+    )
+
+    provenance_tier: Mapped[str | None] = mapped_column(
+        String(64),
+        nullable=True,
+    )
+
+    blast_radius: Mapped[str | None] = mapped_column(
+        String(32),
+        nullable=True,
+    )
+
+    confidence: Mapped[float | None] = mapped_column(
+        Float,
+        nullable=True,
+    )
+
+    payload: Mapped[dict] = mapped_column(
+        JSON,
+        nullable=False,
+    )
+
+    created_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True),
+        nullable=False,
+        index=True,
+    )
+
+    completed_at: Mapped[datetime | None] = mapped_column(
+        DateTime(timezone=True),
+        nullable=True,
+    )
+
+    __table_args__ = (
+        Index("ix_pca_tenant_workload", "tenant_id", "workload_name"),
+        Index("ix_pca_tenant_created_at", "tenant_id", "created_at"),
+        Index("ix_pca_tenant_task", "tenant_id", "task_id"),
+        Index("ix_pca_tenant_action", "tenant_id", "action_id"),
+    )
+
+
+class PostChangeVerificationModel(Base):
+    """
+    M6 Phase 1 — Post-Change Verification Persistence Model.
+
+    Stores tenant-isolated post-execution verification results at defined
+    evaluation horizons (5m, 15m, 60m).
+    """
+
+    __tablename__ = "post_change_verifications"
+
+    verification_id: Mapped[str] = mapped_column(
+        String(64),
+        primary_key=True,
+    )
+
+    tenant_id: Mapped[str] = mapped_column(
+        String(36),
+        nullable=False,
+        index=True,
+    )
+
+    assessment_id: Mapped[str] = mapped_column(
+        String(64),
+        ForeignKey("pre_change_assessments.assessment_id", ondelete="CASCADE"),
+        nullable=False,
+        index=True,
+    )
+
+    action_id: Mapped[str] = mapped_column(
+        String(64),
+        nullable=False,
+    )
+
+    task_id: Mapped[str] = mapped_column(
+        String(64),
+        nullable=False,
+    )
+
+    workload_name: Mapped[str] = mapped_column(
+        String(128),
+        nullable=False,
+        index=True,
+    )
+
+    target_environment: Mapped[str] = mapped_column(
+        String(64),
+        nullable=False,
+    )
+
+    horizon: Mapped[str] = mapped_column(
+        String(16),
+        nullable=False,
+    )
+
+    deployment_succeeded: Mapped[bool] = mapped_column(
+        Boolean,
+        nullable=False,
+    )
+
+    rollback_occurred: Mapped[bool] = mapped_column(
+        Boolean,
+        nullable=False,
+        default=False,
+    )
+
+    observed_blast_radius: Mapped[str] = mapped_column(
+        String(32),
+        nullable=False,
+    )
+
+    is_telemetry_complete: Mapped[bool] = mapped_column(
+        Boolean,
+        nullable=False,
+        default=True,
+    )
+
+    verification_json: Mapped[dict] = mapped_column(
+        JSON,
+        nullable=False,
+    )
+
+    evaluated_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True),
+        nullable=False,
+        default=lambda: datetime.now(timezone.utc),
+    )
+
+    __table_args__ = (
+        Index("ix_pcv_tenant_workload", "tenant_id", "workload_name"),
+        Index("ix_pcv_assessment_horizon", "assessment_id", "horizon"),
+        Index("ix_pcv_tenant_evaluated_at", "tenant_id", "evaluated_at"),
+    )
+
+
+class PredictionAccuracyRecordModel(Base):
+    """
+    M6 Phase 1 — Prediction Accuracy / Calibration Persistence Model.
+
+    Stores tenant-isolated quantitative calibration records linking
+    PreChangeAssessment predictions to observed deployment reality.
+    Enforces a strict 1:1 relationship with pre_change_assessments via unique assessment_id.
+    """
+
+    __tablename__ = "prediction_accuracy_records"
+
+    calibration_id: Mapped[str] = mapped_column(
+        String(64),
+        primary_key=True,
+    )
+
+    tenant_id: Mapped[str] = mapped_column(
+        String(36),
+        nullable=False,
+        index=True,
+    )
+
+    assessment_id: Mapped[str] = mapped_column(
+        String(64),
+        ForeignKey("pre_change_assessments.assessment_id", ondelete="CASCADE"),
+        nullable=False,
+        unique=True,
+        index=True,
+    )
+
+    workload_name: Mapped[str] = mapped_column(
+        String(128),
+        nullable=False,
+        index=True,
+    )
+
+    environment: Mapped[str] = mapped_column(
+        String(64),
+        nullable=False,
+    )
+
+    overall_accuracy: Mapped[float] = mapped_column(
+        Float,
+        nullable=False,
+    )
+
+    calibration_drift: Mapped[float] = mapped_column(
+        Float,
+        nullable=False,
+    )
+
+    accuracy_tier: Mapped[str] = mapped_column(
+        String(32),
+        nullable=False,
+    )
+
+    accuracy_json: Mapped[dict] = mapped_column(
+        JSON,
+        nullable=False,
+    )
+
+    created_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True),
+        nullable=False,
+        default=lambda: datetime.now(timezone.utc),
+    )
+
+    __table_args__ = (
+        Index("ix_par_tenant_workload", "tenant_id", "workload_name"),
+        Index("ix_par_accuracy_tier", "tenant_id", "accuracy_tier"),
+    )
+
+
+class CanaryRolloutModel(Base):
+    """
+    M7 Phase 1 — Governed Progressive Delivery Canary Rollout Persistence Model.
+
+    Stores tenant-isolated aggregate root for progressive delivery canary rollouts.
+    """
+
+    __tablename__ = "canary_rollouts"
+
+    rollout_id: Mapped[str] = mapped_column(
+        String(64),
+        primary_key=True,
+    )
+
+    tenant_id: Mapped[str] = mapped_column(
+        String(36),
+        nullable=False,
+        index=True,
+    )
+
+    workload_name: Mapped[str] = mapped_column(
+        String(128),
+        nullable=False,
+        index=True,
+    )
+
+    namespace: Mapped[str] = mapped_column(
+        String(64),
+        nullable=False,
+    )
+
+    cluster: Mapped[str] = mapped_column(
+        String(64),
+        nullable=False,
+        default="minikube",
+    )
+
+    environment: Mapped[str] = mapped_column(
+        String(64),
+        nullable=False,
+    )
+
+    current_stage: Mapped[str] = mapped_column(
+        String(32),
+        nullable=False,
+    )
+
+    current_state: Mapped[str] = mapped_column(
+        String(48),
+        nullable=False,
+        index=True,
+    )
+
+    target_image: Mapped[str] = mapped_column(
+        String(256),
+        nullable=False,
+    )
+
+    stable_image: Mapped[str | None] = mapped_column(
+        String(256),
+        nullable=True,
+    )
+
+    target_digest: Mapped[str | None] = mapped_column(
+        String(128),
+        nullable=True,
+    )
+
+    stable_digest: Mapped[str | None] = mapped_column(
+        String(128),
+        nullable=True,
+    )
+
+    canary_workload_name: Mapped[str] = mapped_column(
+        String(128),
+        nullable=False,
+    )
+
+    routing_capability: Mapped[str] = mapped_column(
+        String(48),
+        nullable=False,
+    )
+
+    requested_weight: Mapped[float] = mapped_column(
+        Float,
+        nullable=False,
+        default=10.0,
+    )
+
+    verified_weight: Mapped[float | None] = mapped_column(
+        Float,
+        nullable=True,
+    )
+
+    routing_status: Mapped[str] = mapped_column(
+        String(32),
+        nullable=False,
+        default="unverified",
+    )
+
+    routing_provider: Mapped[str] = mapped_column(
+        String(64),
+        nullable=False,
+        default="",
+    )
+
+    is_approximation: Mapped[bool] = mapped_column(
+        Boolean,
+        nullable=False,
+        default=False,
+    )
+
+    task_id: Mapped[str] = mapped_column(
+        String(64),
+        nullable=False,
+        index=True,
+    )
+
+    assessment_id: Mapped[str | None] = mapped_column(
+        String(64),
+        nullable=True,
+        index=True,
+    )
+
+    dwell_seconds: Mapped[int] = mapped_column(
+        Integer,
+        nullable=False,
+        default=180,
+    )
+
+    stage_started_at: Mapped[datetime | None] = mapped_column(
+        DateTime(timezone=True),
+        nullable=True,
+    )
+
+    dwell_completed_at: Mapped[datetime | None] = mapped_column(
+        DateTime(timezone=True),
+        nullable=True,
+    )
+
+    latest_decision: Mapped[str | None] = mapped_column(
+        String(32),
+        nullable=True,
+    )
+
+    is_stale: Mapped[bool] = mapped_column(
+        Boolean,
+        nullable=False,
+        default=False,
+    )
+
+    is_unknown: Mapped[bool] = mapped_column(
+        Boolean,
+        nullable=False,
+        default=False,
+    )
+
+    recovery_status: Mapped[str | None] = mapped_column(
+        String(32),
+        nullable=True,
+    )
+
+    intervention_required: Mapped[bool] = mapped_column(
+        Boolean,
+        nullable=False,
+        default=False,
+    )
+
+    intervention_reason: Mapped[str | None] = mapped_column(
+        Text,
+        nullable=True,
+    )
+
+    rollout_json: Mapped[dict] = mapped_column(
+        JSON,
+        nullable=False,
+    )
+
+    created_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True),
+        nullable=False,
+        default=lambda: datetime.now(timezone.utc),
+    )
+
+    updated_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True),
+        nullable=False,
+        default=lambda: datetime.now(timezone.utc),
+    )
+
+    __table_args__ = (
+        Index("ix_canary_rollouts_tenant_workload", "tenant_id", "workload_name"),
+        Index("ix_canary_rollouts_tenant_state", "tenant_id", "current_state"),
+        Index("ix_canary_rollouts_tenant_created", "tenant_id", "created_at"),
+    )
+
+
+class CanaryStateTransitionModel(Base):
+    """
+    M7 Phase 1 — Progressive Rollout State Transition History.
+
+    Maintains immutable audit records of all rollout transitions with idempotency tracking.
+    """
+
+    __tablename__ = "canary_state_transitions"
+
+    transition_id: Mapped[str] = mapped_column(
+        String(64),
+        primary_key=True,
+    )
+
+    rollout_id: Mapped[str] = mapped_column(
+        String(64),
+        ForeignKey("canary_rollouts.rollout_id", ondelete="CASCADE"),
+        nullable=False,
+        index=True,
+    )
+
+    tenant_id: Mapped[str] = mapped_column(
+        String(36),
+        nullable=False,
+        index=True,
+    )
+
+    from_state: Mapped[str] = mapped_column(
+        String(48),
+        nullable=False,
+    )
+
+    to_state: Mapped[str] = mapped_column(
+        String(48),
+        nullable=False,
+    )
+
+    idempotency_key: Mapped[str | None] = mapped_column(
+        String(128),
+        nullable=True,
+        index=True,
+    )
+
+    reason: Mapped[str | None] = mapped_column(
+        Text,
+        nullable=True,
+    )
+
+    evidence_json: Mapped[dict | None] = mapped_column(
+        JSON,
+        nullable=True,
+    )
+
+    operator_id: Mapped[str | None] = mapped_column(
+        String(64),
+        nullable=True,
+    )
+
+    transitioned_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True),
+        nullable=False,
+        default=lambda: datetime.now(timezone.utc),
+    )
+
+    __table_args__ = (
+        Index("ix_canary_transitions_tenant_rollout", "tenant_id", "rollout_id"),
+        Index("ix_canary_transitions_idempotency", "tenant_id", "idempotency_key"),
+        Index("ix_canary_transitions_tenant_date", "tenant_id", "transitioned_at"),
+    )
+
+
+class CanaryStageEvaluationModel(Base):
+    """
+    M7 Phase 1 — Progressive Rollout Stage Telemetry Evaluation Audit Model.
+
+    Stores immutable telemetry evaluation differentials and decision history.
+    """
+
+    __tablename__ = "canary_stage_evaluations"
+
+    evaluation_id: Mapped[str] = mapped_column(
+        String(64),
+        primary_key=True,
+    )
+
+    rollout_id: Mapped[str] = mapped_column(
+        String(64),
+        ForeignKey("canary_rollouts.rollout_id", ondelete="CASCADE"),
+        nullable=False,
+        index=True,
+    )
+
+    tenant_id: Mapped[str] = mapped_column(
+        String(36),
+        nullable=False,
+        index=True,
+    )
+
+    stage: Mapped[str] = mapped_column(
+        String(32),
+        nullable=False,
+    )
+
+    stage_number: Mapped[int] = mapped_column(
+        Integer,
+        nullable=False,
+    )
+
+    decision: Mapped[str] = mapped_column(
+        String(32),
+        nullable=False,
+    )
+
+    error_rate_delta_pp: Mapped[float | None] = mapped_column(
+        Float,
+        nullable=True,
+    )
+
+    latency_p95_relative_increase: Mapped[float | None] = mapped_column(
+        Float,
+        nullable=True,
+    )
+
+    baseline_error_rate: Mapped[float | None] = mapped_column(
+        Float,
+        nullable=True,
+    )
+
+    canary_error_rate: Mapped[float | None] = mapped_column(
+        Float,
+        nullable=True,
+    )
+
+    baseline_p95_latency: Mapped[float | None] = mapped_column(
+        Float,
+        nullable=True,
+    )
+
+    canary_p95_latency: Mapped[float | None] = mapped_column(
+        Float,
+        nullable=True,
+    )
+
+    canary_crashloops: Mapped[int] = mapped_column(
+        Integer,
+        nullable=False,
+        default=0,
+    )
+
+    canary_restarts: Mapped[int] = mapped_column(
+        Integer,
+        nullable=False,
+        default=0,
+    )
+
+    sample_count: Mapped[int] = mapped_column(
+        Integer,
+        nullable=False,
+        default=0,
+    )
+
+    min_samples_required: Mapped[int] = mapped_column(
+        Integer,
+        nullable=False,
+        default=0,
+    )
+
+    is_fresh: Mapped[bool] = mapped_column(
+        Boolean,
+        nullable=False,
+        default=True,
+    )
+
+    is_comparable: Mapped[bool] = mapped_column(
+        Boolean,
+        nullable=False,
+        default=True,
+    )
+
+    is_sufficient: Mapped[bool] = mapped_column(
+        Boolean,
+        nullable=False,
+        default=True,
+    )
+
+    is_unknown: Mapped[bool] = mapped_column(
+        Boolean,
+        nullable=False,
+        default=False,
+    )
+
+    evaluation_json: Mapped[dict] = mapped_column(
+        JSON,
+        nullable=False,
+    )
+
+    evaluated_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True),
+        nullable=False,
+        default=lambda: datetime.now(timezone.utc),
+    )
+
+    __table_args__ = (
+        Index("ix_canary_evaluations_tenant_rollout", "tenant_id", "rollout_id"),
+        Index("ix_canary_evaluations_stage", "rollout_id", "stage_number"),
     )

@@ -433,6 +433,69 @@ class RemediationService:
         # 8. Persist updated proposal state
         self._rca_repo.update_remediation_proposal(tenant_id, target_analysis.analysis_id, target_proposal)
 
+        # 9. Sync outcome & timeline to organizational memory
+        try:
+            from jarvis.domain.memory import IncidentTimelineEventType
+            from jarvis.memory.outcomes import get_remediation_outcome_service
+            from jarvis.memory.timeline import get_timeline_service
+
+            outcomes_svc = get_remediation_outcome_service()
+            outcomes_svc.record_evaluation_result(
+                tenant_id=tenant_id,
+                proposal_id=target_proposal.remediation_id,
+                risk_level=risk_level,
+                risk_assessment=orch_result.intent_risk.model_dump() if orch_result.intent_risk else None,
+                policy_status="PASS" if not rejection_reason else "BLOCKED",
+                policy_evaluation={"rejection_reason": rejection_reason} if rejection_reason else None,
+                requires_approval=requires_approval,
+                approval_status="AWAITING_APPROVAL" if requires_approval else "NOT_REQUIRED",
+                simulation_passed=orch_result.simulation.passed if orch_result.simulation else None,
+                simulation_result=orch_result.simulation.model_dump() if orch_result.simulation else None,
+                task_id=task_id,
+                status=target_proposal.status.value if hasattr(target_proposal.status, "value") else str(target_proposal.status),
+            )
+
+            timeline = get_timeline_service()
+            timeline.record_event(
+                tenant_id=tenant_id,
+                incident_id=incident_id,
+                event_type=IncidentTimelineEventType.REMEDIATION_PROPOSED,
+                source="remediation_service",
+                proposal_id=target_proposal.remediation_id,
+                task_id=task_id,
+                payload={"action": intent.action, "risk_level": risk_level, "requires_approval": requires_approval},
+            )
+            if requires_approval:
+                timeline.record_event(
+                    tenant_id=tenant_id,
+                    incident_id=incident_id,
+                    event_type=IncidentTimelineEventType.APPROVAL_REQUESTED,
+                    source="remediation_service",
+                    proposal_id=target_proposal.remediation_id,
+                    task_id=task_id,
+                    payload={"approval_id": approval_id, "reason": rejection_reason or "Policy requires operator approval"},
+                )
+            elif orch_result.execution:
+                exec_res = orch_result.execution
+                timeline.record_event(
+                    tenant_id=tenant_id,
+                    incident_id=incident_id,
+                    event_type=IncidentTimelineEventType.EXECUTION_COMPLETED,
+                    source="execution_controller",
+                    proposal_id=target_proposal.remediation_id,
+                    task_id=task_id,
+                    payload={"status": exec_res.status.value if hasattr(exec_res.status, "value") else str(exec_res.status), "message": exec_res.message},
+                )
+                outcomes_svc.record_execution_result(
+                    tenant_id=tenant_id,
+                    proposal_id=target_proposal.remediation_id,
+                    execution_status=exec_res.status.value if hasattr(exec_res.status, "value") else str(exec_res.status),
+                    execution_result={"message": exec_res.message},
+                    task_id=task_id,
+                )
+        except Exception as _mem_exc:
+            logger.warning("Could not sync remediation outcome to memory: %s", _mem_exc)
+
         return RemediationEvaluationResult(
             proposal_id=target_proposal.remediation_id,
             incident_id=incident_id,
@@ -535,6 +598,64 @@ class RemediationService:
                     task_id=task_id,
                     details={"task_state": task_state.value},
                 )
+
+                # Sync outcome to memory
+                try:
+                    from jarvis.domain.memory import IncidentTimelineEventType
+                    from jarvis.memory.outcomes import get_remediation_outcome_service
+                    from jarvis.memory.timeline import get_timeline_service
+
+                    outcomes_svc = get_remediation_outcome_service()
+                    timeline = get_timeline_service()
+
+                    if task_state == TaskState.APPROVED or rem_status == RemediationStatus.APPROVED:
+                        timeline.record_event(
+                            tenant_id=tenant_id,
+                            incident_id=incident_id,
+                            event_type=IncidentTimelineEventType.APPROVAL_GRANTED,
+                            source="approval_service",
+                            proposal_id=p.remediation_id,
+                            task_id=task_id,
+                        )
+                    elif task_state == TaskState.REJECTED or rem_status == RemediationStatus.REJECTED:
+                        timeline.record_event(
+                            tenant_id=tenant_id,
+                            incident_id=incident_id,
+                            event_type=IncidentTimelineEventType.APPROVAL_REJECTED,
+                            source="approval_service",
+                            proposal_id=p.remediation_id,
+                            task_id=task_id,
+                        )
+                        outcomes_svc.record_evaluation_result(
+                            tenant_id=tenant_id,
+                            proposal_id=p.remediation_id,
+                            approval_status="REJECTED",
+                            status="REJECTED",
+                        )
+                    elif task_state == TaskState.ROLLED_BACK:
+                        timeline.record_event(
+                            tenant_id=tenant_id,
+                            incident_id=incident_id,
+                            event_type=IncidentTimelineEventType.ROLLBACK_COMPLETED,
+                            source="rollback_manager",
+                            proposal_id=p.remediation_id,
+                            task_id=task_id,
+                        )
+                        outcomes_svc.record_verification_result(
+                            tenant_id=tenant_id,
+                            proposal_id=p.remediation_id,
+                            verification_status="ROLLED_BACK",
+                            rollback_occurred=True,
+                        )
+
+                    outcomes_svc.record_execution_result(
+                        tenant_id=tenant_id,
+                        proposal_id=p.remediation_id,
+                        execution_status=rem_status.value,
+                        task_id=task_id,
+                    )
+                except Exception as _sync_exc:
+                    logger.warning("Could not sync task outcome in memory: %s", _sync_exc)
                 if rem_status == RemediationStatus.SUCCEEDED and self._self_healing_service:
                     try:
                         self._self_healing_service.start_observation(

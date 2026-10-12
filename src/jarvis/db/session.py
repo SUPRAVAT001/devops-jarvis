@@ -19,3 +19,5 @@ SessionLocal = sessionmaker(
     autoflush=False,
     autocommit=False,
 )
+
+get_session = SessionLocal

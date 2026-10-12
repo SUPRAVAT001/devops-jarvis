@@ -122,6 +122,8 @@ class MockLLMProvider(BaseLLMProvider):
         target_wl = meta["workload"]
         target_ns = meta["namespace"]
 
+        evidence_ids = self._extract_evidence_ids(prompt)
+
         if "oom" in normalized or "137" in normalized:
             hypotheses = [
                 LLMHypothesis(
@@ -129,18 +131,22 @@ class MockLLMProvider(BaseLLMProvider):
                     title="Container terminated by OOMKilled",
                     explanation="Container memory usage exceeded configured Kubernetes limits, triggering kernel OOM-killer.",
                     confidence=0.92,
-                    supporting_event_ids=[],
+                    supporting_event_ids=evidence_ids[:3] if evidence_ids else [],
                     affected_resources=[f"deployment/{target_wl}"],
                     reasoning_summary="Observed OOMKilled events and container restarts with exit code 137.",
+                    uncertainty="Low residual uncertainty with direct cgroup termination signal.",
+                    missing_evidence=["Historical continuous memory metric trend leading to crash"],
+                    recommended_next_evidence=["Query Prometheus container_memory_working_set_bytes"],
                 ),
                 LLMHypothesis(
                     category=FaultCategory.CONFIGURATION_DRIFT,
                     title="Underprovisioned memory limit",
                     explanation="Memory limits configured too low for peak transactional load.",
                     confidence=0.35,
-                    supporting_event_ids=[],
+                    supporting_event_ids=evidence_ids[3:5] if len(evidence_ids) > 3 else evidence_ids[:1],
                     affected_resources=[f"deployment/{target_wl}"],
                     reasoning_summary="Potential drift in resource limits.",
+                    uncertainty="Moderate uncertainty without baseline comparison.",
                 ),
             ]
             return response_model.model_validate(
@@ -173,9 +179,11 @@ class MockLLMProvider(BaseLLMProvider):
                     title="Database deadlock on concurrent transaction updates",
                     explanation="Concurrent database transactions acquired conflicting row locks, causing transaction rollbacks.",
                     confidence=0.90,
-                    supporting_event_ids=[],
+                    supporting_event_ids=evidence_ids[:3] if evidence_ids else [],
                     affected_resources=["service/order-service", "database/postgres"],
                     reasoning_summary="Detected PostgreSQL deadlock error 40P01 in transaction logs.",
+                    uncertainty="Low uncertainty: transaction log confirms conflicting row locks.",
+                    missing_evidence=["Application SQL statement query trace"],
                 )
             ]
             return response_model.model_validate(
@@ -206,9 +214,10 @@ class MockLLMProvider(BaseLLMProvider):
                     title="Configuration drift: Missing or invalid secret/configmap",
                     explanation="Pod failed to start due to missing environment variable or mismatched configuration schema.",
                     confidence=0.86,
-                    supporting_event_ids=[],
+                    supporting_event_ids=evidence_ids[:3] if evidence_ids else [],
                     affected_resources=["deployment/payment-service"],
                     reasoning_summary="Detected CrashLoopBackOff with configuration resolution errors.",
+                    uncertainty="Low: manifest drift or missing secret is verified.",
                 )
             ]
             return response_model.model_validate(
@@ -240,9 +249,10 @@ class MockLLMProvider(BaseLLMProvider):
                     title="Inter-service network connectivity timeout",
                     explanation="Upstream requests failed due to TCP connection timeout to downstream dependency.",
                     confidence=0.82,
-                    supporting_event_ids=[],
+                    supporting_event_ids=evidence_ids[:3] if evidence_ids else [],
                     affected_resources=["service/api-gateway", "service/payment-service"],
                     reasoning_summary="Observed connection timed out errors in access logs.",
+                    uncertainty="Moderate: TCP timeout observed, need egress policy check.",
                 )
             ]
             return response_model.model_validate(
@@ -272,7 +282,7 @@ class MockLLMProvider(BaseLLMProvider):
                 title="Undetermined operational anomaly",
                 explanation="Observed telemetry is insufficient to establish a definitive root cause.",
                 confidence=0.30,
-                supporting_event_ids=[],
+                supporting_event_ids=evidence_ids[:1] if evidence_ids else [],
                 affected_resources=[],
                 reasoning_summary="Telemetry does not match known deterministic signatures.",
             )
@@ -372,3 +382,15 @@ class MockLLMProvider(BaseLLMProvider):
                 meta["namespace"] = ns
                 break
         return meta
+
+    @staticmethod
+    def _extract_evidence_ids(prompt: str) -> list[str]:
+        import re
+        ids = re.findall(r'"(?:event_id|evidence_id|source_id)":\s*"([^"]+)"', prompt)
+        seen = set()
+        result = []
+        for eid in ids:
+            if eid not in seen:
+                seen.add(eid)
+                result.append(eid)
+        return result

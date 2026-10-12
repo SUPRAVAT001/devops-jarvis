@@ -279,6 +279,10 @@ class PostgresIncidentRepository:
             session.commit()
             return incident
 
+    def get_incident(self, tenant_id: str, incident_id: str) -> Incident | None:
+        """Alias for get_by_id supporting (tenant_id, incident_id) ordering."""
+        return self.get_by_id(incident_id=incident_id, tenant_id=tenant_id)
+
     def get_by_id(self, incident_id: str, *, tenant_id: str) -> Incident | None:
         """Fetch incident by ID with complete evidence and relationship graph."""
         with SessionLocal() as session:

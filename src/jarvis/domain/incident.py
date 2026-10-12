@@ -20,9 +20,15 @@ class IncidentStatus(StrEnum):
 
     OPEN = "open"
     INVESTIGATING = "investigating"
+    ROOT_CAUSE_IDENTIFIED = "root_cause_identified"
+    REMEDIATION_PROPOSED = "remediation_proposed"
+    AWAITING_APPROVAL = "awaiting_approval"
+    REMEDIATING = "remediating"
+    VERIFYING = "verifying"
     OBSERVING_RECOVERY = "observing_recovery"
     RESOLVED = "resolved"
     ESCALATED = "escalated"
+    FAILED = "failed"
 
 
 class CorrelationReason(StrEnum):

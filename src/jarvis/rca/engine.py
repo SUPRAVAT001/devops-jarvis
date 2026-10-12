@@ -16,6 +16,13 @@ from datetime import datetime, timezone
 from typing import Any
 from uuid import uuid4
 
+from jarvis.domain.graph import ChangeRecord, EngineeringContext
+from jarvis.domain.health import (
+    CapacityHeadroom,
+    DriftFinding,
+    HealthFinding,
+    ResourcePressure,
+)
 from jarvis.domain.incident import Incident, IncidentEvidence
 from jarvis.domain.intent import IntentSchema
 from jarvis.domain.rca import (
@@ -31,7 +38,9 @@ from jarvis.llm.base import BaseLLMProvider
 from jarvis.rca.context import (
     DependencyContextBuilder,
     EvidenceSelector,
+    MultiSourceEvidenceSelector,
     RCAContext,
+    StructuredRCAContext,
 )
 from jarvis.rca.patterns import DeterministicPatternDetector, DeterministicSignal
 from jarvis.rca.prompts import (
@@ -54,7 +63,7 @@ class RCAEngine:
         dependency_builder: DependencyContextBuilder | None = None,
     ) -> None:
         self.llm_provider = llm_provider
-        self.evidence_selector = evidence_selector or EvidenceSelector()
+        self.evidence_selector = evidence_selector or MultiSourceEvidenceSelector()
         self.pattern_detector = pattern_detector or DeterministicPatternDetector()
         self.dependency_builder = dependency_builder or DependencyContextBuilder()
 
@@ -62,53 +71,87 @@ class RCAEngine:
         self,
         incident: Incident,
         version: int = 1,
+        historical_advisory: dict[str, Any] | None = None,
+        engineering_context: EngineeringContext | None = None,
+        changes: list[ChangeRecord] | None = None,
+        health_findings: list[HealthFinding] | None = None,
+        drift_findings: list[DriftFinding] | None = None,
+        resource_pressures: list[ResourcePressure] | None = None,
+        capacity_headroom: CapacityHeadroom | None = None,
     ) -> RCAAnalysis:
         """
         Execute full end-to-end diagnostic analysis for an incident.
 
         Workflow:
-        1. Select bounded, relevant evidence
-        2. Build dependency context graph
+        1. Select bounded, relevant multi-source evidence
+        2. Build structured RCAContext / StructuredRCAContext
         3. Run deterministic pattern detectors
-        4. Assemble structured RCAContext
+        4. Assemble structured prompt with untrusted data isolation
         5. Invoke schema-constrained LLM completion
-        6. Validate and synthesize DiagnosticHypotheses
+        6. Validate and synthesize DiagnosticHypotheses grounded in evidence
         7. Synthesize RootCauseProposal
         8. Synthesize optional RemediationProposal and typed IntentSchema
         9. Assemble immutable RCAAnalysis
         """
-        # 1. Evidence Selection
-        sanitized_evidence, evidence_refs = self.evidence_selector.select(incident)
-        ref_lookup = {ref.event_id: ref for ref in evidence_refs}
+        # 1 & 2. Structured Evidence Context Assembly
+        if hasattr(self.evidence_selector, "build_structured_context"):
+            rca_context = self.evidence_selector.build_structured_context(
+                incident=incident,
+                engineering_context=engineering_context,
+                historical_advisory=historical_advisory,
+                changes=changes,
+                health_findings=health_findings,
+                drift_findings=drift_findings,
+                resource_pressures=resource_pressures,
+                capacity_headroom=capacity_headroom,
+            )
+            sanitized_evidence = rca_context.selected_evidence
+            evidence_refs = rca_context.evidence_references
+        else:
+            sanitized_evidence, evidence_refs = self.evidence_selector.select(incident)
+            dep_context = self.dependency_builder.build(incident, sanitized_evidence)
+            rca_context = RCAContext(
+                incident_id=incident.incident_id,
+                tenant_id=incident.tenant_id,
+                title=incident.title,
+                summary=incident.summary,
+                severity=str(incident.severity),
+                service=incident.service,
+                workload=incident.workload,
+                namespace=incident.namespace,
+                environment=incident.environment,
+                cluster_id=incident.cluster_id,
+                started_at=incident.started_at.isoformat(),
+                last_observed_at=incident.last_observed_at.isoformat(),
+                selected_evidence=sanitized_evidence,
+                evidence_references=evidence_refs,
+                dependency_context=dep_context,
+                trace_ids=list(incident.trace_ids),
+                correlation_ids=list(incident.correlation_ids),
+                historical_advisory=historical_advisory,
+            )
 
-        # 2. Dependency Context
-        dep_context = self.dependency_builder.build(incident, sanitized_evidence)
+        # Build comprehensive reference lookup across operational & multi-source evidence
+        ref_lookup: dict[str, EvidenceReference] = {ref.event_id: ref for ref in evidence_refs}
+        for item in getattr(rca_context, "evidence_items", []):
+            item_ref = EvidenceReference(
+                event_id=item.source_id,
+                event_type=item.source_type.value if hasattr(item.source_type, "value") else str(item.source_type),
+                source=item.source_type.value if hasattr(item.source_type, "value") else str(item.source_type),
+                timestamp=item.timestamp or incident.started_at,
+                summary=item.summary,
+                relevance_score=item.relevance_score,
+                source_type=item.source_type.value if hasattr(item.source_type, "value") else str(item.source_type),
+                relevance_reason=item.relevance_reason,
+                quality=item.quality.value if hasattr(item.quality, "value") else str(item.quality),
+            )
+            ref_lookup[item.source_id] = item_ref
+            ref_lookup[item.evidence_id] = item_ref
 
         # 3. Deterministic Pattern Detection
         deterministic_signals = self.pattern_detector.detect_all(sanitized_evidence)
 
-        # 4. RCAContext Assembly
-        rca_context = RCAContext(
-            incident_id=incident.incident_id,
-            tenant_id=incident.tenant_id,
-            title=incident.title,
-            summary=incident.summary,
-            severity=str(incident.severity),
-            service=incident.service,
-            workload=incident.workload,
-            namespace=incident.namespace,
-            environment=incident.environment,
-            cluster_id=incident.cluster_id,
-            started_at=incident.started_at.isoformat(),
-            last_observed_at=incident.last_observed_at.isoformat(),
-            selected_evidence=sanitized_evidence,
-            evidence_references=evidence_refs,
-            dependency_context=dep_context,
-            trace_ids=list(incident.trace_ids),
-            correlation_ids=list(incident.correlation_ids),
-        )
-
-        # 5. Build prompt and invoke LLM diagnostic reasoning
+        # 4. Build prompt and invoke LLM diagnostic reasoning
         prompt = build_rca_prompt(rca_context, deterministic_signals)
 
         try:
@@ -125,7 +168,7 @@ class RCAEngine:
                 error_msg=str(exc),
             )
 
-        # 6. Map and calibrate hypotheses
+        # 5. Map and calibrate hypotheses
         domain_hypotheses: list[DiagnosticHypothesis] = []
         for h in llm_result.hypotheses:
             supporting_refs = [
@@ -152,6 +195,11 @@ class RCAEngine:
                         [f"deployment/{incident.workload}"] if incident.workload else []
                     ),
                     reasoning_summary=h.reasoning_summary,
+                    uncertainty=h.uncertainty,
+                    missing_evidence=h.missing_evidence or getattr(rca_context, "missing_information", []),
+                    recommended_next_evidence=h.recommended_next_evidence,
+                    historical_support=h.historical_support,
+                    historical_conflict=h.historical_conflict,
                 )
             )
 
@@ -164,7 +212,7 @@ class RCAEngine:
                     domain_hypotheses[0].confidence, top_signal.confidence
                 )
 
-        # 7. Synthesize Root Cause Proposal
+        # 6. Synthesize Root Cause Proposal
         primary_hypothesis = domain_hypotheses[0] if domain_hypotheses else None
         root_cause_proposal: RootCauseProposal | None = None
 
@@ -183,11 +231,11 @@ class RCAEngine:
                 status=root_cause_status,
                 confidence=overall_confidence,
                 explanation=llm_result.root_cause_explanation or primary_hypothesis.explanation,
-                unresolved_uncertainty=llm_result.unresolved_uncertainty,
+                unresolved_uncertainty=llm_result.unresolved_uncertainty or primary_hypothesis.uncertainty,
                 supporting_evidence=primary_hypothesis.supporting_evidence,
             )
 
-        # 8. Synthesize Remediation Proposal (Bridge to M1)
+        # 7. Synthesize Remediation Proposal (Bridge to M1 via IntentSchema)
         remediation_proposal: RemediationProposal | None = None
         if llm_result.remediation is not None and primary_hypothesis is not None:
             rem = llm_result.remediation
@@ -222,12 +270,18 @@ class RCAEngine:
                 rationale=rem.rationale,
                 reversibility=rem.reversibility,
                 affected_scope=rem.affected_scope or [f"deployment/{target_wl}"],
-                uncertainty=rem.uncertainty,
+                uncertainty=rem.uncertainty or primary_hypothesis.uncertainty,
                 requires_human_review=True,
                 proposed_intent=proposed_intent,
             )
 
-        # 9. Assemble RCAAnalysis
+        # Snapshot evidence evaluated
+        if hasattr(rca_context, "evidence_items") and rca_context.evidence_items:
+            evidence_snapshot = [item.model_dump(mode="json") for item in rca_context.evidence_items]
+        else:
+            evidence_snapshot = [e.model_dump(mode="json") for e in sanitized_evidence]
+
+        # 8. Assemble RCAAnalysis
         return RCAAnalysis(
             incident_id=incident.incident_id,
             tenant_id=incident.tenant_id,
@@ -240,10 +294,13 @@ class RCAEngine:
             root_cause_proposal=root_cause_proposal,
             remediation_proposal=remediation_proposal,
             deterministic_signals=[s.model_dump(mode="json") for s in deterministic_signals],
-            evidence_snapshot=[e.model_dump(mode="json") for e in sanitized_evidence],
+            evidence_snapshot=evidence_snapshot,
             provider_metadata={
                 "provider": self.llm_provider.__class__.__name__,
                 "analyzed_at": datetime.now(timezone.utc).isoformat(),
+                "evidence_summary": getattr(rca_context, "evidence_summary", {}),
+                "conflicts_count": len(getattr(rca_context, "conflicts", [])),
+                "missing_info_count": len(getattr(rca_context, "missing_information", [])),
             },
         )
 

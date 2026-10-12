@@ -14,7 +14,7 @@ from __future__ import annotations
 
 import re
 from datetime import datetime, timezone
-from enum import StrEnum
+from enum import IntEnum, StrEnum
 from typing import Any
 from uuid import uuid4
 
@@ -91,6 +91,23 @@ class ControlLoopEventType(StrEnum):
     LOOP_PROTECTION_TRIGGERED = "LOOP_PROTECTION_TRIGGERED"
     DEAD_LETTERED = "DEAD_LETTERED"
 
+    # M4 Phase 3 — Health Intelligence
+    HEALTH_SCAN_REQUESTED = "HEALTH_SCAN_REQUESTED"
+    HEALTH_FINDING_DETECTED = "HEALTH_FINDING_DETECTED"
+    DRIFT_FINDING_DETECTED = "DRIFT_FINDING_DETECTED"
+
+    # M6 Phase 3 — Post-Change Learning & Observation
+    POST_CHANGE_OBSERVATION_SCHEDULED = "POST_CHANGE_OBSERVATION_SCHEDULED"
+    POST_CHANGE_HORIZON_EVALUATED = "POST_CHANGE_HORIZON_EVALUATED"
+
+    # M7 Phase 3 — Governed Progressive Delivery & Rollout Orchestration
+    CANARY_OBSERVATION_SCHEDULED = "CANARY_OBSERVATION_SCHEDULED"
+    CANARY_STAGE_EVALUATED = "CANARY_STAGE_EVALUATED"
+    CANARY_RECOVERY_REQUESTED = "CANARY_RECOVERY_REQUESTED"
+    CANARY_ROLLOUT_COMPLETED = "CANARY_ROLLOUT_COMPLETED"
+    CANARY_ROLLOUT_ABORTED = "CANARY_ROLLOUT_ABORTED"
+
+
 
 class ControlLoopEventStatus(StrEnum):
     """Lifecycle status of a single ControlLoopEvent in the durable queue."""
@@ -100,6 +117,71 @@ class ControlLoopEventStatus(StrEnum):
     COMPLETED = "COMPLETED"
     FAILED = "FAILED"
     DEAD_LETTERED = "DEAD_LETTERED"
+
+
+# ---------------------------------------------------------------------------
+# Event Priority — Capability 8
+# ---------------------------------------------------------------------------
+
+
+class EventPriority(IntEnum):
+    """Scheduling priority for control-loop events.
+
+    Priority affects scheduling order ONLY:
+    CRITICAL (0) > HIGH (1) > MEDIUM (2) > LOW (3)
+
+    M4 Invariant: Priority MUST NOT bypass:
+    - RiskEngine
+    - PolicyEngine
+    - Approval
+    - Simulation
+    - ExecutionController
+    """
+
+    CRITICAL = 0
+    HIGH = 1
+    MEDIUM = 2
+    LOW = 3
+
+
+def default_priority_for_type(event_type: ControlLoopEventType) -> EventPriority:
+    """Return deterministic default priority based on event category."""
+    if event_type in {
+        ControlLoopEventType.FAILOVER_FAILED,
+        ControlLoopEventType.LOOP_PROTECTION_TRIGGERED,
+        ControlLoopEventType.RECOVERY_FAILED,
+        ControlLoopEventType.EXECUTION_FAILED,
+    }:
+        return EventPriority.CRITICAL
+    if event_type in {
+        ControlLoopEventType.INCIDENT_CREATED,
+        ControlLoopEventType.EXECUTION_STARTED,
+        ControlLoopEventType.APPROVAL_REQUIRED,
+        ControlLoopEventType.APPROVAL_GRANTED,
+        ControlLoopEventType.FAILOVER_COMPLETED,
+        ControlLoopEventType.FAILOVER_SUCCEEDED,
+    }:
+        return EventPriority.HIGH
+    if event_type in {
+        ControlLoopEventType.OPERATIONAL_EVENT_RECEIVED,
+        ControlLoopEventType.RCA_COMPLETED,
+        ControlLoopEventType.REMEDIATION_PROPOSED,
+        ControlLoopEventType.SIMULATION_COMPLETED,
+        ControlLoopEventType.EXECUTION_COMPLETED,
+        ControlLoopEventType.EXECUTION_SUCCEEDED,
+        ControlLoopEventType.VERIFICATION_COMPLETED,
+        ControlLoopEventType.RECOVERY_OBSERVED,
+        ControlLoopEventType.RECOVERY_SUCCEEDED,
+        # Health findings with critical/error severity are promoted to HIGH
+        ControlLoopEventType.HEALTH_FINDING_DETECTED,
+        ControlLoopEventType.DRIFT_FINDING_DETECTED,
+    }:
+        return EventPriority.MEDIUM
+    if event_type in {
+        ControlLoopEventType.HEALTH_SCAN_REQUESTED,
+    }:
+        return EventPriority.LOW
+    return EventPriority.LOW
 
 
 # ---------------------------------------------------------------------------
@@ -244,6 +326,43 @@ class ControlLoopEvent(BaseModel):
         description="Immutable creation timestamp.",
     )
 
+    # -----------------------------------------------------------------------
+    # M4 Phase 1 additions — Durable Work Leases, Heartbeat, Priority, SLO
+    # -----------------------------------------------------------------------
+    lease_expires_at: datetime | None = Field(
+        default=None,
+        description="Expiry of the current work lease (crash recovery boundary).",
+    )
+    heartbeat_at: datetime | None = Field(
+        default=None,
+        description="Last heartbeat from the claiming worker.",
+    )
+    processing_attempt: int = Field(
+        default=0,
+        ge=0,
+        description="Attempt count for this lease epoch.",
+    )
+    priority: int = Field(
+        default=EventPriority.MEDIUM,
+        description="Scheduling priority: CRITICAL=0, HIGH=1, MEDIUM=2, LOW=3.",
+    )
+    dead_lettered_at: datetime | None = Field(
+        default=None,
+        description="Timestamp when event was dead-lettered.",
+    )
+    completed_at: datetime | None = Field(
+        default=None,
+        description="Timestamp when event completed successfully.",
+    )
+    slo_breach_at: datetime | None = Field(
+        default=None,
+        description="Timestamp when processing breached an SLO target.",
+    )
+    enqueued_at: datetime | None = Field(
+        default=None,
+        description="Immutable ingestion timestamp for queue wait calculation.",
+    )
+
     model_config = {"use_enum_values": False}
 
     @field_validator("tenant_id")
@@ -265,6 +384,8 @@ class ControlLoopEvent(BaseModel):
             self.timestamp = self.timestamp.replace(tzinfo=timezone.utc)
         if self.created_at.tzinfo is None:
             self.created_at = self.created_at.replace(tzinfo=timezone.utc)
+        if self.enqueued_at is None:
+            self.enqueued_at = self.created_at
         return self
 
     def is_terminal(self) -> bool:
@@ -278,13 +399,17 @@ class ControlLoopEvent(BaseModel):
         event_type: ControlLoopEventType,
         aggregate_id: str,
         payload: dict[str, Any] | None = None,
+        priority: int | None = None,
     ) -> "ControlLoopEvent":
         """Create a child event caused by this event, inheriting correlation_id."""
+        if priority is None:
+            priority = int(default_priority_for_type(event_type))
         return ControlLoopEvent(
             tenant_id=self.tenant_id,
             event_type=event_type,
             aggregate_id=aggregate_id,
             correlation_id=self.correlation_id,
             causation_id=self.event_id,
+            priority=priority,
             payload=payload or {},
         )

@@ -2,8 +2,12 @@ from enum import StrEnum
 from typing import Annotated, Literal
 from pydantic import BaseModel, Field,model_validator
 from jarvis.domain.actions import (
+    AbortCanaryAction,
     ActionSchema,
+    ConfigureTrafficRoutingAction,
+    DeployCanaryAction,
     DeploymentAction,
+    PromoteCanaryAction,
     RollbackAction,
     action_from_dict,
 )
@@ -48,16 +52,20 @@ class TaskState(StrEnum):
 class InvalidTaskTransition(ValueError):
     """Raised when a task attempts an invalid state transition."""
 
-M1Action = Annotated[
-    DeploymentAction | RollbackAction,
-    Field(discriminator="action_type"),
-]
+GovernedAction = (
+    DeploymentAction
+    | RollbackAction
+    | DeployCanaryAction
+    | ConfigureTrafficRoutingAction
+    | PromoteCanaryAction
+    | AbortCanaryAction
+)
 
 class ExecutionContext(BaseModel):
     """Durable context required to resume execution."""
 
-    actions: list[DeploymentAction | RollbackAction]
-    rollback_plan: list[DeploymentAction | RollbackAction] | None
+    actions: list[GovernedAction]
+    rollback_plan: list[GovernedAction] | None = None
     policy_decision: PolicyDecision
     incident_id: str | None = None
     rca_analysis_id: str | None = None

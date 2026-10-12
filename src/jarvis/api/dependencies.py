@@ -215,3 +215,137 @@ def get_routing_engine():
             history_repository=get_routing_history_repository(),
         )
     return _routing_engine
+
+
+def get_incident_timeline_service():
+    from jarvis.memory.timeline import get_timeline_service
+    return get_timeline_service()
+
+
+def get_evidence_snapshot_service():
+    from jarvis.memory.evidence_snapshot import get_evidence_snapshot_service as _get_ev
+    return _get_ev()
+
+
+def get_remediation_outcome_service():
+    from jarvis.memory.outcomes import get_remediation_outcome_service as _get_outcomes
+    return _get_outcomes()
+
+
+def get_post_incident_learning_service():
+    from jarvis.memory.learning import get_post_incident_learning_service as _get_learning
+    return _get_learning()
+
+
+_graph_repo = None
+_engineering_context_service = None
+
+
+def get_context_graph_repository():
+    global _graph_repo
+    if _graph_repo is None:
+        from jarvis.graph.repository import PostgresContextGraphRepository
+        _graph_repo = PostgresContextGraphRepository()
+    return _graph_repo
+
+
+def get_engineering_context_service():
+    global _engineering_context_service
+    if _engineering_context_service is None:
+        from jarvis.graph.service import EngineeringContextService
+        _engineering_context_service = EngineeringContextService(
+            graph_repo=get_context_graph_repository(),
+        )
+    return _engineering_context_service
+
+
+_dependency_safety_analyzer = None
+
+
+def get_dependency_safety_analyzer():
+    global _dependency_safety_analyzer
+    if _dependency_safety_analyzer is None:
+        from jarvis.graph.safety import DependencySafetyAnalyzer
+        from jarvis.health.repository import HealthIntelligenceRepository
+        _dependency_safety_analyzer = DependencySafetyAnalyzer(
+            graph_repo=get_context_graph_repository(),
+            health_repo=HealthIntelligenceRepository(),
+        )
+    return _dependency_safety_analyzer
+
+
+_cross_environment_intelligence_service = None
+
+
+def get_cross_environment_intelligence_service():
+    global _cross_environment_intelligence_service
+    if _cross_environment_intelligence_service is None:
+        from jarvis.graph.cross_environment import CrossEnvironmentIntelligenceService
+        from jarvis.health.repository import HealthIntelligenceRepository
+        _cross_environment_intelligence_service = CrossEnvironmentIntelligenceService(
+            graph_repo=get_context_graph_repository(),
+            health_repo=HealthIntelligenceRepository(),
+        )
+    return _cross_environment_intelligence_service
+
+
+_pre_change_repo = None
+_pre_change_assessment_service = None
+
+
+def get_pre_change_repository():
+    global _pre_change_repo
+    if _pre_change_repo is None:
+        from jarvis.pre_change.repository import PostgresPreChangeRepository
+        _pre_change_repo = PostgresPreChangeRepository()
+    return _pre_change_repo
+
+
+def get_pre_change_assessment_service():
+    global _pre_change_assessment_service
+    if _pre_change_assessment_service is None:
+        from jarvis.graph.pre_change import PreChangeAssessmentService
+        from jarvis.health.repository import HealthIntelligenceRepository
+        from jarvis.memory.repository import PostgresIncidentMemoryRepository
+        _pre_change_assessment_service = PreChangeAssessmentService(
+            graph_repo=get_context_graph_repository(),
+            health_repo=HealthIntelligenceRepository(),
+            memory_repo=PostgresIncidentMemoryRepository(),
+            pre_change_repo=get_pre_change_repository(),
+        )
+    return _pre_change_assessment_service
+
+
+_post_change_repo = None
+
+
+def get_post_change_repository():
+    global _post_change_repo
+    if _post_change_repo is None:
+        from jarvis.learning.repository import PostgresPostChangeRepository
+        _post_change_repo = PostgresPostChangeRepository()
+    return _post_change_repo
+
+
+_canary_repo = None
+
+
+def get_canary_repository():
+    global _canary_repo
+    if _canary_repo is None:
+        from jarvis.canary.repository import PostgresCanaryRolloutRepository
+        _canary_repo = PostgresCanaryRolloutRepository()
+    return _canary_repo
+
+
+_canary_coordinator = None
+
+
+def get_canary_coordinator():
+    global _canary_coordinator
+    if _canary_coordinator is None:
+        from jarvis.canary.coordinator import CanaryRolloutCoordinator
+        _canary_coordinator = CanaryRolloutCoordinator(
+            rollout_repo=get_canary_repository(),
+        )
+    return _canary_coordinator

@@ -6,23 +6,41 @@ Coordinates action validation, tenant scoping, target cluster verification,
 policy enforcement, human approval gates, retry semantics, and idempotency caching.
 """
 
-from typing import Protocol
+import logging
 import re
 import time
+from typing import Any, Protocol
+from uuid import uuid4
 
 from jarvis.cluster.repository import ClusterRepository
-from jarvis.domain.actions import ActionType, DeploymentAction, RollbackAction
+from jarvis.domain.actions import (
+    AbortCanaryAction,
+    ActionType,
+    ConfigureTrafficRoutingAction,
+    DeployCanaryAction,
+    DeploymentAction,
+    PromoteCanaryAction,
+    RollbackAction,
+)
 from jarvis.domain.approval import ApprovalRequest, ApprovalStatus
 from jarvis.domain.cluster import Cluster, ClusterHealthStatus
 from jarvis.domain.execution import (
+    ConcurrentExecutionConflictError,
+    ConflictingIdempotencyPayloadError,
+    ExecutionLeaseError,
     ExecutionRequest,
     ExecutionResult,
     ExecutionStatus,
+    LeaseAcquisitionResult,
+    LeaseAcquisitionStatus,
+    StaleFencingTokenError,
 )
 from jarvis.domain.policy import PolicyDecisionType
 from jarvis.domain.task import TaskState
 from jarvis.execution.idempotency import IdempotencyStore
 from jarvis.tasks.repository import TaskRepository
+
+logger = logging.getLogger("jarvis.execution.controller")
 
 
 class ActionExecutor(Protocol):
@@ -30,12 +48,20 @@ class ActionExecutor(Protocol):
 
     def execute(
         self,
-        action: DeploymentAction | RollbackAction,
+        action: (
+            DeploymentAction
+            | RollbackAction
+            | DeployCanaryAction
+            | ConfigureTrafficRoutingAction
+            | PromoteCanaryAction
+            | AbortCanaryAction
+        ),
         *,
         cluster: Cluster | None = None,
     ) -> ExecutionResult:
-        """Execute a validated deployment or rollback action."""
+        """Execute a validated progressive delivery or rollback action."""
         ...
+
 
 
 class ExecutionController:
@@ -48,6 +74,10 @@ class ExecutionController:
     ALLOWED_ACTION_TYPES = {
         ActionType.DEPLOY_WORKLOAD,
         ActionType.ROLLBACK_WORKLOAD,
+        ActionType.DEPLOY_CANARY_WORKLOAD,
+        ActionType.CONFIGURE_TRAFFIC_ROUTING,
+        ActionType.PROMOTE_CANARY_WORKLOAD,
+        ActionType.ABORT_CANARY_WORKLOAD,
     }
 
     ALLOWED_CLUSTERS = {
@@ -66,6 +96,7 @@ class ExecutionController:
         "jarvis-demo",
         "jarvis-nginx-development",
         "jarvis-nginx-staging",
+        "python",
     }
 
     MAX_REPLICAS = 5
@@ -105,52 +136,190 @@ class ExecutionController:
 
         # Strengthen idempotency key with target cluster identity
         idempotency_lookup_key = self._build_idempotency_key(request)
+        payload_hash = self._compute_payload_hash(request.action)
+        owner_id = getattr(request, "owner_id", None) or f"worker-{uuid4().hex[:12]}"
 
-        cached_result = self._idempotency_store.get(
-            idempotency_lookup_key,
-            tenant_id=request.tenant_id,
-        )
+        has_lease_support = hasattr(self._idempotency_store, "acquire_lease")
+        fencing_token = None
 
-        if cached_result is not None:
-            return cached_result
+        if has_lease_support:
+            try:
+                lease_res = self._idempotency_store.acquire_lease(
+                    idempotency_lookup_key,
+                    tenant_id=request.tenant_id,
+                    owner_id=owner_id,
+                    ttl_seconds=self.EXECUTION_TIMEOUT_SECONDS,
+                    payload_hash=payload_hash,
+                    task_id=request.task_id,
+                    action_id=request.action.action_id,
+                    action_type=request.action.action_type.value,
+                )
+            except (AttributeError, NotImplementedError):
+                lease_res = None
 
-        self._validate_task_state(request)
-        self._validate_policy(request)
-        self._validate_approval(request, approval)
+            if isinstance(lease_res, LeaseAcquisitionResult):
+                if lease_res.status == LeaseAcquisitionStatus.ALREADY_COMPLETED:
+                    return lease_res.cached_result
+
+                if lease_res.status == LeaseAcquisitionStatus.CONFLICT_PAYLOAD_MISMATCH:
+                    raise ConflictingIdempotencyPayloadError(
+                        lease_res.message
+                        or f"Idempotency key '{idempotency_lookup_key}' was already registered with a conflicting action payload."
+                    )
+
+                if lease_res.status == LeaseAcquisitionStatus.CONFLICT_IN_PROGRESS:
+                    raise ConcurrentExecutionConflictError(
+                        lease_res.message
+                        or f"Operation '{idempotency_lookup_key}' is currently leased by another worker."
+                    )
+
+                fencing_token = lease_res.fencing_token or 1
+
+                # If an expired lease was reclaimed (token > 1), check if operation already succeeded
+                if isinstance(fencing_token, int) and fencing_token > 1:
+                    reconciled = self._reconcile_uncertain_execution(request, resolved_cluster)
+                    if reconciled is not None:
+                        self._idempotency_store.commit_result(
+                            idempotency_lookup_key,
+                            reconciled,
+                            tenant_id=request.tenant_id,
+                            owner_id=owner_id,
+                            fencing_token=fencing_token,
+                            payload_hash=payload_hash,
+                        )
+                        return reconciled
+            else:
+                has_lease_support = False
+
+        if not has_lease_support:
+            cached_result = self._idempotency_store.get(
+                idempotency_lookup_key,
+                tenant_id=request.tenant_id,
+            )
+            if cached_result is not None:
+                return cached_result
+
+        try:
+            self._validate_task_state(request)
+            self._validate_policy(request)
+            self._validate_approval(request, approval)
+        except Exception:
+            if has_lease_support and fencing_token is not None:
+                try:
+                    self._idempotency_store.release_lease(
+                        idempotency_lookup_key,
+                        tenant_id=request.tenant_id,
+                        owner_id=owner_id,
+                        fencing_token=fencing_token,
+                    )
+                except Exception:
+                    pass
+            raise
 
         result = None
         execution_deadline = (
             time.monotonic() + self.EXECUTION_TIMEOUT_SECONDS
         )
 
-        for attempt in range(self.MAX_EXECUTION_ATTEMPTS):
-            if time.monotonic() >= execution_deadline:
-                break
+        try:
+            for attempt in range(self.MAX_EXECUTION_ATTEMPTS):
+                if time.monotonic() >= execution_deadline:
+                    break
 
-            if resolved_cluster is not None:
-                try:
-                    result = self._executor.execute(request.action, cluster=resolved_cluster)
-                except TypeError:
+                if has_lease_support and fencing_token is not None:
+                    self._idempotency_store.renew_lease(
+                        idempotency_lookup_key,
+                        tenant_id=request.tenant_id,
+                        owner_id=owner_id,
+                        fencing_token=fencing_token,
+                        ttl_seconds=self.EXECUTION_TIMEOUT_SECONDS,
+                    )
+
+                if resolved_cluster is not None:
+                    try:
+                        result = self._executor.execute(request.action, cluster=resolved_cluster)
+                    except TypeError:
+                        result = self._executor.execute(request.action)
+                else:
                     result = self._executor.execute(request.action)
+
+                if result.status == ExecutionStatus.SUCCEEDED:
+                    break
+
+                if not result.retryable:
+                    break
+
+                if time.monotonic() >= execution_deadline:
+                    break
+
+            if result is None:
+                result = ExecutionResult(
+                    task_id=request.task_id,
+                    action_id=request.action.action_id,
+                    status=ExecutionStatus.FAILED,
+                    message="Execution attempts timed out.",
+                    timed_out=True,
+                )
+
+            if has_lease_support and fencing_token is not None:
+                self._idempotency_store.commit_result(
+                    idempotency_lookup_key,
+                    result,
+                    tenant_id=request.tenant_id,
+                    owner_id=owner_id,
+                    fencing_token=fencing_token,
+                    payload_hash=payload_hash,
+                )
             else:
-                result = self._executor.execute(request.action)
+                self._idempotency_store.save(
+                    idempotency_lookup_key,
+                    result,
+                    tenant_id=request.tenant_id,
+                )
 
-            if result.status == ExecutionStatus.SUCCEEDED:
-                break
+            return result
 
-            if not result.retryable:
-                break
+        except Exception:
+            if has_lease_support and fencing_token is not None:
+                try:
+                    self._idempotency_store.release_lease(
+                        idempotency_lookup_key,
+                        tenant_id=request.tenant_id,
+                        owner_id=owner_id,
+                        fencing_token=fencing_token,
+                    )
+                except Exception:
+                    pass
+            raise
 
-            if time.monotonic() >= execution_deadline:
-                break
+    @staticmethod
+    def _compute_payload_hash(action: Any) -> str:
+        """Compute a deterministic SHA-256 hash of normalized semantic action payload."""
+        import hashlib
+        import json
 
-        self._idempotency_store.save(
-            idempotency_lookup_key,
-            result,
-            tenant_id=request.tenant_id,
-        )
+        try:
+            data = action.model_dump(mode="json")
+        except AttributeError:
+            data = dict(action.__dict__)
 
-        return result
+        # Exclude ephemeral per-instance identifiers so semantically identical requests match
+        data.pop("action_id", None)
+        serialized = json.dumps(data, sort_keys=True, separators=(",", ":"))
+        return hashlib.sha256(serialized.encode("utf-8")).hexdigest()
+
+    def _reconcile_uncertain_execution(
+        self,
+        request: ExecutionRequest,
+        resolved_cluster: Cluster | None,
+    ) -> ExecutionResult | None:
+        """Inspect authoritative cluster / workload records before retrying an expired lease."""
+        if hasattr(self._executor, "inspect_action_state"):
+            try:
+                return self._executor.inspect_action_state(request.action, cluster=resolved_cluster)
+            except Exception as exc:
+                logger.warning("Uncertain execution inspection failed: %s", exc)
+        return None
 
     @staticmethod
     def _build_idempotency_key(request: ExecutionRequest) -> str:
@@ -198,8 +367,8 @@ class ExecutionController:
             tenant_id=request.tenant_id,
         )
 
-        if isinstance(request.action, RollbackAction):
-            allowed_states = {TaskState.ROLLING_BACK}
+        if isinstance(request.action, (RollbackAction, AbortCanaryAction)):
+            allowed_states = {TaskState.ROLLING_BACK, TaskState.EXECUTING}
         else:
             allowed_states = {TaskState.EXECUTING}
 
@@ -280,7 +449,14 @@ class ExecutionController:
     def _validate_cluster_capabilities(
         self,
         cluster: Cluster,
-        action: DeploymentAction | RollbackAction,
+        action: (
+            DeploymentAction
+            | RollbackAction
+            | DeployCanaryAction
+            | ConfigureTrafficRoutingAction
+            | PromoteCanaryAction
+            | AbortCanaryAction
+        ),
     ) -> None:
         from jarvis.cluster.provider import get_default_provider_registry
 
@@ -317,6 +493,57 @@ class ExecutionController:
             if not action.rollback_state_ref:
                 raise ValueError("Rollback state reference is required.")
 
+            return
+
+        if isinstance(action, AbortCanaryAction):
+            if not action.workload_name:
+                raise ValueError("Workload name is required.")
+            if not action.canary_workload_name:
+                raise ValueError("Canary workload name is required.")
+            if not action.reason:
+                raise ValueError("Abort reason is required.")
+            return
+
+        if isinstance(action, ConfigureTrafficRoutingAction):
+            if not action.workload_name:
+                raise ValueError("Workload name is required.")
+            if not (0.0 <= action.target_weight <= 100.0):
+                raise ValueError("Target weight must be between 0.0 and 100.0.")
+            return
+
+        if isinstance(action, PromoteCanaryAction):
+            if not action.workload_name:
+                raise ValueError("Workload name is required.")
+            if not action.target_image_repository:
+                raise ValueError("Target image repository is required.")
+            if action.target_image_repository not in cls.ALLOWED_IMAGE_REPOSITORIES:
+                raise PermissionError(
+                    f"Image repository '{action.target_image_repository}' "
+                    "is not allowed by the execution controller."
+                )
+            if not cls.IMAGE_TAG_PATTERN.fullmatch(action.target_image_tag):
+                raise ValueError(
+                    f"Invalid image tag '{action.target_image_tag}'."
+                )
+            return
+
+        if isinstance(action, DeployCanaryAction):
+            if not action.workload_name:
+                raise ValueError("Workload name is required.")
+            if action.image_repository not in cls.ALLOWED_IMAGE_REPOSITORIES:
+                raise PermissionError(
+                    f"Image repository '{action.image_repository}' "
+                    "is not allowed by the execution controller."
+                )
+            if not cls.IMAGE_TAG_PATTERN.fullmatch(action.image_tag):
+                raise ValueError(
+                    f"Invalid image tag '{action.image_tag}'."
+                )
+            if action.replicas > cls.MAX_REPLICAS:
+                raise ValueError(
+                    f"Requested replicas '{action.replicas}' exceed "
+                    f"the maximum allowed value of {cls.MAX_REPLICAS}."
+                )
             return
 
         if not isinstance(action, DeploymentAction):

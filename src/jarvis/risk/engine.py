@@ -1,5 +1,17 @@
-from jarvis.domain.actions import DeploymentAction,RollbackAction
+from __future__ import annotations
+
+from jarvis.domain.actions import DeploymentAction, RollbackAction
+from jarvis.domain.dependency_safety import (
+    CriticalityClassification,
+    DependencyHealthStatus,
+    DependencySafetyContext,
+)
+from jarvis.domain.graph import BlastRadiusClassification
 from jarvis.domain.intent import IntentSchema
+from jarvis.domain.pre_change import (
+    PreChangeAssessment,
+    ProvenanceTier,
+)
 from jarvis.domain.risk import (
     PlanRiskAssessment,
     RiskAssessment,
@@ -7,13 +19,15 @@ from jarvis.domain.risk import (
     StepRisk,
 )
 
+
 class RiskEngine:
     """
     Deterministic risk assessment engine for M1.
 
     The engine evaluates both:
     1. User intent before planning.
-    2. The resulting action plan after planning.
+    2. The resulting action plan after planning (optionally enriched with DependencySafetyContext
+       and/or PreChangeAssessment advisory engineering intelligence).
 
     It does not execute actions and does not grant authorization.
     """
@@ -54,6 +68,7 @@ class RiskEngine:
             block=False,
             autonomous_execution_allowed=True,
         )
+
     @staticmethod
     def _plan_matches_intent(
         intent: IntentSchema,
@@ -71,17 +86,26 @@ class RiskEngine:
             and intent.version == action.image_tag
             and (intent.replicas or 1) == action.replicas
         )
+
     def assess_plan(
         self,
         intent: IntentSchema,
         actions: list[DeploymentAction],
+        *,
+        dependency_context: DependencySafetyContext | None = None,
+        pre_change_assessment: PreChangeAssessment | None = None,
+        pre_change_context: PreChangeAssessment | None = None,
     ) -> PlanRiskAssessment:
         """
         Stage 2: assess risk from the complete planned actions.
+        Optionally evaluates deterministic engineering dependency safety context (M5.3)
+        and/or PreChangeAssessment advisory engineering intelligence (M5.5).
         """
 
         if not actions:
             raise ValueError("Cannot assess an empty action plan.")
+
+        pca = pre_change_assessment or pre_change_context
 
         reasons: list[str] = []
         per_step_risk: list[StepRisk] = []
@@ -106,6 +130,161 @@ class RiskEngine:
                     f"Plan targets namespace '{action.namespace}'."
                 ]
 
+            # Deterministic dependency safety evaluation (M5.3)
+            if dependency_context is not None:
+                # 1. Unhealthy Critical Upstream Dependency
+                if (
+                    dependency_context.upstream_health_status == DependencyHealthStatus.UNHEALTHY
+                    or dependency_context.critical_dependency_health == DependencyHealthStatus.UNHEALTHY
+                ):
+                    step_reasons.append(
+                        "Critical upstream dependency is UNHEALTHY; action execution risks compounding failure."
+                    )
+                    if step_risk in (RiskLevel.LOW, RiskLevel.MEDIUM):
+                        step_risk = RiskLevel.HIGH
+
+                # 2. Large Blast Radius (CLUSTER or MULTI_CLUSTER)
+                if dependency_context.blast_radius_classification in (
+                    BlastRadiusClassification.CLUSTER,
+                    BlastRadiusClassification.MULTI_CLUSTER,
+                ):
+                    step_reasons.append(
+                        f"Plan has wide dependency blast radius: classification '{dependency_context.blast_radius_classification.value}'."
+                    )
+                    if step_risk in (RiskLevel.LOW, RiskLevel.MEDIUM):
+                        step_risk = RiskLevel.HIGH
+
+                # 3. Degraded Downstream Dependent
+                if dependency_context.downstream_health_status in (
+                    DependencyHealthStatus.DEGRADED,
+                    DependencyHealthStatus.UNHEALTHY,
+                ):
+                    step_reasons.append(
+                        "Downstream dependent service is currently degraded."
+                    )
+                    if step_risk == RiskLevel.LOW:
+                        step_risk = RiskLevel.MEDIUM
+
+                # 4. Stale or Unknown Telemetry
+                if dependency_context.is_unknown:
+                    step_reasons.append(
+                        "Dependency topology is unknown; impact cannot be deterministically verified."
+                    )
+                elif dependency_context.is_stale:
+                    step_reasons.append(
+                        "Dependency telemetry is stale; manual verification recommended."
+                    )
+
+            # Deterministic Pre-Change Engineering Intelligence evaluation (M5.5)
+            if pca is not None:
+                # 1. Cryptographic Artifact Provenance (OBSERVED facts)
+                prov = pca.artifact_provenance
+                if prov.provenance_tier == ProvenanceTier.DIGEST_DIVERGENCE or prov.is_divergent:
+                    step_reasons.append(
+                        "Cryptographic digest divergence detected (tag collision): target container image differs from upstream verified build."
+                    )
+                    if step_risk in (RiskLevel.LOW, RiskLevel.MEDIUM):
+                        step_risk = RiskLevel.HIGH
+                elif prov.provenance_tier == ProvenanceTier.IMMUTABLE_DIGEST_VERIFIED:
+                    step_reasons.append(
+                        f"Immutable container image digest verified against upstream '{prov.upstream_environment or 'lineage'}': {prov.image_digest}."
+                    )
+                elif prov.provenance_tier == ProvenanceTier.MUTABLE_TAG_MATCH:
+                    step_reasons.append(
+                        "Target image uses mutable tag without cryptographic digest verification."
+                    )
+                elif prov.provenance_tier == ProvenanceTier.UNVERIFIED_ARTIFACT:
+                    step_reasons.append(
+                        "Container image artifact is unverified; missing cryptographic digest or upstream promotion lineage."
+                    )
+
+                # 2. Dependency Safety from PreChangeAssessment (if dependency_context was not provided)
+                if dependency_context is None:
+                    impact = pca.predicted_impact
+                    if impact.unhealthy_dependencies_count > 0:
+                        step_reasons.append(
+                            f"Critical upstream dependency is UNHEALTHY ({impact.unhealthy_dependencies_count} unhealthy); action execution risks compounding failure."
+                        )
+                        if step_risk in (RiskLevel.LOW, RiskLevel.MEDIUM):
+                            step_risk = RiskLevel.HIGH
+
+                    if impact.blast_radius_classification in (
+                        BlastRadiusClassification.CLUSTER,
+                        BlastRadiusClassification.MULTI_CLUSTER,
+                    ):
+                        step_reasons.append(
+                            f"Plan has wide dependency blast radius: classification '{impact.blast_radius_classification.value}'."
+                        )
+                        if step_risk in (RiskLevel.LOW, RiskLevel.MEDIUM):
+                            step_risk = RiskLevel.HIGH
+
+                    if impact.degraded_dependents_count > 0:
+                        step_reasons.append(
+                            f"Downstream dependent service is currently degraded ({impact.degraded_dependents_count} degraded)."
+                        )
+                        if step_risk == RiskLevel.LOW:
+                            step_risk = RiskLevel.MEDIUM
+
+                # 3. Workload Health & Stability Findings (OBSERVED facts)
+                has_active_crashloop = any(
+                    "crash" in f.category.lower() or "crash" in f.summary.lower()
+                    for f in pca.risk_forecast.risk_factors
+                )
+                if has_active_crashloop:
+                    step_reasons.append(
+                        "Target workload currently has active crash-looping pods; deploying carries compounding stability risk."
+                    )
+                    if step_risk == RiskLevel.LOW:
+                        step_risk = RiskLevel.MEDIUM
+
+                has_resource_pressure = any(
+                    "resource" in f.category.lower() or "oom" in f.summary.lower() or "pressure" in f.summary.lower()
+                    for f in pca.risk_forecast.risk_factors
+                )
+                if has_resource_pressure:
+                    step_reasons.append(
+                        "Target workload or cluster node is under elevated resource pressure (OOM / memory / CPU)."
+                    )
+                    if step_risk == RiskLevel.LOW:
+                        step_risk = RiskLevel.MEDIUM
+
+                # 4. Cross-Environment Drift (CORRELATED/INFERRED)
+                has_env_drift = any(
+                    "drift" in f.category.lower() or "drift" in f.summary.lower()
+                    for f in pca.risk_forecast.risk_factors
+                )
+                if has_env_drift:
+                    step_reasons.append(
+                        "Cross-environment configuration drift detected between source and target environments."
+                    )
+                    if step_risk == RiskLevel.LOW:
+                        step_risk = RiskLevel.MEDIUM
+
+                # 5. Historical Incident Recurrence (INFERRED / Advisory)
+                for pattern in pca.historical_patterns:
+                    if pattern.recurrence_indicator or pattern.similarity_score >= 0.8:
+                        step_reasons.append(
+                            f"Advisory historical recurrence: similar incident '{pattern.incident_id or pattern.pattern_id}' "
+                            f"(similarity {pattern.similarity_score:.2f}, outcome: {pattern.previous_outcome or 'unknown'})."
+                        )
+                        # Advisory recurrence with past rollback/failure escalates LOW to MEDIUM (never independently to HIGH/CRITICAL)
+                        if (
+                            step_risk == RiskLevel.LOW
+                            and pattern.previous_outcome in ("rolled_back", "failed")
+                            and pattern.similarity_score >= 0.85
+                        ):
+                            step_risk = RiskLevel.MEDIUM
+
+                # 6. UNKNOWN & STALE Epistemic Safety
+                if pca.is_unknown or pca.predicted_impact.blast_radius_classification == BlastRadiusClassification.UNKNOWN:
+                    step_reasons.append(
+                        "Pre-change topology or telemetry is unknown; blast radius cannot be deterministically verified."
+                    )
+                if pca.is_stale:
+                    step_reasons.append(
+                        "Pre-change health telemetry is stale; manual verification recommended."
+                    )
+
             per_step_risk.append(
                 StepRisk(
                     action_id=action.action_id,
@@ -118,6 +297,8 @@ class RiskEngine:
 
             if step_risk == RiskLevel.CRITICAL:
                 highest_risk = RiskLevel.CRITICAL
+            elif step_risk == RiskLevel.HIGH and highest_risk != RiskLevel.CRITICAL:
+                highest_risk = RiskLevel.HIGH
             elif (
                 step_risk == RiskLevel.MEDIUM
                 and highest_risk == RiskLevel.LOW
@@ -128,6 +309,45 @@ class RiskEngine:
             RiskLevel.HIGH,
             RiskLevel.CRITICAL,
         }
+
+        approval_reason = None
+        if requires_approval:
+            has_digest_div = (
+                pca is not None
+                and (
+                    pca.artifact_provenance.provenance_tier == ProvenanceTier.DIGEST_DIVERGENCE
+                    or pca.artifact_provenance.is_divergent
+                )
+            )
+            has_dep_risk = (
+                (
+                    dependency_context is not None
+                    and (
+                        dependency_context.upstream_health_status == DependencyHealthStatus.UNHEALTHY
+                        or dependency_context.critical_dependency_health == DependencyHealthStatus.UNHEALTHY
+                        or dependency_context.blast_radius_classification in (
+                            BlastRadiusClassification.CLUSTER,
+                            BlastRadiusClassification.MULTI_CLUSTER,
+                        )
+                    )
+                )
+                or (
+                    pca is not None
+                    and (
+                        pca.predicted_impact.unhealthy_dependencies_count > 0
+                        or pca.predicted_impact.blast_radius_classification in (
+                            BlastRadiusClassification.CLUSTER,
+                            BlastRadiusClassification.MULTI_CLUSTER,
+                        )
+                    )
+                )
+            )
+            if has_digest_div:
+                approval_reason = "Plan contains a cryptographic digest divergence (tag collision) or high-impact risk."
+            elif has_dep_risk:
+                approval_reason = "Plan contains a high-impact action or critical dependency risk."
+            else:
+                approval_reason = "Plan contains a high-impact action."
 
         rollback_plan = [
             RollbackAction(
@@ -148,23 +368,47 @@ class RiskEngine:
             for action in actions
         ]
 
+        if highest_risk == RiskLevel.CRITICAL:
+            agg_blast = "production"
+        elif dependency_context is not None:
+            if dependency_context.blast_radius_classification == BlastRadiusClassification.MULTI_CLUSTER:
+                agg_blast = "multi_cluster"
+            elif dependency_context.blast_radius_classification == BlastRadiusClassification.CLUSTER:
+                agg_blast = "cluster_wide"
+            elif dependency_context.blast_radius_classification == BlastRadiusClassification.NAMESPACE:
+                agg_blast = "namespace"
+            elif len(actions) > 1:
+                agg_blast = "multiple_workloads"
+            else:
+                agg_blast = "single_workload"
+        elif pca is not None:
+            b_class = pca.predicted_impact.blast_radius_classification
+            if b_class == BlastRadiusClassification.MULTI_CLUSTER:
+                agg_blast = "multi_cluster"
+            elif b_class == BlastRadiusClassification.CLUSTER:
+                agg_blast = "cluster_wide"
+            elif b_class == BlastRadiusClassification.NAMESPACE:
+                agg_blast = "namespace"
+            elif b_class == BlastRadiusClassification.UNKNOWN:
+                agg_blast = "unknown_scope"
+            elif len(actions) > 1:
+                agg_blast = "multiple_workloads"
+            else:
+                agg_blast = "single_workload"
+        else:
+            agg_blast = (
+                "multiple_workloads"
+                if len(actions) > 1
+                else "single_workload"
+            )
+
         return PlanRiskAssessment(
             overall_risk_level=highest_risk,
             per_step_risk=per_step_risk,
             requires_approval=requires_approval,
-            approval_reason=(
-                "Plan contains a high-impact action."
-                if requires_approval
-                else None
-            ),
+            approval_reason=approval_reason,
             plan_matches_intent=self._plan_matches_intent(intent, actions),
             rollback_feasible=True,
             rollback_plan=rollback_plan,
-            aggregate_blast_radius=(
-                "production"
-                if highest_risk == RiskLevel.CRITICAL
-                else "multiple_workloads"
-                if len(actions) > 1
-                else "single_workload"
-            ),
+            aggregate_blast_radius=agg_blast,
         )

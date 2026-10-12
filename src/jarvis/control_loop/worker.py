@@ -32,41 +32,50 @@ import logging
 import threading
 import time
 import uuid
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 from typing import Any
 
+from sqlalchemy.exc import DBAPIError, OperationalError
+
+from jarvis.control_loop.config import DEFAULT_CONFIG
 from jarvis.control_loop.events import (
     ControlLoopEvent,
     ControlLoopEventStatus,
     ControlLoopEventType,
 )
+from jarvis.control_loop.health import WorkerState, worker_registry
 from jarvis.control_loop.metrics import metrics
 from jarvis.control_loop.queue import PostgresOperationalWorkQueue
+from jarvis.control_loop.slo import slo_tracker
 
 logger = logging.getLogger("jarvis.control_loop.worker")
 
 
 class ControlLoopWorker:
     """
-    Durable event-driven worker for the M3 Phase 4 continuous SRE control loop.
+    Durable event-driven worker for M4 Phase 1 continuous SRE control loop.
 
     Lifecycle:
-      claim event
+      claim event (with durable lease)
       → verify tenant scope
+      → record queue-wait latency
+      → start periodic heartbeat thread
       → verify idempotency (queue layer handles this via DB uniqueness)
       → process event (orchestrate existing capabilities)
-      → persist resulting state
-      → emit next event
-      → mark event complete
+      → stop heartbeat
+      → complete event (idempotent acknowledgement)
+      → record processing latency & SLOs
 
     On failure:
       → record failure with sanitized error
-      → schedule retry with backoff
-      → dead-letter after MAX_ATTEMPTS
+      → schedule retry with backoff or dead-letter after MAX_ATTEMPTS
+      → update worker health & metrics
 
-    Concurrency: multiple workers may run concurrently. Row-level locking in the
-    queue (SELECT FOR UPDATE SKIP LOCKED) ensures each event is processed by
-    exactly one worker.
+    Concurrency & Crash Safety:
+      - Uses SELECT FOR UPDATE SKIP LOCKED
+      - Leases expire automatically if worker crashes
+      - Reclaiming workers resume cleanly without duplicate execution
+      - Graceful shutdown relinquishes leases immediately
     """
 
     def __init__(
@@ -75,7 +84,10 @@ class ControlLoopWorker:
         queue: PostgresOperationalWorkQueue | None = None,
         tenant_id: str | None = None,
         worker_id: str | None = None,
-        poll_interval_seconds: float = 2.0,
+        poll_interval_seconds: float | None = None,
+        lease_duration_seconds: int | None = None,
+        heartbeat_interval_seconds: int | None = None,
+        max_processing_seconds: int | None = None,
         # Injected services (allow test overrides)
         correlation_service: Any = None,
         rca_service: Any = None,
@@ -84,11 +96,34 @@ class ControlLoopWorker:
         approval_service: Any = None,
         self_healing_service: Any = None,
         observability_service: Any = None,
+        learning_lifecycle_service: Any = None,
+        canary_coordinator: Any = None,
+        reconciliation_service: Any = None,
+        reconciliation_interval_seconds: float = 30.0,
     ) -> None:
         self._queue = queue or PostgresOperationalWorkQueue()
         self._tenant_id = tenant_id  # None = process any tenant
         self._worker_id = worker_id or f"worker-{uuid.uuid4().hex[:8]}"
-        self._poll_interval = poll_interval_seconds
+        self._poll_interval = (
+            poll_interval_seconds
+            if poll_interval_seconds is not None
+            else DEFAULT_CONFIG.queue.poll_interval_seconds
+        )
+        self._lease_duration = (
+            lease_duration_seconds
+            if lease_duration_seconds is not None
+            else DEFAULT_CONFIG.lease.lease_duration_seconds
+        )
+        self._heartbeat_interval = (
+            heartbeat_interval_seconds
+            if heartbeat_interval_seconds is not None
+            else DEFAULT_CONFIG.lease.heartbeat_interval_seconds
+        )
+        self._max_processing_seconds = (
+            max_processing_seconds
+            if max_processing_seconds is not None
+            else DEFAULT_CONFIG.lease.max_processing_seconds
+        )
 
         # Service references (lazy-loaded if not injected)
         self._correlation_service = correlation_service
@@ -98,9 +133,18 @@ class ControlLoopWorker:
         self._approval_service = approval_service
         self._self_healing_service = self_healing_service
         self._observability_service = observability_service
+        self._learning_lifecycle_service = learning_lifecycle_service
+        self._canary_coordinator = canary_coordinator
+        self._reconciliation_service = reconciliation_service
+        self._reconciliation_interval = reconciliation_interval_seconds
+        self._last_reconciliation_time: float = 0.0
 
         self._running = False
         self._stop_event = threading.Event()
+        self._current_event: ControlLoopEvent | None = None
+
+        # Register in worker health registry (Capability 14)
+        worker_registry.register(self._worker_id, self._tenant_id)
 
     # ------------------------------------------------------------------
     # Service accessors (lazy load to avoid circular imports)
@@ -109,60 +153,189 @@ class ControlLoopWorker:
     def _get_correlation_service(self):
         if self._correlation_service is None:
             from jarvis.api.dependencies import get_correlation_service
+
             self._correlation_service = get_correlation_service()
         return self._correlation_service
 
     def _get_rca_service(self):
         if self._rca_service is None:
             from jarvis.api.dependencies import get_rca_service
+
             self._rca_service = get_rca_service()
         return self._rca_service
 
     def _get_remediation_service(self):
         if self._remediation_service is None:
             from jarvis.api.dependencies import get_remediation_service
+
             self._remediation_service = get_remediation_service()
         return self._remediation_service
 
     def _get_m1_service(self):
         if self._m1_service is None:
             from jarvis.api.dependencies import get_m1_service
+
             self._m1_service = get_m1_service()
         return self._m1_service
 
     def _get_approval_service(self):
         if self._approval_service is None:
             from jarvis.api.dependencies import get_approval_service
+
             self._approval_service = get_approval_service()
         return self._approval_service
 
     def _get_self_healing_service(self):
         if self._self_healing_service is None:
             from jarvis.api.dependencies import get_self_healing_service
+
             self._self_healing_service = get_self_healing_service()
         return self._self_healing_service
+
+    def _get_incident_repository(self):
+        from jarvis.correlation.repository import PostgresIncidentRepository
+        return PostgresIncidentRepository()
+
+    def _get_rca_repository(self):
+        from jarvis.rca.repository import PostgresRCARepository
+        return PostgresRCARepository()
+
+    def _get_learning_lifecycle_service(self):
+        if self._learning_lifecycle_service is None:
+            from jarvis.learning.service import get_post_change_learning_lifecycle_service
+
+            self._learning_lifecycle_service = get_post_change_learning_lifecycle_service()
+        return self._learning_lifecycle_service
+
+    def _get_canary_coordinator(self):
+        if self._canary_coordinator is None:
+            from jarvis.canary.coordinator import CanaryRolloutCoordinator
+
+            m1_svc = self._get_m1_service()
+            exec_ctrl = getattr(m1_svc, "_execution_controller", None)
+
+            self._canary_coordinator = CanaryRolloutCoordinator(
+                queue=self._queue,
+                execution_controller=exec_ctrl,
+            )
+        return self._canary_coordinator
+
+    def _get_reconciliation_service(self):
+        if self._reconciliation_service is None:
+            from jarvis.control_loop.reconciliation import WorkflowReconciliationService
+
+            self._reconciliation_service = WorkflowReconciliationService(
+                queue=self._queue,
+                canary_coordinator=self._get_canary_coordinator(),
+            )
+        return self._reconciliation_service
+
+    def run_reconciliation_tick(self) -> Any:
+        """Run a single bounded periodic reconciliation tick (M9 Phase 3 Workstream C)."""
+        recon_svc = self._get_reconciliation_service()
+        return recon_svc.reconcile_periodic_tick(tenant_id=self._tenant_id)
 
     # ------------------------------------------------------------------
     # Main worker loop
     # ------------------------------------------------------------------
 
     def run_once(self) -> bool:
-        """Process one pending event.  Returns True if an event was processed."""
-        event = self._queue.claim_next(
-            self._tenant_id,
-            worker_id=self._worker_id,
-        )
+        """Process one pending event. Returns True if an event was processed."""
+        try:
+            event = self._queue.claim_next(
+                self._tenant_id,
+                worker_id=self._worker_id,
+                lease_duration_seconds=self._lease_duration,
+            )
+        except (OperationalError, DBAPIError) as exc:
+            metrics.record_database_failure()
+            logger.warning("Worker %s DB error during claim: %s", self._worker_id, exc)
+            return False
+
         if event is None:
             return False
 
         metrics.record_received()
         start_ms = time.monotonic() * 1000
 
+        # Record queue wait latency (SLO Capability 11)
+        now_utc = datetime.now(timezone.utc)
+        enqueued = event.enqueued_at or event.created_at
+        if enqueued:
+            if enqueued.tzinfo is None:
+                enqueued = enqueued.replace(tzinfo=timezone.utc)
+            queue_wait_sec = max(0.0, (now_utc - enqueued).total_seconds())
+            slo_tracker.record_stage_latency(
+                "queue_wait",
+                queue_wait_sec,
+                correlation_id=event.correlation_id,
+            )
+
+        # Worker state tracking (Capability 14)
+        self._current_event = event
+        worker_registry.update_state(
+            self._worker_id,
+            WorkerState.PROCESSING,
+            current_event_id=event.event_id,
+            current_event_type=str(event.event_type),
+            lease_expires_at=event.lease_expires_at,
+        )
+
+        # Periodic heartbeat thread for long-running work (Capability 2)
+        stop_hb = threading.Event()
+        lease_lost = threading.Event()
+
+        def _heartbeat_worker() -> None:
+            while not stop_hb.wait(timeout=self._heartbeat_interval):
+                try:
+                    renewed = self._queue.heartbeat(
+                        event.event_id,
+                        tenant_id=event.tenant_id,
+                        worker_id=self._worker_id,
+                        lease_duration_seconds=self._lease_duration,
+                        max_processing_seconds=self._max_processing_seconds,
+                    )
+                    if not renewed:
+                        logger.warning(
+                            "Heartbeat failed for worker %s event %s (lease lost or expired)",
+                            self._worker_id,
+                            event.event_id,
+                        )
+                        lease_lost.set()
+                        break
+                    worker_registry.record_heartbeat(
+                        self._worker_id,
+                        datetime.now(timezone.utc) + timedelta(seconds=self._lease_duration),
+                    )
+                except Exception as hb_exc:
+                    logger.warning("Heartbeat exception on worker %s: %s", self._worker_id, hb_exc)
+
+        hb_thread = threading.Thread(
+            target=_heartbeat_worker,
+            name=f"hb-{self._worker_id}-{event.event_id[:6]}",
+            daemon=True,
+        )
+        hb_thread.start()
+
         try:
             self._dispatch(event)
-            self._queue.complete(event.event_id, tenant_id=event.tenant_id)
+
+            if lease_lost.is_set():
+                raise RuntimeError(f"Lease for event {event.event_id} was lost during processing")
+
+            self._queue.complete(
+                event.event_id,
+                tenant_id=event.tenant_id,
+                worker_id=self._worker_id,
+            )
             elapsed = time.monotonic() * 1000 - start_ms
             metrics.record_processed(str(event.event_type), elapsed)
+            slo_tracker.record_stage_latency(
+                "event_processing",
+                elapsed / 1000.0,
+                correlation_id=event.correlation_id,
+            )
+            worker_registry.record_event_finished(self._worker_id, success=True)
             logger.info(
                 "Worker %s processed %s event=%s tenant=%s in %.1fms",
                 self._worker_id,
@@ -173,32 +346,40 @@ class ControlLoopWorker:
             )
         except Exception as exc:
             metrics.record_failed()
+            worker_registry.record_event_finished(self._worker_id, success=False)
             error_msg = str(exc)
-            updated = self._queue.fail(
-                event.event_id,
-                tenant_id=event.tenant_id,
-                error=error_msg,
-                worker_id=self._worker_id,
-            )
-            if updated.status == ControlLoopEventStatus.DEAD_LETTERED:
-                metrics.record_dead_lettered()
-                logger.error(
-                    "Event %s dead-lettered (type=%s tenant=%s): %s",
+            try:
+                updated = self._queue.fail(
                     event.event_id,
-                    event.event_type,
-                    event.tenant_id,
-                    error_msg[:500],
+                    tenant_id=event.tenant_id,
+                    error=error_msg,
+                    worker_id=self._worker_id,
                 )
-            else:
-                metrics.record_retried()
-                logger.warning(
-                    "Event %s failed (attempt %d, type=%s tenant=%s): %s",
-                    event.event_id,
-                    updated.retry_count,
-                    event.event_type,
-                    event.tenant_id,
-                    error_msg[:500],
-                )
+                if updated.status == ControlLoopEventStatus.DEAD_LETTERED:
+                    metrics.record_dead_lettered()
+                    logger.error(
+                        "Event %s dead-lettered (type=%s tenant=%s): %s",
+                        event.event_id,
+                        event.event_type,
+                        event.tenant_id,
+                        error_msg[:500],
+                    )
+                else:
+                    metrics.record_retried()
+                    logger.warning(
+                        "Event %s failed (attempt %d, type=%s tenant=%s): %s",
+                        event.event_id,
+                        updated.retry_count,
+                        event.event_type,
+                        event.tenant_id,
+                        error_msg[:500],
+                    )
+            except Exception as fail_exc:
+                logger.error("Failed to record failure for event %s: %s", event.event_id, fail_exc)
+        finally:
+            self._current_event = None
+            stop_hb.set()
+            hb_thread.join(timeout=0.5)
 
         return True
 
@@ -207,27 +388,89 @@ class ControlLoopWorker:
         self._running = True
         self._stop_event.clear()
         metrics.worker_started()
+        worker_registry.update_state(self._worker_id, WorkerState.IDLE)
         logger.info("ControlLoopWorker %s started (tenant=%s)", self._worker_id, self._tenant_id or "ANY")
 
-        # Crash recovery on startup
-        recovered = self._queue.recover_stale_claims()
-        if recovered:
-            logger.warning("Crash recovery: %d stale events re-queued", recovered)
+        # Crash recovery & M9 Phase 3 Startup Reconciliation
+        try:
+            recon_svc = self._get_reconciliation_service()
+            startup_res = recon_svc.reconcile_startup(tenant_id=self._tenant_id)
+            if startup_res.candidates_discovered > 0:
+                logger.info(
+                    "Startup reconciliation: %d candidates discovered (resumed=%d, completed=%d, deferred=%d, awaiting=%d, retried=%d, intervention=%d, failures=%d)",
+                    startup_res.candidates_discovered,
+                    startup_res.operations_resumed,
+                    startup_res.operations_already_completed,
+                    startup_res.operations_deferred_active,
+                    startup_res.operations_awaiting_approval,
+                    startup_res.operations_retried,
+                    startup_res.operations_intervention_required,
+                    startup_res.reconciliation_failures,
+                )
+        except Exception as rec_exc:
+            logger.warning("Startup reconciliation encountered exception: %s", rec_exc)
+
+        self._last_reconciliation_time = time.monotonic()
 
         try:
             while not self._stop_event.is_set():
-                processed = self.run_once()
-                if not processed:
-                    # No events — wait before polling again
+                try:
+                    # M9 Phase 3 Periodic reconciliation tick
+                    now_mono = time.monotonic()
+                    if (
+                        now_mono - self._last_reconciliation_time
+                        >= self._reconciliation_interval
+                    ):
+                        self._last_reconciliation_time = now_mono
+                        try:
+                            self.run_reconciliation_tick()
+                        except Exception as recon_err:
+                            logger.warning(
+                                "Periodic reconciliation error in worker %s: %s",
+                                self._worker_id,
+                                recon_err,
+                            )
+
+                    processed = self.run_once()
+                    if not processed:
+                        worker_registry.update_state(self._worker_id, WorkerState.IDLE)
+                        self._stop_event.wait(timeout=self._poll_interval)
+                except (OperationalError, DBAPIError) as db_exc:
+                    metrics.record_database_failure()
+                    logger.warning(
+                        "Worker %s temporary database failure during poll, retrying in %.1fs: %s",
+                        self._worker_id,
+                        self._poll_interval,
+                        db_exc,
+                    )
+                    self._stop_event.wait(timeout=self._poll_interval)
+                except Exception as exc:
+                    logger.error("Unexpected error in worker loop %s: %s", self._worker_id, exc)
                     self._stop_event.wait(timeout=self._poll_interval)
         finally:
             self._running = False
             metrics.worker_stopped()
+            worker_registry.update_state(self._worker_id, WorkerState.STOPPED)
             logger.info("ControlLoopWorker %s stopped", self._worker_id)
 
-    def stop(self) -> None:
-        """Signal the worker to stop after the current event finishes."""
+    def stop(self, timeout: float = 5.0) -> None:
+        """Signal the worker to stop gracefully (Capability 5)."""
         self._stop_event.set()
+        worker_registry.update_state(self._worker_id, WorkerState.STOPPING)
+        t_end = time.time() + timeout
+        while self._current_event is not None and time.time() < t_end:
+            time.sleep(0.05)
+
+        if self._current_event is not None:
+            try:
+                self._queue.relinquish_lease(
+                    self._current_event.event_id,
+                    tenant_id=self._current_event.tenant_id,
+                    worker_id=self._worker_id,
+                )
+            except Exception as e:
+                logger.warning("Failed to relinquish lease on stop: %s", e)
+        worker_registry.update_state(self._worker_id, WorkerState.STOPPED)
 
     def start_background(self) -> threading.Thread:
         """Start the worker loop in a background daemon thread."""
@@ -293,6 +536,20 @@ class ControlLoopWorker:
             self._handle_failure_feedback(event)
         elif et == ControlLoopEventType.LOOP_PROTECTION_TRIGGERED:
             self._handle_loop_protection(event)
+        elif et == ControlLoopEventType.HEALTH_SCAN_REQUESTED:
+            self._handle_health_scan_requested(event)
+        elif et == ControlLoopEventType.HEALTH_FINDING_DETECTED:
+            self._handle_health_finding_detected(event)
+        elif et == ControlLoopEventType.DRIFT_FINDING_DETECTED:
+            self._handle_drift_finding_detected(event)
+        elif et == ControlLoopEventType.POST_CHANGE_OBSERVATION_SCHEDULED:
+            self._handle_post_change_observation(event)
+        elif et == ControlLoopEventType.CANARY_OBSERVATION_SCHEDULED:
+            self._handle_canary_observation_scheduled(event)
+        elif et == ControlLoopEventType.CANARY_STAGE_EVALUATED:
+            self._handle_canary_stage_evaluated(event)
+        elif et == ControlLoopEventType.CANARY_RECOVERY_REQUESTED:
+            self._handle_canary_recovery_requested(event)
         else:
             logger.info(
                 "No handler for event type %s (event=%s) — marking complete.",
@@ -358,6 +615,22 @@ class ControlLoopWorker:
         incident_id = event.payload.get("incident_id") or event.aggregate_id
         tenant_id = event.tenant_id
         trigger_rca = event.payload.get("trigger_rca", True)
+
+        # Record INCIDENT_CREATED on timeline
+        try:
+            from jarvis.domain.memory import IncidentTimelineEventType
+            from jarvis.memory.timeline import get_timeline_service
+            get_timeline_service().record_event(
+                tenant_id=tenant_id,
+                incident_id=incident_id,
+                event_type=IncidentTimelineEventType.INCIDENT_CREATED,
+                source="control_loop_worker",
+                correlation_id=event.correlation_id,
+                causation_id=event.causation_id,
+                payload=event.payload,
+            )
+        except Exception as _t_exc:
+            logger.warning("Could not record timeline event for INCIDENT_CREATED: %s", _t_exc)
 
         if not trigger_rca:
             logger.info("INCIDENT_CREATED: RCA trigger disabled for %s", incident_id)
@@ -676,6 +949,21 @@ class ControlLoopWorker:
     def _handle_execution_completed(self, event: ControlLoopEvent) -> None:
         """Execution completed — trigger verification."""
         incident_id = event.payload.get("incident_id") or event.aggregate_id
+        try:
+            from jarvis.domain.memory import IncidentTimelineEventType
+            from jarvis.memory.timeline import get_timeline_service
+            get_timeline_service().record_event(
+                tenant_id=event.tenant_id,
+                incident_id=incident_id,
+                event_type=IncidentTimelineEventType.EXECUTION_COMPLETED,
+                source="control_loop_worker",
+                correlation_id=event.correlation_id,
+                causation_id=event.causation_id,
+                payload=event.payload,
+            )
+        except Exception:
+            pass
+
         verification_event = event.make_child(
             ControlLoopEventType.VERIFICATION_COMPLETED,
             aggregate_id=incident_id,
@@ -683,9 +971,52 @@ class ControlLoopWorker:
         )
         self._queue.enqueue(verification_event)
 
+        # M6 Phase 3: Schedule post-change prediction accuracy observation windows
+        try:
+            assessment_id = event.payload.get("assessment_id")
+            task_id = event.payload.get("task_id")
+            incident_id = event.payload.get("incident_id") or event.aggregate_id
+            action_id = event.payload.get("action_id")
+            if not assessment_id and task_id:
+                from jarvis.pre_change.repository import PostgresPreChangeRepository
+                pca_repo = PostgresPreChangeRepository()
+                assessments = pca_repo.list_assessments_by_task(event.tenant_id, task_id)
+                if assessments:
+                    assessment_id = assessments[0].assessment_id
+
+            if assessment_id:
+                lifecycle_svc = self._get_learning_lifecycle_service()
+                lifecycle_svc.schedule_observation(
+                    tenant_id=event.tenant_id,
+                    assessment_id=assessment_id,
+                    completed_at=event.timestamp,
+                    deployment_execution_succeeded=True,
+                    rollback_occurred=False,
+                    incident_id=incident_id,
+                    task_id=task_id,
+                    action_id=action_id,
+                )
+        except Exception as _m6_exc:
+            logger.warning("Could not schedule M6 post-change observation from EXECUTION_COMPLETED: %s", _m6_exc)
+
     def _handle_verification_completed(self, event: ControlLoopEvent) -> None:
         """Verification completed — observe recovery."""
         incident_id = event.payload.get("incident_id") or event.aggregate_id
+        try:
+            from jarvis.domain.memory import IncidentTimelineEventType
+            from jarvis.memory.timeline import get_timeline_service
+            get_timeline_service().record_event(
+                tenant_id=event.tenant_id,
+                incident_id=incident_id,
+                event_type=IncidentTimelineEventType.VERIFICATION_COMPLETED,
+                source="control_loop_worker",
+                correlation_id=event.correlation_id,
+                causation_id=event.causation_id,
+                payload=event.payload,
+            )
+        except Exception:
+            pass
+
         recovery_event = event.make_child(
             ControlLoopEventType.RECOVERY_OBSERVED,
             aggregate_id=incident_id,
@@ -748,14 +1079,45 @@ class ControlLoopWorker:
             self._queue.enqueue(failure_event)
 
     def _handle_success_feedback(self, event: ControlLoopEvent) -> None:
-        """Handle terminal success events — log and update health/incident feedback."""
+        """Handle terminal success events — log, record timeline, and finalize learning record."""
         incident_id = event.payload.get("incident_id") or event.aggregate_id
         logger.info(
             "SUCCESS feedback: %s for incident=%s tenant=%s",
             event.event_type, incident_id, event.tenant_id,
         )
-        # Feedback is complete — no further events needed in the happy path.
-        # Observability/health updates are handled by SelfHealingService.
+
+        # M4 Phase 2: On RECOVERY_SUCCEEDED, ensure learning record and timeline are recorded
+        if event.event_type == ControlLoopEventType.RECOVERY_SUCCEEDED:
+            try:
+                from jarvis.domain.memory import IncidentTimelineEventType
+                from jarvis.memory.learning import get_post_incident_learning_service
+                from jarvis.memory.timeline import get_timeline_service
+
+                timeline = get_timeline_service()
+                timeline.record_event(
+                    tenant_id=event.tenant_id,
+                    incident_id=incident_id,
+                    event_type=IncidentTimelineEventType.INCIDENT_RESOLVED,
+                    source="control_loop_worker",
+                    correlation_id=event.correlation_id,
+                    causation_id=event.causation_id,
+                    payload=event.payload,
+                )
+
+                learning_svc = get_post_incident_learning_service()
+                existing_learning = learning_svc.get_learning_record(tenant_id=event.tenant_id, incident_id=incident_id)
+                if not existing_learning:
+                    inc_repo = self._get_incident_repository()
+                    rca_repo = self._get_rca_repository()
+                    inc = inc_repo.get_by_id(tenant_id=event.tenant_id, incident_id=incident_id)
+                    if inc:
+                        latest_rca = rca_repo.get_latest_for_incident(tenant_id=event.tenant_id, incident_id=incident_id)
+                        learning_svc.finalize_learning_record(
+                            incident=inc,
+                            rca_analysis=latest_rca,
+                        )
+            except Exception as _learn_exc:
+                logger.warning("Could not finalize organizational memory on RECOVERY_SUCCEEDED: %s", _learn_exc)
 
     def _handle_failure_feedback(self, event: ControlLoopEvent) -> None:
         """Handle terminal failure events — log and check loop protection."""
@@ -773,8 +1135,488 @@ class ControlLoopWorker:
         """Loop protection triggered — escalation signal."""
         logger.warning(
             "LOOP_PROTECTION_TRIGGERED for incident=%s tenant=%s: %s",
-            event.aggregate_id, event.tenant_id, event.payload.get("reason", ""),
+            event.aggregate_id, event.payload.get("reason", ""),
+            event.tenant_id,
         )
+
+    # ------------------------------------------------------------------
+    # M4 Phase 3 — Health Intelligence handlers
+    # ------------------------------------------------------------------
+
+    def _handle_health_scan_requested(self, event: ControlLoopEvent) -> None:
+        """
+        Phase 3: On-demand health scan for a specific cluster.
+
+        Loads the HealthIntelligenceService and runs a scan using available
+        K8s state snapshots.  Critical findings are automatically enqueued
+        as HEALTH_FINDING_DETECTED / DRIFT_FINDING_DETECTED by the service.
+
+        The worker does NOT mutate infrastructure.  This is observation only.
+        """
+        payload = event.payload
+        cluster_id = payload.get("cluster_id", "minikube")
+        tenant_id = event.tenant_id
+
+        logger.info(
+            "HEALTH_SCAN_REQUESTED: cluster=%s tenant=%s event=%s",
+            cluster_id, tenant_id, event.event_id,
+        )
+
+        try:
+            from jarvis.health.service import HealthIntelligenceService, WorkloadSnapshot
+            svc = HealthIntelligenceService(queue=self._queue)
+
+            # Attempt to gather live workload state from the existing cluster
+            # health collector (read-only, no direct CLI/shell)
+            workload_snapshots: list[WorkloadSnapshot] = []
+            try:
+                from jarvis.api.dependencies import get_cluster_health_collector
+                collector = get_cluster_health_collector()
+                raw_health = collector.collect_health(
+                    cluster_id=cluster_id, tenant_id=tenant_id
+                )
+                if raw_health and hasattr(raw_health, "workload_states"):
+                    for ws in (raw_health.workload_states or []):
+                        workload_snapshots.append(
+                            WorkloadSnapshot(
+                                namespace=getattr(ws, "namespace", "default"),
+                                workload_name=getattr(ws, "name", "unknown"),
+                                workload_kind=getattr(ws, "kind", "Deployment"),
+                                desired_replicas=getattr(ws, "desired_replicas", 0),
+                                ready_replicas=getattr(ws, "ready_replicas", 0),
+                                available_replicas=getattr(ws, "available_replicas", 0),
+                                crash_loop_pods=getattr(ws, "crash_loop_pods", 0),
+                                oom_killed_pods=getattr(ws, "oom_killed_pods", 0),
+                                pending_pods=getattr(ws, "pending_pods", 0),
+                                total_restarts=getattr(ws, "total_restarts", 0),
+                            )
+                        )
+            except Exception as collect_exc:
+                logger.info(
+                    "Live workload state unavailable for scan (cluster=%s): %s — running with empty snapshot.",
+                    cluster_id, collect_exc,
+                )
+
+            result = svc.run_scan(
+                tenant_id=tenant_id,
+                cluster_id=cluster_id,
+                workload_snapshots=workload_snapshots,
+                emit_events=True,
+            )
+            logger.info(
+                "HEALTH_SCAN_REQUESTED complete: scan=%s findings=%d drift=%d status=%s",
+                result.scan_id,
+                len(result.health_findings),
+                len(result.drift_findings),
+                result.status,
+            )
+        except Exception as exc:
+            logger.error(
+                "HEALTH_SCAN_REQUESTED failed: cluster=%s tenant=%s: %s",
+                cluster_id, tenant_id, exc,
+            )
+            raise
+
+    def _handle_health_finding_detected(self, event: ControlLoopEvent) -> None:
+        """
+        Phase 3: A critical health finding was detected by the scanner.
+
+        Decision gate: should this finding be promoted to an Incident?
+
+        Promotion criteria (deterministic, not ML):
+        - severity is 'critical' or 'error'
+        - the workload is in a namespace that is within the correlation scope
+        - no existing open incident has the same fingerprint (deduplication)
+
+        If promoted → enqueue INCIDENT_CREATED to enter the existing pipeline.
+        INVARIANT: The worker never creates an incident without going through
+        CorrelationService.  Direct incident creation is forbidden here.
+        """
+        payload = event.payload
+        finding_id = payload.get("finding_id") or event.aggregate_id
+        severity = payload.get("severity", "")
+        tenant_id = event.tenant_id
+        fingerprint = payload.get("fingerprint", "")
+        workload_name = payload.get("workload_name") or "unknown"
+        namespace = payload.get("namespace") or "default"
+        cluster_id = payload.get("cluster_id", "minikube")
+        title = payload.get("title", f"Health finding {finding_id[:8]}")
+        kind = payload.get("kind", "unknown")
+
+        logger.info(
+            "HEALTH_FINDING_DETECTED: finding=%s kind=%s severity=%s tenant=%s",
+            finding_id, kind, severity, tenant_id,
+        )
+
+        if severity not in {"critical", "error"}:
+            # Informational/warning findings are recorded but not promoted
+            logger.debug(
+                "Health finding %s (severity=%s) is below incident threshold — no promotion.",
+                finding_id, severity,
+            )
+            return
+
+        # Synthesize an OperationalEvent so CorrelationService can correlate it
+        # using the existing pipeline (do not bypass correlation)
+        try:
+            from datetime import datetime, timezone
+
+            from jarvis.domain.observability import (
+                EventSeverity,
+                OperationalEvent,
+                OperationalEventType,
+            )
+            from jarvis.observability.service import ObservabilityService
+
+            sev_map = {"critical": EventSeverity.CRITICAL, "error": EventSeverity.ERROR}
+            op_event = OperationalEvent(
+                tenant_id=tenant_id,
+                timestamp=datetime.now(timezone.utc),
+                source="health_intelligence_scanner",
+                event_type=OperationalEventType.KUBERNETES_EVENT,
+                severity=sev_map.get(severity, EventSeverity.ERROR),
+                environment="production",
+                cluster_id=cluster_id,
+                namespace=namespace,
+                workload=workload_name,
+                message=title,
+                labels={"finding_id": finding_id, "kind": kind, "fingerprint": fingerprint},
+                attributes={"source": "health_intelligence", "finding_id": finding_id},
+            )
+            obs_svc = ObservabilityService()
+            obs_svc.ingest_event(op_event, tenant_id=tenant_id)
+
+            # Trigger correlation → if correlation produces an incident,
+            # the existing OPERATIONAL_EVENT_RECEIVED path will handle it
+            child = event.make_child(
+                ControlLoopEventType.OPERATIONAL_EVENT_RECEIVED,
+                aggregate_id=op_event.event_id,
+                payload={
+                    "operational_event_id": op_event.event_id,
+                    "source": "health_intelligence",
+                    "finding_id": finding_id,
+                },
+            )
+            self._queue.enqueue(child)
+            logger.info(
+                "Health finding %s promoted via OPERATIONAL_EVENT_RECEIVED (op_event=%s)",
+                finding_id, op_event.event_id,
+            )
+        except Exception as exc:
+            logger.warning(
+                "Could not promote health finding %s to incident pipeline: %s",
+                finding_id, exc,
+            )
+
+    def _handle_drift_finding_detected(self, event: ControlLoopEvent) -> None:
+        """
+        Phase 3: A critical drift finding was detected.
+
+        CRITICAL and HIGH severity drift findings are injected into the
+        OperationalEvent pipeline as KUBERNETES_EVENT so CorrelationService
+        can assess whether an incident should be opened.
+
+        INVARIANT: Drift findings never bypass the Incident → RCA → Remediation
+        pipeline.  The worker observes and routes; it does not remediate.
+        """
+        payload = event.payload
+        drift_id = payload.get("drift_id") or event.aggregate_id
+        severity = payload.get("severity", "")
+        tenant_id = event.tenant_id
+        cluster_id = payload.get("cluster_id", "minikube")
+        namespace = payload.get("namespace") or "default"
+        workload_name = payload.get("workload_name") or "unknown"
+        drift_kind = payload.get("drift_kind", "drift")
+        field_path = payload.get("field_path", "")
+        desired = payload.get("desired_value", "?")
+        observed = payload.get("observed_value", "?")
+
+        logger.info(
+            "DRIFT_FINDING_DETECTED: drift=%s kind=%s severity=%s tenant=%s",
+            drift_id, drift_kind, severity, tenant_id,
+        )
+
+        if severity not in {"critical", "high"}:
+            logger.debug(
+                "Drift finding %s (severity=%s) is below incident threshold.",
+                drift_id, severity,
+            )
+            return
+
+        try:
+            from datetime import datetime, timezone
+
+            from jarvis.domain.observability import (
+                EventSeverity,
+                OperationalEvent,
+                OperationalEventType,
+            )
+            from jarvis.observability.service import ObservabilityService
+
+            sev_map = {"critical": EventSeverity.CRITICAL, "high": EventSeverity.ERROR}
+            title = (
+                f"Drift detected: {drift_kind} in {namespace}/{workload_name} — "
+                f"{field_path}: desired={desired} observed={observed}"
+            )
+            op_event = OperationalEvent(
+                tenant_id=tenant_id,
+                timestamp=datetime.now(timezone.utc),
+                source="health_intelligence_drift_detector",
+                event_type=OperationalEventType.KUBERNETES_EVENT,
+                severity=sev_map.get(severity, EventSeverity.ERROR),
+                environment="production",
+                cluster_id=cluster_id,
+                namespace=namespace,
+                workload=workload_name,
+                message=title[:500],
+                labels={"drift_id": drift_id, "drift_kind": drift_kind},
+                attributes={"source": "drift_detection", "drift_id": drift_id},
+            )
+            obs_svc = ObservabilityService()
+            obs_svc.ingest_event(op_event, tenant_id=tenant_id)
+
+            child = event.make_child(
+                ControlLoopEventType.OPERATIONAL_EVENT_RECEIVED,
+                aggregate_id=op_event.event_id,
+                payload={
+                    "operational_event_id": op_event.event_id,
+                    "source": "drift_detection",
+                    "drift_id": drift_id,
+                },
+            )
+            self._queue.enqueue(child)
+            logger.info(
+                "Drift finding %s promoted via OPERATIONAL_EVENT_RECEIVED (op_event=%s)",
+                drift_id, op_event.event_id,
+            )
+        except Exception as exc:
+            logger.warning(
+                "Could not promote drift finding %s to incident pipeline: %s",
+                drift_id, exc,
+            )
+
+    # ------------------------------------------------------------------
+    # M6 Phase 3 — Post-Change Learning & Observation handler
+    # ------------------------------------------------------------------
+
+    def _handle_post_change_observation(self, event: ControlLoopEvent) -> None:
+        """
+        Capability M6 Phase 3: Post-change observation window evaluation.
+        Collects telemetry for the scheduled horizon, evaluates prediction accuracy,
+        and integrates verified findings into organizational memory.
+        """
+        payload = event.payload or {}
+        assessment_id = payload.get("assessment_id") or event.aggregate_id
+        horizon = payload.get("horizon")
+        tenant_id = event.tenant_id
+        deployment_succeeded = payload.get("deployment_execution_succeeded", True)
+        rollback_occurred = payload.get("rollback_occurred", False)
+        incident_id = payload.get("incident_id")
+        task_id = payload.get("task_id")
+        action_id = payload.get("action_id")
+
+        if not (assessment_id and horizon):
+            logger.warning(
+                "POST_CHANGE_OBSERVATION_SCHEDULED: Missing assessment_id or horizon in event=%s",
+                event.event_id,
+            )
+            return
+
+        lifecycle_svc = self._get_learning_lifecycle_service()
+        result = lifecycle_svc.process_horizon(
+            tenant_id=tenant_id,
+            assessment_id=assessment_id,
+            horizon=horizon,
+            deployment_execution_succeeded=deployment_succeeded,
+            rollback_occurred=rollback_occurred,
+            incident_id=incident_id,
+            task_id=task_id,
+            action_id=action_id,
+        )
+
+        evaluated_event = event.make_child(
+            ControlLoopEventType.POST_CHANGE_HORIZON_EVALUATED,
+            aggregate_id=assessment_id,
+            payload={
+                "assessment_id": assessment_id,
+                "horizon": horizon,
+                "verification_id": result.verification.verification_id,
+                "calibration_id": result.calibration.calibration_id,
+                "overall_accuracy_score": result.calibration.accuracy_score.overall_accuracy_score,
+                "accuracy_tier": result.calibration.accuracy_score.accuracy_tier.value,
+                "is_provisional": result.is_provisional,
+                "memory_integrated": result.memory_integrated,
+                "incident_id": incident_id,
+            },
+        )
+        self._queue.enqueue(evaluated_event)
+        logger.info(
+            "POST_CHANGE_HORIZON_EVALUATED: assessment=%s horizon=%s tier=%s score=%.2f provisional=%s",
+            assessment_id,
+            horizon,
+            result.calibration.accuracy_score.accuracy_tier.value,
+            result.calibration.accuracy_score.overall_accuracy_score,
+            result.is_provisional,
+        )
+
+    # ------------------------------------------------------------------
+    # M7 Phase 3 — Governed Progressive Delivery & Rollout Handlers
+    # ------------------------------------------------------------------
+
+    def _handle_canary_observation_scheduled(self, event: ControlLoopEvent) -> None:
+        """Capability M7 Phase 3: Rollout stage observation job."""
+        coordinator = self._get_canary_coordinator()
+        coordinator.process_observation_job(event)
+
+    def _handle_canary_stage_evaluated(self, event: ControlLoopEvent) -> None:
+        """
+        Capability M9 Phase 1: Governed autonomous stage advancement.
+
+        Processes a CANARY_STAGE_EVALUATED event when a rollout has satisfied
+        its stage observation dwell, sample sufficiency, and health metrics.
+
+        Invariants:
+        1. Tenant-isolated lookup.
+        2. Validates event payload (rollout_id, stage, decision).
+        3. Stale event rejection: drops event if rollout is terminal or not in ELIGIBLE_PROGRESSION.
+        4. Stage match check: drops event if stage in payload does not match rollout.current_stage.
+        5. Policy / Approval gate check: if advancing requires human supervision, transitions
+           to AWAITING_SUPERVISION instead of advancing.
+        6. Governed actuation: dispatches advance_stage via CanaryRolloutCoordinator,
+           which uses ExecutionController for live infrastructure mutations.
+           Never calls Kubernetes directly.
+        7. Fail-safe: logs warnings and persists outcomes on any violation.
+        """
+        payload = event.payload or {}
+        rollout_id = payload.get("rollout_id")
+        if not rollout_id:
+            logger.warning("CANARY_STAGE_EVALUATED event %s missing rollout_id", event.event_id)
+            return
+
+        coordinator = self._get_canary_coordinator()
+        rollout = coordinator._rollout_repo.get_rollout(rollout_id, tenant_id=event.tenant_id)
+        if rollout is None:
+            logger.warning(
+                "Rollout '%s' not found for tenant '%s' in event %s (dropping).",
+                rollout_id,
+                event.tenant_id,
+                event.event_id,
+            )
+            return
+
+        # 1. Stale / terminal event check
+        if rollout.current_state.is_terminal:
+            logger.info(
+                "Rollout '%s' is in terminal state '%s'. Dropping stale CANARY_STAGE_EVALUATED event.",
+                rollout.rollout_id,
+                rollout.current_state.value,
+            )
+            return
+
+        # 2. Eligibility check
+        from jarvis.domain.canary import RolloutState, StageDecision
+        if rollout.current_state != RolloutState.ELIGIBLE_PROGRESSION:
+            logger.info(
+                "Rollout '%s' is in state '%s' (not ELIGIBLE_PROGRESSION). Dropping event %s.",
+                rollout.rollout_id,
+                rollout.current_state.value,
+                event.event_id,
+            )
+            return
+
+        # 3. Stage consistency check
+        payload_stage = payload.get("stage")
+        if payload_stage and payload_stage != rollout.current_stage.value:
+            logger.info(
+                "CANARY_STAGE_EVALUATED stage '%s' does not match rollout current stage '%s'. Dropping stale event.",
+                payload_stage,
+                rollout.current_stage.value,
+            )
+            return
+
+        # 4. Decision consistency check
+        decision_val = payload.get("decision")
+        if decision_val and decision_val != StageDecision.SAFE_TO_PROGRESS.value:
+            logger.warning(
+                "CANARY_STAGE_EVALUATED decision '%s' is not SAFE_TO_PROGRESS. Cannot advance rollout '%s'.",
+                decision_val,
+                rollout.rollout_id,
+            )
+            return
+
+        if rollout.latest_decision != StageDecision.SAFE_TO_PROGRESS:
+            logger.warning(
+                "Rollout '%s' latest decision '%s' is not SAFE_TO_PROGRESS. Cannot advance.",
+                rollout.rollout_id,
+                rollout.latest_decision,
+            )
+            return
+
+        # 5. Policy & Human Supervision Check
+        from jarvis.canary.policy import RolloutPolicyConfig
+        policy = RolloutPolicyConfig.default_for_environment(
+            rollout.tenant_id,
+            rollout.environment,
+        )
+        next_stage = rollout.current_stage.next_stage()
+        if (
+            policy.require_human_approval_above_weight is not None
+            and next_stage is not None
+            and next_stage.target_weight >= policy.require_human_approval_above_weight
+        ):
+            logger.info(
+                "Stage progression for rollout '%s' to %s requires human supervision (>= %s%%).",
+                rollout.rollout_id,
+                next_stage.value,
+                policy.require_human_approval_above_weight,
+            )
+            rollout, trans = coordinator._state_machine.transition(
+                rollout,
+                RolloutState.AWAITING_SUPERVISION,
+                idempotency_key=f"supervise-worker-{rollout.rollout_id}-{next_stage.value}",
+                reason=(
+                    f"Stage progression to {next_stage.value} requires human supervision "
+                    f"(threshold: >= {policy.require_human_approval_above_weight}%)."
+                ),
+            )
+            coordinator._rollout_repo.save_rollout(rollout)
+            coordinator._rollout_repo.save_transition(trans)
+            return
+
+        # 6. Dwell time re-verification
+        now = datetime.now(timezone.utc)
+        stage_started = rollout.stage_started_at or rollout.created_at
+        elapsed_seconds = (now - stage_started).total_seconds()
+        if elapsed_seconds < rollout.observation_config.dwell_seconds:
+            logger.warning(
+                "Rollout '%s' dwell time not yet satisfied (%.1fs < %ds). Dropping advancement.",
+                rollout.rollout_id,
+                elapsed_seconds,
+                rollout.observation_config.dwell_seconds,
+            )
+            return
+
+        # 7. Governed stage advancement dispatch
+        operator_id = payload.get("operator_id")
+        try:
+            advanced = coordinator.advance_stage(rollout, operator_id=operator_id)
+            logger.info(
+                "Autonomous stage advancement completed for rollout '%s': stage=%s, state=%s",
+                rollout.rollout_id,
+                advanced.current_stage.value,
+                advanced.current_state.value,
+            )
+        except Exception as exc:
+            logger.error(
+                "Autonomous stage advancement failed for rollout '%s': %s",
+                rollout.rollout_id,
+                exc,
+            )
+
+    def _handle_canary_recovery_requested(self, event: ControlLoopEvent) -> None:
+        """Capability M7 Phase 3: Governed canary recovery job."""
+        coordinator = self._get_canary_coordinator()
+        coordinator.process_recovery_job(event)
 
 
 # ---------------------------------------------------------------------------
