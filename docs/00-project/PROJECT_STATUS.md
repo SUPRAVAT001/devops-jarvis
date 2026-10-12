@@ -1,10 +1,14 @@
 # DevOps Jarvis — Project Status & Engineering Ledger
 
-**Last Updated:** 2026-09-30  
+> [!NOTE]
+> **Historical Archive (Milestone 1 Ledger):** This document preserves the historical engineering ledger as of Milestone 1 completion (2026-09-30).  
+> For the current, authoritative, actively maintained project status covering all milestones through Milestone 9 Phase 3, see the root [PROJECT_STATUS.md](../../PROJECT_STATUS.md).
+
+**Last Updated:** 2026-09-30 (Archived)  
 **Release:** Milestone 1 (M1) Hardened Control Plane  
-**Status:** GREEN FLAG — Production Ready Foundation  
+**Status:** GREEN FLAG — Production Ready Foundation (M1 Historical Baseline)  
 **Git Branch:** `main`  
-**Test Suite:** 285/285 Passed (100% pass rate)
+**Test Suite:** 285/285 Passed (Historical M1 baseline)  
 
 ---
 

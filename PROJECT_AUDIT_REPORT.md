@@ -1,9 +1,13 @@
 # DevOps Jarvis — Project Audit Report
 
-**Audit Date:** 2026-09-28
-**Auditor:** Antigravity IDE (evidence-based review)
-**Purpose:** Trustworthy checkpoint for safe project continuation
-**Methodology:** All claims verified against actual source code, Git history, migrations, and live test execution.
+> [!NOTE]
+> **Historical Archive (Post-M1 Audit Checkpoint):** This document records the repository audit conducted on 2026-09-28 following Milestone 1.  
+> For the current project status, see [PROJECT_STATUS.md](file:///home/sdash/devops-jarvis/PROJECT_STATUS.md). For current architecture and progressive delivery autonomy, see [docs/01-architecture/M9-PROGRESSIVE-DELIVERY-AUTONOMY.md](file:///home/sdash/devops-jarvis/docs/01-architecture/M9-PROGRESSIVE-DELIVERY-AUTONOMY.md).
+
+**Audit Date:** 2026-09-28 (Archived Milestone 1 Checkpoint)  
+**Auditor:** Antigravity IDE (evidence-based review)  
+**Purpose:** Trustworthy checkpoint for safe project continuation  
+**Methodology:** All claims verified against actual source code, Git history, migrations, and live test execution.  
 
 ---
 
