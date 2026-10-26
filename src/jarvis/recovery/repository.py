@@ -7,7 +7,7 @@ RecoveryObservation records.
 
 from datetime import datetime, timezone
 from typing import Any
-from sqlalchemy import select
+from sqlalchemy import case, select
 
 from jarvis.db.models import RecoveryObservationModel
 from jarvis.db.session import SessionLocal
@@ -191,18 +191,123 @@ class PostgresRecoveryRepository:
         self,
         *,
         tenant_id: str | None = None,
+        limit: int | None = None,
+        current_time: datetime | None = None,
     ) -> list[RecoveryObservation]:
-        """List all currently active observation cycles across incidents."""
-        active_statuses = [RecoveryStatus.OBSERVING.value, RecoveryStatus.RECOVERING.value]
+        """List all currently active observation cycles across incidents, fairly ordered."""
+        active_statuses = [
+            RecoveryStatus.OBSERVING.value,
+            RecoveryStatus.RECOVERING.value,
+            RecoveryStatus.INSUFFICIENT_EVIDENCE.value,
+        ]
+        now = current_time or datetime.now(timezone.utc)
+        if now.tzinfo is None:
+            now = now.replace(tzinfo=timezone.utc)
         with SessionLocal() as session:
             stmt = select(RecoveryObservationModel).where(
                 RecoveryObservationModel.status.in_(active_statuses)
+            ).order_by(
+                case((RecoveryObservationModel.deadline <= now, 0), else_=1),
+                RecoveryObservationModel.last_evaluated_at.asc().nulls_first(),
+                RecoveryObservationModel.deadline.asc(),
             )
             if tenant_id:
                 stmt = stmt.where(RecoveryObservationModel.tenant_id == tenant_id)
+            if limit is not None:
+                stmt = stmt.limit(limit)
 
             models = session.execute(stmt).scalars().all()
             return [self._to_domain(m) for m in models]
+
+    def list_due(
+        self,
+        *,
+        tenant_id: str | None = None,
+        current_time: datetime | None = None,
+        limit: int | None = None,
+    ) -> list[RecoveryObservation]:
+        """List active observation cycles whose deadline has elapsed, fairly ordered."""
+        active_statuses = [
+            RecoveryStatus.OBSERVING.value,
+            RecoveryStatus.RECOVERING.value,
+            RecoveryStatus.INSUFFICIENT_EVIDENCE.value,
+        ]
+        now = current_time or datetime.now(timezone.utc)
+        if now.tzinfo is None:
+            now = now.replace(tzinfo=timezone.utc)
+        with SessionLocal() as session:
+            stmt = select(RecoveryObservationModel).where(
+                RecoveryObservationModel.status.in_(active_statuses),
+                RecoveryObservationModel.deadline <= now,
+            ).order_by(
+                RecoveryObservationModel.last_evaluated_at.asc().nulls_first(),
+                RecoveryObservationModel.deadline.asc(),
+            )
+            if tenant_id:
+                stmt = stmt.where(RecoveryObservationModel.tenant_id == tenant_id)
+            if limit is not None:
+                stmt = stmt.limit(limit)
+
+            models = session.execute(stmt).scalars().all()
+            return [self._to_domain(m) for m in models]
+
+    def record_evaluation_attempt(
+        self,
+        observation_id: str,
+        *,
+        tenant_id: str,
+        evaluated_at: datetime | None = None,
+        summary: str | None = None,
+        next_eval_not_before: datetime | None = None,
+        evaluator_failure_count: int | None = None,
+    ) -> RecoveryObservation | None:
+        """Atomically record an evaluation attempt timestamp without changing status.
+
+        Args:
+            observation_id: The observation to update.
+            tenant_id: Tenant scope for row-level isolation.
+            evaluated_at: Timestamp of the evaluation (defaults to now).
+            summary: Optional human-readable summary to persist.
+            next_eval_not_before: When provided, sets ``last_evaluated_at`` to
+                this future timestamp instead of ``evaluated_at``. This causes
+                the fair scheduler (order by ``last_evaluated_at ASC``) to
+                naturally defer the observation until the backoff window elapses.
+                Must be >= ``evaluated_at`` (or now) to be meaningful.
+            evaluator_failure_count: When provided, stores the updated failure
+                count into ``metadata["evaluator_failure_count"]`` without
+                overwriting other metadata keys.
+        """
+        with SessionLocal() as session:
+            model = session.query(RecoveryObservationModel).filter(
+                RecoveryObservationModel.observation_id == observation_id,
+                RecoveryObservationModel.tenant_id == tenant_id,
+            ).with_for_update().first()
+
+            if not model:
+                return None
+
+            now = evaluated_at or datetime.now(timezone.utc)
+            if now.tzinfo is None:
+                now = now.replace(tzinfo=timezone.utc)
+
+            # Use backoff target time if provided; otherwise record actual time
+            scheduler_ts = next_eval_not_before if next_eval_not_before is not None else now
+            if scheduler_ts.tzinfo is None:
+                scheduler_ts = scheduler_ts.replace(tzinfo=timezone.utc)
+
+            model.last_evaluated_at = scheduler_ts
+            model.updated_at = now
+            if summary is not None:
+                model.evaluation_summary = summary
+
+            # Persist updated failure count in existing metadata JSONB column
+            if evaluator_failure_count is not None:
+                meta = dict(model.metadata_json or {})
+                meta["evaluator_failure_count"] = evaluator_failure_count
+                model.metadata_json = meta
+
+            session.commit()
+            return self._to_domain(model)
 
     def update_evaluation(
         self,

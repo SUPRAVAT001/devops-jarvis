@@ -23,6 +23,14 @@ import time
 from typing import Any
 from uuid import uuid4
 
+from jarvis.recovery.backoff import (
+    FAILURE_COUNT_KEY,
+    compute_next_eval_not_before,
+    get_failure_count,
+    increment_failure_count,
+    reset_failure_count,
+)
+
 from sqlalchemy.exc import DBAPIError, OperationalError
 
 from jarvis.control_loop.events import (
@@ -36,6 +44,10 @@ from jarvis.control_loop.queue import OperationalWorkQueue, PostgresOperationalW
 from jarvis.domain.actions import ActionType
 from jarvis.domain.canary import (
     CanaryRollout,
+    MultiClusterCanaryAggregate,
+    MultiClusterCanaryPlan,
+    MultiClusterProgressionStrategy,
+    MultiClusterRolloutState,
     RolloutStage,
     RolloutState,
     RolloutStateTransition,
@@ -78,26 +90,45 @@ class WorkflowReconciliationService:
         queue: OperationalWorkQueue | None = None,
         canary_repo: Any | None = None,
         canary_coordinator: Any | None = None,
+        multi_cluster_coordinator: Any | None = None,
         task_repo: Any | None = None,
         task_state_machine: Any | None = None,
         execution_controller: Any | None = None,
         cluster_repo: Any | None = None,
         executor: Any | None = None,
+        recovery_repo: Any | None = None,
+        self_healing_service: Any | None = None,
+        approval_service: Any | None = None,
         metrics_registry: ControlLoopMetrics | None = None,
     ) -> None:
         self._idempotency_store_injected = idempotency_store
         self._queue_injected = queue
         self._canary_repo_injected = canary_repo
         self._canary_coordinator_injected = canary_coordinator
+        self._multi_cluster_coordinator_injected = multi_cluster_coordinator
         self._task_repo_injected = task_repo
         self._task_state_machine_injected = task_state_machine
         self._execution_controller_injected = execution_controller
         self._cluster_repo_injected = cluster_repo
         self._executor_injected = executor
+        self._recovery_repo_injected = recovery_repo
+        self._self_healing_service_injected = self_healing_service
+        self._approval_service_injected = approval_service
         self._metrics = metrics_registry or global_metrics
 
     # -----------------------------------------------------------------------
     # Lazy dependency accessors
+    # -----------------------------------------------------------------------
+
+    @property
+    def _approval_service(self) -> Any:
+        if self._approval_service_injected is None:
+            try:
+                from jarvis.api.dependencies import get_approval_service
+                self._approval_service_injected = get_approval_service()
+            except Exception:
+                pass
+        return self._approval_service_injected
     # -----------------------------------------------------------------------
 
     @property
@@ -135,8 +166,28 @@ class WorkflowReconciliationService:
                 self._canary_coordinator_injected = CanaryRolloutCoordinator(
                     queue=self._queue,
                     rollout_repo=self._canary_repo,
+                    execution_controller=self._execution_controller,
+                    task_state_machine=self._task_state_machine,
                 )
         return self._canary_coordinator_injected
+
+    @property
+    def _multi_cluster_coordinator(self) -> Any:
+        if self._multi_cluster_coordinator_injected is None:
+            try:
+                from jarvis.api.dependencies import get_multi_cluster_canary_coordinator
+
+                self._multi_cluster_coordinator_injected = (
+                    get_multi_cluster_canary_coordinator()
+                )
+            except Exception:
+                from jarvis.canary.multi_cluster import MultiClusterCanaryCoordinator
+
+                self._multi_cluster_coordinator_injected = MultiClusterCanaryCoordinator(
+                    coordinator=self._canary_coordinator,
+                    rollout_repo=self._canary_repo,
+                )
+        return self._multi_cluster_coordinator_injected
 
     @property
     def _task_repo(self) -> Any:
@@ -194,6 +245,28 @@ class WorkflowReconciliationService:
             return get_kubernetes_executor()
         except Exception:
             return None
+
+    @property
+    def _recovery_repo(self) -> Any:
+        if self._recovery_repo_injected is None:
+            try:
+                from jarvis.recovery.repository import PostgresRecoveryRepository
+
+                self._recovery_repo_injected = PostgresRecoveryRepository()
+            except Exception:
+                self._recovery_repo_injected = None
+        return self._recovery_repo_injected
+
+    @property
+    def _self_healing_service(self) -> Any:
+        if self._self_healing_service_injected is None:
+            try:
+                from jarvis.api.dependencies import get_self_healing_service
+
+                self._self_healing_service_injected = get_self_healing_service()
+            except Exception:
+                self._self_healing_service_injected = None
+        return self._self_healing_service_injected
 
     # -----------------------------------------------------------------------
     # Main Reconciliation Cycles (Workstreams B & C)
@@ -325,6 +398,28 @@ class WorkflowReconciliationService:
                 )
                 failures += 1
 
+            # 3b. Reconcile active multi-cluster canary rollouts
+            try:
+                mc_records = self.reconcile_multi_cluster_rollouts(
+                    tenant_id=tenant_id, limit=batch_size
+                )
+                records.extend(mc_records)
+            except (DBAPIError, OperationalError) as db_exc:
+                self._metrics.record_database_failure()
+                logger.warning(
+                    "Database error during %s multi-cluster rollout reconciliation: %s",
+                    cycle_name,
+                    db_exc,
+                )
+                failures += 1
+            except Exception as exc:
+                logger.error(
+                    "Unexpected error during %s multi-cluster rollout reconciliation: %s",
+                    cycle_name,
+                    exc,
+                )
+                failures += 1
+
             # 4. Reconcile recoverable tasks
             try:
                 task_records = self.reconcile_tasks(
@@ -342,6 +437,28 @@ class WorkflowReconciliationService:
             except Exception as exc:
                 logger.error(
                     "Unexpected error during %s task reconciliation: %s",
+                    cycle_name,
+                    exc,
+                )
+                failures += 1
+
+            # 5. Reconcile active recovery observations (Workstream G)
+            try:
+                obs_records = self.reconcile_observations(
+                    tenant_id=tenant_id, limit=batch_size
+                )
+                records.extend(obs_records)
+            except (DBAPIError, OperationalError) as db_exc:
+                self._metrics.record_database_failure()
+                logger.warning(
+                    "Database error during %s recovery observation reconciliation: %s",
+                    cycle_name,
+                    db_exc,
+                )
+                failures += 1
+            except Exception as exc:
+                logger.error(
+                    "Unexpected error during %s recovery observation reconciliation: %s",
                     cycle_name,
                     exc,
                 )
@@ -458,6 +575,11 @@ class WorkflowReconciliationService:
         if hasattr(store, "find_active_leases"):
             active_leases = store.find_active_leases(tenant_id=tenant_id, limit=limit)
             for active in active_leases:
+                if (
+                    getattr(active, "action_type", None) == "multi_cluster_reconciliation"
+                    or active.idempotency_key.startswith("mc-plan-recon-")
+                ):
+                    continue
                 # Active leases remain with their current worker
                 records.append(
                     ReconciliationRecord(
@@ -481,6 +603,11 @@ class WorkflowReconciliationService:
         # 2. Check expired leases
         expired_leases = store.find_expired_leases(tenant_id=tenant_id, limit=limit)
         for lease in expired_leases:
+            if (
+                getattr(lease, "action_type", None) == "multi_cluster_reconciliation"
+                or lease.idempotency_key.startswith("mc-plan-recon-")
+            ):
+                continue
             rec = self.reconcile_lease(lease)
             records.append(rec)
 
@@ -755,6 +882,24 @@ class WorkflowReconciliationService:
 
         # 3. Eligible progression: verify active stage progression job
         if current_state == RolloutState.ELIGIBLE_PROGRESSION:
+            # If child rollout is part of a coordinated multi-cluster rollout, defer to multi-cluster lockstep supervisor
+            if rollout.metadata.get("strategy") == "coordinated":
+                return ReconciliationRecord(
+                    candidate_id=candidate_id,
+                    candidate_type=ReconciliationCandidateType.CANARY_ROLLOUT,
+                    tenant_id=tenant_id,
+                    outcome=ReconciliationOutcome.WAIT_FOR_LEASE_EXPIRY,
+                    action_taken=(
+                        "Coordinated multi-cluster child rollout awaiting lockstep synchronization across clusters"
+                    ),
+                    details={
+                        "stage": rollout.current_stage.value,
+                        "state": current_state.value,
+                        "multi_cluster_plan_id": rollout.metadata.get("multi_cluster_plan_id"),
+                        "cluster": getattr(rollout, "cluster", None),
+                    },
+                )
+
             has_active = self._queue.has_active_event_for_aggregate(
                 rollout.rollout_id,
                 tenant_id=rollout.tenant_id,
@@ -838,23 +983,45 @@ class WorkflowReconciliationService:
                     from jarvis.domain.actions import PromoteCanaryAction
 
                     action = PromoteCanaryAction(
-                        task_id=rollout.task_id,
+                        action_id=f"act-prom-{uuid4().hex[:8]}",
+                        task_id=rollout.task_id or f"tsk-{uuid4().hex[:8]}",
+                        idempotency_key=f"prom-rec-{rollout.rollout_id}",
+                        cluster=getattr(rollout, "cluster", "minikube"),
+                        namespace=getattr(rollout, "namespace", "default"),
                         workload_name=rollout.workload_name,
-                        namespace="jarvis-test",
-                        image_repository=rollout.target_image.split(":")[0],
-                        image_tag=(
+                        canary_workload_name=getattr(rollout, "canary_workload_name", f"{rollout.workload_name}-canary"),
+                        target_image_repository=rollout.target_image.split(":")[0],
+                        target_image_tag=(
                             rollout.target_image.split(":")[1]
                             if ":" in rollout.target_image
                             else "latest"
                         ),
-                        replicas=1,
                         tenant_id=rollout.tenant_id,
+                        requested_by=uuid4(),
                     )
                     res = executor.inspect_action_state(action)
                     if res is not None and res.status == ExecutionStatus.SUCCEEDED:
                         # Cluster already promoted! Update rollout state
                         rollout.current_state = RolloutState.COMPLETED
-                        self._canary_repo.update_rollout(rollout)
+                        if hasattr(self._canary_repo, "update_rollout"):
+                            self._canary_repo.update_rollout(rollout)
+                        elif hasattr(self._canary_repo, "save_rollout"):
+                            self._canary_repo.save_rollout(rollout)
+
+                        # Synchronize associated task lifecycle
+                        if rollout.task_id and self._task_state_machine is not None:
+                            try:
+                                task = self._task_state_machine.get_task(rollout.task_id, tenant_id=rollout.tenant_id)
+                                if task and task.state == TaskState.VERIFYING:
+                                    self._task_state_machine.transition(
+                                        rollout.task_id,
+                                        TaskState.SUCCESS,
+                                        tenant_id=rollout.tenant_id,
+                                        reason="Canary promotion verified via cluster reconciliation",
+                                    )
+                            except Exception as task_err:
+                                logger.warning("Could not update task %s to SUCCESS on reconciliation: %s", rollout.task_id, task_err)
+
                         return ReconciliationRecord(
                             candidate_id=candidate_id,
                             candidate_type=ReconciliationCandidateType.CANARY_ROLLOUT,
@@ -882,23 +1049,46 @@ class WorkflowReconciliationService:
                 try:
                     from jarvis.domain.actions import AbortCanaryAction
 
-                    baseline_img = getattr(rollout, "stable_image", None) or getattr(rollout, "baseline_image", "nginx:latest")
                     action = AbortCanaryAction(
-                        task_id=rollout.task_id,
+                        action_id=f"act-abort-{uuid4().hex[:8]}",
+                        task_id=rollout.task_id or f"tsk-{uuid4().hex[:8]}",
+                        idempotency_key=f"abort-rec-{rollout.rollout_id}",
+                        cluster=getattr(rollout, "cluster", "minikube"),
+                        namespace=getattr(rollout, "namespace", "default"),
                         workload_name=rollout.workload_name,
-                        namespace="jarvis-test",
-                        baseline_image_repository=baseline_img.split(":")[0],
-                        baseline_image_tag=(
-                            baseline_img.split(":")[1]
-                            if ":" in baseline_img
-                            else "latest"
-                        ),
+                        canary_workload_name=getattr(rollout, "canary_workload_name", f"{rollout.workload_name}-canary"),
+                        reason="Reconciliation cluster inspection",
                         tenant_id=rollout.tenant_id,
+                        requested_by=uuid4(),
                     )
                     res = executor.inspect_action_state(action)
                     if res is not None and res.status == ExecutionStatus.SUCCEEDED:
                         rollout.current_state = RolloutState.ABORTED
-                        self._canary_repo.update_rollout(rollout)
+                        if hasattr(self._canary_repo, "update_rollout"):
+                            self._canary_repo.update_rollout(rollout)
+                        elif hasattr(self._canary_repo, "save_rollout"):
+                            self._canary_repo.save_rollout(rollout)
+
+                        # Synchronize associated task lifecycle
+                        if rollout.task_id and self._task_state_machine is not None:
+                            try:
+                                task = self._task_state_machine.get_task(rollout.task_id, tenant_id=rollout.tenant_id)
+                                if task and task.state == TaskState.VERIFYING:
+                                    self._task_state_machine.transition(
+                                        rollout.task_id,
+                                        TaskState.ROLLING_BACK,
+                                        tenant_id=rollout.tenant_id,
+                                        reason="Canary abort verified via cluster reconciliation",
+                                    )
+                                    self._task_state_machine.transition(
+                                        rollout.task_id,
+                                        TaskState.ROLLED_BACK,
+                                        tenant_id=rollout.tenant_id,
+                                        reason="Canary teardown verified via cluster reconciliation",
+                                    )
+                            except Exception as task_err:
+                                logger.warning("Could not update task %s to ROLLED_BACK on reconciliation: %s", rollout.task_id, task_err)
+
                         return ReconciliationRecord(
                             candidate_id=candidate_id,
                             candidate_type=ReconciliationCandidateType.CANARY_ROLLOUT,
@@ -928,6 +1118,730 @@ class WorkflowReconciliationService:
             action_taken=f"Preserved non-terminal rollout state {current_state.value}",
             details={"state": current_state.value},
         )
+
+    # -----------------------------------------------------------------------
+    # 2b. Multi-Cluster Canary Rollout Reconciliation
+    # -----------------------------------------------------------------------
+
+    def reconcile_multi_cluster_rollouts(
+        self,
+        *,
+        tenant_id: str | None = None,
+        limit: int = 50,
+    ) -> list[ReconciliationRecord]:
+        """
+        Inspect and reconcile active multi-cluster canary rollouts.
+
+        Discovers active (non-terminal) multi-cluster plans, reconstructs
+        aggregate state from persistent child rollouts, and advances sequential
+        or coordinated progression workflows safely.
+        """
+        records: list[ReconciliationRecord] = []
+        coord = self._multi_cluster_coordinator
+        if coord is None or not hasattr(coord, "discover_active_plans"):
+            return records
+
+        try:
+            active_plans = coord.discover_active_plans(tenant_id=tenant_id)
+        except (DBAPIError, OperationalError) as db_exc:
+            self._metrics.record_database_failure()
+            logger.warning("Database error discovering active multi-cluster plans: %s", db_exc)
+            raise
+        except Exception as exc:
+            logger.error("Unexpected error discovering active multi-cluster plans: %s", exc)
+            return records
+
+        for plan_id, plan_tenant_id in active_plans[:limit]:
+            try:
+                rec = self.reconcile_multi_cluster_rollout(plan_id, plan_tenant_id)
+                records.append(rec)
+            except Exception as e:
+                logger.error("Error reconciling multi-cluster rollout '%s': %s", plan_id, e)
+                records.append(
+                    ReconciliationRecord(
+                        candidate_id=plan_id,
+                        candidate_type=ReconciliationCandidateType.MULTI_CLUSTER_ROLLOUT,
+                        tenant_id=plan_tenant_id,
+                        outcome=ReconciliationOutcome.FAILED_INTERVENTION_REQUIRED,
+                        action_taken=f"Reconciliation error: {e}",
+                        details={"plan_id": plan_id, "error": str(e)},
+                    )
+                )
+
+        return records
+
+    def reconcile_multi_cluster_rollout(
+        self,
+        plan_id: str,
+        tenant_id: str,
+    ) -> ReconciliationRecord:
+        """
+        Reconcile an individual multi-cluster canary rollout aggregate.
+
+        Handles:
+        1. Tenant-isolated lookup / aggregate reconstruction from persistent child rollouts.
+        2. Terminal state guard (ALREADY_COMPLETED).
+        3. Sequential progression:
+           - Dwell observation respected (WAIT_FOR_LEASE_EXPIRY).
+           - Active cluster failure -> halt progression, PARTIAL_FAILURE_ABORTED (FAILED_INTERVENTION_REQUIRED).
+           - Active cluster completion -> launch next wave (RESUME_SAFE).
+           - Active cluster eligible -> advance stage (RESUME_SAFE).
+        4. Coordinated progression:
+           - Dwell observation respected (WAIT_FOR_LEASE_EXPIRY).
+           - Any cluster failure -> coordinated abort/recovery across all active peers (FAILED_INTERVENTION_REQUIRED).
+           - All clusters eligible -> advance in lockstep (RESUME_SAFE).
+           - All clusters completed -> ALREADY_COMPLETED.
+        5. Fail-safe on database/transient exceptions without false declarations of success.
+        """
+        coord = self._multi_cluster_coordinator
+        if coord is None:
+            return ReconciliationRecord(
+                candidate_id=plan_id,
+                candidate_type=ReconciliationCandidateType.MULTI_CLUSTER_ROLLOUT,
+                tenant_id=tenant_id,
+                outcome=ReconciliationOutcome.FAILED_INTERVENTION_REQUIRED,
+                action_taken="MultiClusterCanaryCoordinator not configured",
+            )
+
+        try:
+            # 1. Tenant-safe lookup or reconstruction
+            aggregate = coord.get_multi_cluster_rollout(plan_id, tenant_id)
+            if aggregate is None:
+                return ReconciliationRecord(
+                    candidate_id=plan_id,
+                    candidate_type=ReconciliationCandidateType.MULTI_CLUSTER_ROLLOUT,
+                    tenant_id=tenant_id,
+                    outcome=ReconciliationOutcome.FAILED_INTERVENTION_REQUIRED,
+                    action_taken="Multi-cluster plan not found or tenant isolation denied access",
+                    details={"plan_id": plan_id},
+                )
+
+            # 2. Terminal state guard
+            if aggregate.state in (
+                MultiClusterRolloutState.COMPLETED,
+                MultiClusterRolloutState.ABORTED,
+                MultiClusterRolloutState.PARTIAL_FAILURE_ABORTED,
+                MultiClusterRolloutState.FAILED,
+            ):
+                return ReconciliationRecord(
+                    candidate_id=plan_id,
+                    candidate_type=ReconciliationCandidateType.MULTI_CLUSTER_ROLLOUT,
+                    tenant_id=tenant_id,
+                    outcome=ReconciliationOutcome.ALREADY_COMPLETED,
+                    action_taken=f"Multi-cluster rollout is in terminal state '{aggregate.state.value}'",
+                    details={
+                        "plan_id": plan_id,
+                        "state": aggregate.state.value,
+                        "strategy": aggregate.strategy.value,
+                    },
+                )
+
+            # 2c. Distributed Lease: Acquire plan-scoped, tenant-safe execution lease
+            # to serialize reconciliation across concurrent worker processes.
+            lease_key = f"mc-plan-recon-{plan_id}"
+            owner_id = f"reconciler-{uuid4().hex[:8]}"
+            store = self._idempotency_store
+            has_lease = store is not None and hasattr(store, "acquire_lease")
+            fencing_token: int | None = None
+            lease_acquired = False
+
+            if has_lease:
+                try:
+                    lease_res = store.acquire_lease(
+                        lease_key,
+                        tenant_id=tenant_id,
+                        owner_id=owner_id,
+                        ttl_seconds=60,
+                        action_type="multi_cluster_reconciliation",
+                        task_id=plan_id,
+                    )
+                except (DBAPIError, OperationalError):
+                    raise
+                except Exception as lease_err:
+                    logger.warning("Failed to acquire lease for multi-cluster plan %s: %s", plan_id, lease_err)
+                    return ReconciliationRecord(
+                        candidate_id=plan_id,
+                        candidate_type=ReconciliationCandidateType.MULTI_CLUSTER_ROLLOUT,
+                        tenant_id=tenant_id,
+                        outcome=ReconciliationOutcome.FAILED_INTERVENTION_REQUIRED,
+                        action_taken=f"Failed to acquire reconciliation lease: {lease_err}",
+                        details={"plan_id": plan_id, "error": str(lease_err)},
+                    )
+
+                if isinstance(lease_res, LeaseAcquisitionResult):
+                    if lease_res.status == LeaseAcquisitionStatus.CONFLICT_IN_PROGRESS:
+                        return ReconciliationRecord(
+                            candidate_id=plan_id,
+                            candidate_type=ReconciliationCandidateType.MULTI_CLUSTER_ROLLOUT,
+                            tenant_id=tenant_id,
+                            outcome=ReconciliationOutcome.WAIT_FOR_LEASE_EXPIRY,
+                            action_taken="Multi-cluster rollout reconciliation lease currently held by another active worker; deferred",
+                            details={
+                                "plan_id": plan_id,
+                                "owner_id": getattr(lease_res.lease, "owner_id", None),
+                                "fencing_token": lease_res.fencing_token,
+                            },
+                        )
+                    if lease_res.status == LeaseAcquisitionStatus.ALREADY_COMPLETED:
+                        return ReconciliationRecord(
+                            candidate_id=plan_id,
+                            candidate_type=ReconciliationCandidateType.MULTI_CLUSTER_ROLLOUT,
+                            tenant_id=tenant_id,
+                            outcome=ReconciliationOutcome.ALREADY_COMPLETED,
+                            action_taken=f"Multi-cluster rollout is in terminal state '{aggregate.state.value}'",
+                            details={"plan_id": plan_id},
+                        )
+                    if lease_res.status == LeaseAcquisitionStatus.ACQUIRED:
+                        fencing_token = lease_res.fencing_token or 1
+                        lease_acquired = True
+
+            try:
+                # 2b. Aggregate approval gate guard: never actuate while awaiting human approval
+                if aggregate.state == MultiClusterRolloutState.AWAITING_APPROVAL:
+                    approval_svc = self._approval_service
+                    if approval_svc is not None and aggregate.approval_id:
+                        try:
+                            from jarvis.domain.approval import ApprovalStatus
+                            appr = approval_svc.get(aggregate.approval_id, tenant_id=tenant_id)
+                            if appr.status == ApprovalStatus.APPROVED:
+                                if has_lease and lease_acquired and not self._is_reconciliation_lease_valid(
+                                    lease_key, tenant_id=tenant_id, owner_id=owner_id, fencing_token=fencing_token
+                                ):
+                                    return ReconciliationRecord(
+                                        candidate_id=plan_id,
+                                        candidate_type=ReconciliationCandidateType.MULTI_CLUSTER_ROLLOUT,
+                                        tenant_id=tenant_id,
+                                        outcome=ReconciliationOutcome.WAIT_FOR_LEASE_EXPIRY,
+                                        action_taken="Reconciliation lease expired or superseded by another worker; aborted mutation to protect consistency",
+                                        details={"plan_id": plan_id, "owner_id": owner_id, "fencing_token": fencing_token},
+                                    )
+                                coord.approve_multi_cluster_rollout(
+                                    plan_id=plan_id,
+                                    approver_id="system-reconciler",
+                                    tenant_id=tenant_id,
+                                    comment="Resuming approved multi-cluster rollout via background reconciliation",
+                                )
+                                return ReconciliationRecord(
+                                    candidate_id=plan_id,
+                                    candidate_type=ReconciliationCandidateType.MULTI_CLUSTER_ROLLOUT,
+                                    tenant_id=tenant_id,
+                                    outcome=ReconciliationOutcome.RESUME_SAFE,
+                                    action_taken="Multi-cluster plan approved; resumed rollout progression",
+                                    details={"plan_id": plan_id, "approval_id": aggregate.approval_id},
+                                )
+                            elif appr.status == ApprovalStatus.REJECTED:
+                                if has_lease and lease_acquired and not self._is_reconciliation_lease_valid(
+                                    lease_key, tenant_id=tenant_id, owner_id=owner_id, fencing_token=fencing_token
+                                ):
+                                    return ReconciliationRecord(
+                                        candidate_id=plan_id,
+                                        candidate_type=ReconciliationCandidateType.MULTI_CLUSTER_ROLLOUT,
+                                        tenant_id=tenant_id,
+                                        outcome=ReconciliationOutcome.WAIT_FOR_LEASE_EXPIRY,
+                                        action_taken="Reconciliation lease expired or superseded by another worker; aborted mutation to protect consistency",
+                                        details={"plan_id": plan_id, "owner_id": owner_id, "fencing_token": fencing_token},
+                                    )
+                                coord.reject_multi_cluster_rollout(
+                                    plan_id=plan_id,
+                                    approver_id="system-reconciler",
+                                    tenant_id=tenant_id,
+                                    comment="Reconciliation detected rejected human approval",
+                                )
+                                if has_lease and lease_acquired and fencing_token is not None:
+                                    try:
+                                        store.commit_result(
+                                            lease_key,
+                                            ExecutionResult(
+                                                task_id=plan_id,
+                                                action_id=f"mc-plan-{plan_id}",
+                                                status=ExecutionStatus.FAILED,
+                                                message="Multi-cluster plan approval rejected",
+                                            ),
+                                            tenant_id=tenant_id,
+                                            owner_id=owner_id,
+                                            fencing_token=fencing_token,
+                                        )
+                                        lease_acquired = False
+                                    except Exception:
+                                        pass
+                                return ReconciliationRecord(
+                                    candidate_id=plan_id,
+                                    candidate_type=ReconciliationCandidateType.MULTI_CLUSTER_ROLLOUT,
+                                    tenant_id=tenant_id,
+                                    outcome=ReconciliationOutcome.FAILED_INTERVENTION_REQUIRED,
+                                    action_taken="Multi-cluster plan approval was rejected; halted progression",
+                                    details={"plan_id": plan_id, "approval_id": aggregate.approval_id},
+                                )
+                            elif appr.status == ApprovalStatus.EXPIRED:
+                                aggregate.state = MultiClusterRolloutState.FAILED
+                                aggregate.failure_reason = "Approval request expired"
+                                if has_lease and lease_acquired and fencing_token is not None:
+                                    try:
+                                        store.commit_result(
+                                            lease_key,
+                                            ExecutionResult(
+                                                task_id=plan_id,
+                                                action_id=f"mc-plan-{plan_id}",
+                                                status=ExecutionStatus.FAILED,
+                                                message="Multi-cluster plan approval expired",
+                                            ),
+                                            tenant_id=tenant_id,
+                                            owner_id=owner_id,
+                                            fencing_token=fencing_token,
+                                        )
+                                        lease_acquired = False
+                                    except Exception:
+                                        pass
+                                return ReconciliationRecord(
+                                    candidate_id=plan_id,
+                                    candidate_type=ReconciliationCandidateType.MULTI_CLUSTER_ROLLOUT,
+                                    tenant_id=tenant_id,
+                                    outcome=ReconciliationOutcome.FAILED_INTERVENTION_REQUIRED,
+                                    action_taken="Multi-cluster plan approval expired; failed rollout",
+                                    details={"plan_id": plan_id, "approval_id": aggregate.approval_id},
+                                )
+                        except Exception as e:
+                            logger.warning("Error checking approval for multi-cluster plan %s: %s", plan_id, e)
+
+                    # Still pending approval: DO NOT ACTUATE! Return AWAITING_SUPERVISION
+                    return ReconciliationRecord(
+                        candidate_id=plan_id,
+                        candidate_type=ReconciliationCandidateType.MULTI_CLUSTER_ROLLOUT,
+                        tenant_id=tenant_id,
+                        outcome=ReconciliationOutcome.AWAITING_SUPERVISION,
+                        action_taken="Multi-cluster plan awaiting governed human approval before first actuation",
+                        details={"plan_id": plan_id, "approval_id": aggregate.approval_id},
+                    )
+
+                # 3. Strategy-specific reconciliation
+                statuses = aggregate.cluster_statuses
+
+                if aggregate.strategy == MultiClusterProgressionStrategy.SEQUENTIAL:
+                    active_idx = aggregate.active_cluster_index
+                    active_cluster = aggregate.target_clusters[active_idx]
+                    active_status = statuses.get(active_cluster)
+
+                    if active_status is None:
+                        return ReconciliationRecord(
+                            candidate_id=plan_id,
+                            candidate_type=ReconciliationCandidateType.MULTI_CLUSTER_ROLLOUT,
+                            tenant_id=tenant_id,
+                            outcome=ReconciliationOutcome.FAILED_INTERVENTION_REQUIRED,
+                            action_taken=f"Active cluster '{active_cluster}' missing from cluster statuses",
+                            details={"plan_id": plan_id, "cluster": active_cluster},
+                        )
+
+                    # Check if active cluster failed
+                    if active_status.state in (
+                        RolloutState.ABORT_INITIATED,
+                        RolloutState.RECOVERING,
+                        RolloutState.ABORTED,
+                        RolloutState.FAILED_INTERVENTION_REQUIRED,
+                        RolloutState.FAILED_PREFLIGHT,
+                    ):
+                        if has_lease and lease_acquired and not self._is_reconciliation_lease_valid(
+                            lease_key, tenant_id=tenant_id, owner_id=owner_id, fencing_token=fencing_token
+                        ):
+                            return ReconciliationRecord(
+                                candidate_id=plan_id,
+                                candidate_type=ReconciliationCandidateType.MULTI_CLUSTER_ROLLOUT,
+                                tenant_id=tenant_id,
+                                outcome=ReconciliationOutcome.WAIT_FOR_LEASE_EXPIRY,
+                                action_taken="Reconciliation lease expired or superseded by another worker; aborted mutation to protect consistency",
+                                details={"plan_id": plan_id, "owner_id": owner_id, "fencing_token": fencing_token},
+                            )
+                        updated_agg = coord.progress_multi_cluster_rollout(plan_id, tenant_id)
+                        if has_lease and lease_acquired and fencing_token is not None:
+                            try:
+                                store.commit_result(
+                                    lease_key,
+                                    ExecutionResult(
+                                        task_id=plan_id,
+                                        action_id=f"mc-plan-{plan_id}",
+                                        status=ExecutionStatus.FAILED,
+                                        message=f"Sequential active cluster '{active_cluster}' failed",
+                                    ),
+                                    tenant_id=tenant_id,
+                                    owner_id=owner_id,
+                                    fencing_token=fencing_token,
+                                )
+                                lease_acquired = False
+                            except Exception:
+                                pass
+                        return ReconciliationRecord(
+                            candidate_id=plan_id,
+                            candidate_type=ReconciliationCandidateType.MULTI_CLUSTER_ROLLOUT,
+                            tenant_id=tenant_id,
+                            outcome=ReconciliationOutcome.FAILED_INTERVENTION_REQUIRED,
+                            action_taken=(
+                                f"Sequential canary cluster '{active_cluster}' failed ({active_status.state.value}); "
+                                "halted progression and contained blast radius"
+                            ),
+                            details={
+                                "plan_id": plan_id,
+                                "active_cluster": active_cluster,
+                                "cluster_state": active_status.state.value,
+                                "aggregate_state": aggregate.state.value,
+                            },
+                        )
+
+                    # Check if active cluster is awaiting approval
+                    if active_status.state == RolloutState.AWAITING_APPROVAL:
+                        return ReconciliationRecord(
+                            candidate_id=plan_id,
+                            candidate_type=ReconciliationCandidateType.MULTI_CLUSTER_ROLLOUT,
+                            tenant_id=tenant_id,
+                            outcome=ReconciliationOutcome.AWAITING_SUPERVISION,
+                            action_taken=f"Sequential active cluster '{active_cluster}' canary awaiting governed approval",
+                            details={"plan_id": plan_id, "cluster": active_cluster},
+                        )
+
+                    # Check if active cluster is awaiting launch (e.g. after restart recovery)
+                    if active_status.rollout_id is None and active_status.state == RolloutState.CREATED:
+                        if has_lease and lease_acquired and not self._is_reconciliation_lease_valid(
+                            lease_key, tenant_id=tenant_id, owner_id=owner_id, fencing_token=fencing_token
+                        ):
+                            return ReconciliationRecord(
+                                candidate_id=plan_id,
+                                candidate_type=ReconciliationCandidateType.MULTI_CLUSTER_ROLLOUT,
+                                tenant_id=tenant_id,
+                                outcome=ReconciliationOutcome.WAIT_FOR_LEASE_EXPIRY,
+                                action_taken="Reconciliation lease expired or superseded by another worker; aborted mutation to protect consistency",
+                                details={"plan_id": plan_id, "owner_id": owner_id, "fencing_token": fencing_token},
+                            )
+                        updated_agg = coord.progress_multi_cluster_rollout(plan_id, tenant_id)
+                        return ReconciliationRecord(
+                            candidate_id=plan_id,
+                            candidate_type=ReconciliationCandidateType.MULTI_CLUSTER_ROLLOUT,
+                            tenant_id=tenant_id,
+                            outcome=ReconciliationOutcome.RESUME_SAFE,
+                            action_taken=f"Sequential active cluster '{active_cluster}' launched pending rollout wave",
+                            details={"plan_id": plan_id, "cluster": active_cluster},
+                        )
+
+                    # Check if active cluster is in observation dwell period
+                    if active_status.state in (
+                        RolloutState.STAGE_OBSERVING,
+                        RolloutState.PAUSED_COLLECTING,
+                        RolloutState.STAGE_EVALUATING,
+                    ):
+                        return ReconciliationRecord(
+                            candidate_id=plan_id,
+                            candidate_type=ReconciliationCandidateType.MULTI_CLUSTER_ROLLOUT,
+                            tenant_id=tenant_id,
+                            outcome=ReconciliationOutcome.WAIT_FOR_LEASE_EXPIRY,
+                            action_taken=(
+                                f"Sequential active cluster '{active_cluster}' is actively observing "
+                                f"(stage {active_status.current_stage.value}); respecting observation dwell period"
+                            ),
+                            details={
+                                "plan_id": plan_id,
+                                "active_cluster": active_cluster,
+                                "stage": active_status.current_stage.value,
+                                "state": active_status.state.value,
+                            },
+                        )
+
+                    # Check if active cluster completed or eligible for progression
+                    if active_status.state == RolloutState.COMPLETED:
+                        if has_lease and lease_acquired and not self._is_reconciliation_lease_valid(
+                            lease_key, tenant_id=tenant_id, owner_id=owner_id, fencing_token=fencing_token
+                        ):
+                            return ReconciliationRecord(
+                                candidate_id=plan_id,
+                                candidate_type=ReconciliationCandidateType.MULTI_CLUSTER_ROLLOUT,
+                                tenant_id=tenant_id,
+                                outcome=ReconciliationOutcome.WAIT_FOR_LEASE_EXPIRY,
+                                action_taken="Reconciliation lease expired or superseded by another worker; aborted mutation to protect consistency",
+                                details={"plan_id": plan_id, "owner_id": owner_id, "fencing_token": fencing_token},
+                            )
+                        updated_agg = coord.progress_multi_cluster_rollout(plan_id, tenant_id)
+                        if updated_agg.state == MultiClusterRolloutState.COMPLETED:
+                            if has_lease and lease_acquired and fencing_token is not None:
+                                try:
+                                    store.commit_result(
+                                        lease_key,
+                                        ExecutionResult(
+                                            task_id=plan_id,
+                                            action_id=f"mc-plan-{plan_id}",
+                                            status=ExecutionStatus.SUCCEEDED,
+                                            message="Multi-cluster rollout completed across all clusters",
+                                        ),
+                                        tenant_id=tenant_id,
+                                        owner_id=owner_id,
+                                        fencing_token=fencing_token,
+                                    )
+                                    lease_acquired = False
+                                except Exception:
+                                    pass
+                            return ReconciliationRecord(
+                                candidate_id=plan_id,
+                                candidate_type=ReconciliationCandidateType.MULTI_CLUSTER_ROLLOUT,
+                                tenant_id=tenant_id,
+                                outcome=ReconciliationOutcome.ALREADY_COMPLETED,
+                                action_taken="All sequential clusters completed canary rollout successfully",
+                                details={"plan_id": plan_id},
+                            )
+                        else:
+                            new_cluster = updated_agg.target_clusters[updated_agg.active_cluster_index]
+                            return ReconciliationRecord(
+                                candidate_id=plan_id,
+                                candidate_type=ReconciliationCandidateType.MULTI_CLUSTER_ROLLOUT,
+                                tenant_id=tenant_id,
+                                outcome=ReconciliationOutcome.RESUME_SAFE,
+                                action_taken=(
+                                    f"Sequential cluster '{active_cluster}' completed; "
+                                    f"advanced to next cluster wave '{new_cluster}'"
+                                ),
+                                details={
+                                    "plan_id": plan_id,
+                                    "previous_cluster": active_cluster,
+                                    "next_cluster": new_cluster,
+                                    "active_cluster_index": updated_agg.active_cluster_index,
+                                },
+                            )
+
+                    if active_status.state == RolloutState.ELIGIBLE_PROGRESSION:
+                        if has_lease and lease_acquired and not self._is_reconciliation_lease_valid(
+                            lease_key, tenant_id=tenant_id, owner_id=owner_id, fencing_token=fencing_token
+                        ):
+                            return ReconciliationRecord(
+                                candidate_id=plan_id,
+                                candidate_type=ReconciliationCandidateType.MULTI_CLUSTER_ROLLOUT,
+                                tenant_id=tenant_id,
+                                outcome=ReconciliationOutcome.WAIT_FOR_LEASE_EXPIRY,
+                                action_taken="Reconciliation lease expired or superseded by another worker; aborted mutation to protect consistency",
+                                details={"plan_id": plan_id, "owner_id": owner_id, "fencing_token": fencing_token},
+                            )
+                        updated_agg = coord.progress_multi_cluster_rollout(plan_id, tenant_id)
+                        new_active_status = updated_agg.cluster_statuses.get(active_cluster)
+                        new_stage = new_active_status.current_stage.value if new_active_status else "unknown"
+                        return ReconciliationRecord(
+                            candidate_id=plan_id,
+                            candidate_type=ReconciliationCandidateType.MULTI_CLUSTER_ROLLOUT,
+                            tenant_id=tenant_id,
+                            outcome=ReconciliationOutcome.RESUME_SAFE,
+                            action_taken=f"Sequential active cluster '{active_cluster}' advanced to stage {new_stage}",
+                            details={
+                                "plan_id": plan_id,
+                                "active_cluster": active_cluster,
+                                "stage": new_stage,
+                            },
+                        )
+
+                    return ReconciliationRecord(
+                        candidate_id=plan_id,
+                        candidate_type=ReconciliationCandidateType.MULTI_CLUSTER_ROLLOUT,
+                        tenant_id=tenant_id,
+                        outcome=ReconciliationOutcome.WAIT_FOR_LEASE_EXPIRY,
+                        action_taken=f"Sequential active cluster '{active_cluster}' in state {active_status.state.value}",
+                        details={"plan_id": plan_id, "cluster": active_cluster, "state": active_status.state.value},
+                    )
+
+                else:
+                    # COORDINATED (Lockstep) progression
+                    cluster_list = list(statuses.values())
+
+                    # Check if any cluster has failed
+                    failed_cluster = next(
+                        (s for s in cluster_list if s.state in (
+                            RolloutState.ABORT_INITIATED,
+                            RolloutState.RECOVERING,
+                            RolloutState.ABORTED,
+                            RolloutState.FAILED_INTERVENTION_REQUIRED,
+                            RolloutState.FAILED_PREFLIGHT,
+                        )),
+                        None,
+                    )
+                    if failed_cluster is not None:
+                        if has_lease and lease_acquired and not self._is_reconciliation_lease_valid(
+                            lease_key, tenant_id=tenant_id, owner_id=owner_id, fencing_token=fencing_token
+                        ):
+                            return ReconciliationRecord(
+                                candidate_id=plan_id,
+                                candidate_type=ReconciliationCandidateType.MULTI_CLUSTER_ROLLOUT,
+                                tenant_id=tenant_id,
+                                outcome=ReconciliationOutcome.WAIT_FOR_LEASE_EXPIRY,
+                                action_taken="Reconciliation lease expired or superseded by another worker; aborted mutation to protect consistency",
+                                details={"plan_id": plan_id, "owner_id": owner_id, "fencing_token": fencing_token},
+                            )
+                        updated_agg = coord.progress_multi_cluster_rollout(plan_id, tenant_id)
+                        if has_lease and lease_acquired and fencing_token is not None:
+                            try:
+                                store.commit_result(
+                                    lease_key,
+                                    ExecutionResult(
+                                        task_id=plan_id,
+                                        action_id=f"mc-plan-{plan_id}",
+                                        status=ExecutionStatus.FAILED,
+                                        message=f"Coordinated cluster '{failed_cluster.cluster}' failed",
+                                    ),
+                                    tenant_id=tenant_id,
+                                    owner_id=owner_id,
+                                    fencing_token=fencing_token,
+                                )
+                                lease_acquired = False
+                            except Exception:
+                                pass
+                        return ReconciliationRecord(
+                            candidate_id=plan_id,
+                            candidate_type=ReconciliationCandidateType.MULTI_CLUSTER_ROLLOUT,
+                            tenant_id=tenant_id,
+                            outcome=ReconciliationOutcome.FAILED_INTERVENTION_REQUIRED,
+                            action_taken=(
+                                f"Coordinated cluster '{failed_cluster.cluster}' failed ({failed_cluster.state.value}); "
+                                "triggered coordinated abort and recovery across active peer clusters"
+                            ),
+                            details={
+                                "plan_id": plan_id,
+                                "failed_cluster": failed_cluster.cluster,
+                                "cluster_state": failed_cluster.state.value,
+                                "aggregate_state": aggregate.state.value,
+                            },
+                        )
+
+                    # Check if any cluster is awaiting approval
+                    supervising = next(
+                        (s for s in cluster_list if s.state == RolloutState.AWAITING_APPROVAL),
+                        None,
+                    )
+                    if supervising is not None:
+                        return ReconciliationRecord(
+                            candidate_id=plan_id,
+                            candidate_type=ReconciliationCandidateType.MULTI_CLUSTER_ROLLOUT,
+                            tenant_id=tenant_id,
+                            outcome=ReconciliationOutcome.AWAITING_SUPERVISION,
+                            action_taken=f"Coordinated cluster '{supervising.cluster}' canary awaiting governed approval",
+                            details={"plan_id": plan_id, "cluster": supervising.cluster},
+                        )
+
+                    # Check if all clusters completed
+                    if all(s.state == RolloutState.COMPLETED for s in cluster_list):
+                        if has_lease and lease_acquired and not self._is_reconciliation_lease_valid(
+                            lease_key, tenant_id=tenant_id, owner_id=owner_id, fencing_token=fencing_token
+                        ):
+                            return ReconciliationRecord(
+                                candidate_id=plan_id,
+                                candidate_type=ReconciliationCandidateType.MULTI_CLUSTER_ROLLOUT,
+                                tenant_id=tenant_id,
+                                outcome=ReconciliationOutcome.WAIT_FOR_LEASE_EXPIRY,
+                                action_taken="Reconciliation lease expired or superseded by another worker; aborted mutation to protect consistency",
+                                details={"plan_id": plan_id, "owner_id": owner_id, "fencing_token": fencing_token},
+                            )
+                        updated_agg = coord.progress_multi_cluster_rollout(plan_id, tenant_id)
+                        if has_lease and lease_acquired and fencing_token is not None:
+                            try:
+                                store.commit_result(
+                                    lease_key,
+                                    ExecutionResult(
+                                        task_id=plan_id,
+                                        action_id=f"mc-plan-{plan_id}",
+                                        status=ExecutionStatus.SUCCEEDED,
+                                        message="All coordinated clusters completed canary rollout",
+                                    ),
+                                    tenant_id=tenant_id,
+                                    owner_id=owner_id,
+                                    fencing_token=fencing_token,
+                                )
+                                lease_acquired = False
+                            except Exception:
+                                pass
+                        return ReconciliationRecord(
+                            candidate_id=plan_id,
+                            candidate_type=ReconciliationCandidateType.MULTI_CLUSTER_ROLLOUT,
+                            tenant_id=tenant_id,
+                            outcome=ReconciliationOutcome.ALREADY_COMPLETED,
+                            action_taken="All coordinated clusters completed canary rollout successfully",
+                            details={"plan_id": plan_id},
+                        )
+
+                    # Check if all clusters are eligible for lockstep progression
+                    all_eligible = all(s.state == RolloutState.ELIGIBLE_PROGRESSION for s in cluster_list)
+                    if all_eligible:
+                        if has_lease and lease_acquired and not self._is_reconciliation_lease_valid(
+                            lease_key, tenant_id=tenant_id, owner_id=owner_id, fencing_token=fencing_token
+                        ):
+                            return ReconciliationRecord(
+                                candidate_id=plan_id,
+                                candidate_type=ReconciliationCandidateType.MULTI_CLUSTER_ROLLOUT,
+                                tenant_id=tenant_id,
+                                outcome=ReconciliationOutcome.WAIT_FOR_LEASE_EXPIRY,
+                                action_taken="Reconciliation lease expired or superseded by another worker; aborted mutation to protect consistency",
+                                details={"plan_id": plan_id, "owner_id": owner_id, "fencing_token": fencing_token},
+                            )
+                        coord.progress_multi_cluster_rollout(plan_id, tenant_id)
+                        return ReconciliationRecord(
+                            candidate_id=plan_id,
+                            candidate_type=ReconciliationCandidateType.MULTI_CLUSTER_ROLLOUT,
+                            tenant_id=tenant_id,
+                            outcome=ReconciliationOutcome.RESUME_SAFE,
+                            action_taken="All coordinated clusters reached stage eligibility; advanced in lockstep",
+                            details={"plan_id": plan_id, "clusters": [s.cluster for s in cluster_list]},
+                        )
+
+                    # If some clusters are still in observation dwell period
+                    observing = [
+                        s.cluster
+                        for s in cluster_list
+                        if s.state in (
+                            RolloutState.STAGE_OBSERVING,
+                            RolloutState.PAUSED_COLLECTING,
+                            RolloutState.STAGE_EVALUATING,
+                        )
+                    ]
+                    return ReconciliationRecord(
+                        candidate_id=plan_id,
+                        candidate_type=ReconciliationCandidateType.MULTI_CLUSTER_ROLLOUT,
+                        tenant_id=tenant_id,
+                        outcome=ReconciliationOutcome.WAIT_FOR_LEASE_EXPIRY,
+                        action_taken=(
+                            f"Coordinated clusters observing ({', '.join(observing)}); "
+                            "respecting observation dwell periods before lockstep progression"
+                        ),
+                        details={"plan_id": plan_id, "observing_clusters": observing},
+                    )
+
+            finally:
+                if has_lease and lease_acquired and fencing_token is not None:
+                    try:
+                        store.release_lease(
+                            lease_key,
+                            tenant_id=tenant_id,
+                            owner_id=owner_id,
+                            fencing_token=fencing_token,
+                        )
+                    except Exception as rel_err:
+                        logger.warning("Failed to release reconciliation lease for %s: %s", plan_id, rel_err)
+
+        except (DBAPIError, OperationalError) as db_exc:
+            self._metrics.record_database_failure()
+            logger.warning(
+                "Database error during multi-cluster rollout reconciliation for '%s': %s",
+                plan_id,
+                db_exc,
+            )
+            return ReconciliationRecord(
+                candidate_id=plan_id,
+                candidate_type=ReconciliationCandidateType.MULTI_CLUSTER_ROLLOUT,
+                tenant_id=tenant_id,
+                outcome=ReconciliationOutcome.FAILED_INTERVENTION_REQUIRED,
+                action_taken=f"Transient database error: {db_exc}",
+                details={"plan_id": plan_id, "error": str(db_exc)},
+            )
+        except Exception as exc:
+            logger.error(
+                "Unexpected error during multi-cluster rollout reconciliation for '%s': %s",
+                plan_id,
+                exc,
+            )
+            return ReconciliationRecord(
+                candidate_id=plan_id,
+                candidate_type=ReconciliationCandidateType.MULTI_CLUSTER_ROLLOUT,
+                tenant_id=tenant_id,
+                outcome=ReconciliationOutcome.FAILED_INTERVENTION_REQUIRED,
+                action_taken=f"Reconciliation error: {exc}",
+                details={"plan_id": plan_id, "error": str(exc)},
+            )
 
     # -----------------------------------------------------------------------
     # 3. Control-Loop Event Recovery (Workstream E)
@@ -1091,7 +2005,18 @@ class WorkflowReconciliationService:
                 details={"state": task.state.value},
             )
 
-        # 2. Executing task: check if action actually finished on cluster
+        # 2. Preserved verifying / observing tasks
+        if task.state == TaskState.VERIFYING:
+            return ReconciliationRecord(
+                candidate_id=candidate_id,
+                candidate_type=ReconciliationCandidateType.TASK,
+                tenant_id=tenant_id,
+                outcome=ReconciliationOutcome.AWAITING_SUPERVISION,
+                action_taken="Preserved task in verification / observation gate",
+                details={"state": task.state.value},
+            )
+
+        # 3. Executing task: check if action actually finished on cluster
         if task.state == TaskState.EXECUTING:
             executor = self._executor
             if (
@@ -1159,8 +2084,329 @@ class WorkflowReconciliationService:
         )
 
     # -----------------------------------------------------------------------
+    # 5. Recovery Observation Reconciliation (Workstream G)
+    # -----------------------------------------------------------------------
+
+    def reconcile_observations(
+        self,
+        *,
+        tenant_id: str | None = None,
+        limit: int = 50,
+        current_time: datetime | None = None,
+    ) -> list[ReconciliationRecord]:
+        """
+        Reconcile active post-remediation recovery observations (Workstream G).
+
+        Actively revisits in-flight observation cycles without requiring incoming
+        external trigger events, resolving the asynchronous verification lifecycle gap.
+
+        Invariants:
+        1. Tenant-scoped: queries and evaluations are bounded to tenant_id when specified.
+        2. Bounded batches: evaluations are capped by limit.
+        3. Never premature: observations whose observation window / deadline has not elapsed
+           are deferred with WAIT_FOR_LEASE_EXPIRY, preserving the task in TaskState.VERIFYING.
+        4. Expiry never implies success: when deadline has elapsed, authoritative telemetry
+           is evaluated via SelfHealingService and RecoveryEvaluator.
+        5. Insufficient evidence / evaluator errors fail closed (FAILED_INTERVENTION_REQUIRED).
+        6. Terminal observations (RECOVERED, ESCALATED) are not re-evaluated.
+        """
+        records: list[ReconciliationRecord] = []
+        recovery_repo = self._recovery_repo
+        if recovery_repo is None or not hasattr(recovery_repo, "list_active"):
+            return records
+
+        now = current_time or datetime.now(timezone.utc)
+        if now.tzinfo is None:
+            now = now.replace(tzinfo=timezone.utc)
+
+        try:
+            import inspect
+
+            sig = inspect.signature(recovery_repo.list_active)
+            kwargs: dict[str, Any] = {"tenant_id": tenant_id}
+            if "limit" in sig.parameters:
+                kwargs["limit"] = limit
+            if "current_time" in sig.parameters:
+                kwargs["current_time"] = now
+            observations = recovery_repo.list_active(**kwargs)
+        except Exception as exc:
+            logger.warning("Error querying active recovery observations: %s", exc)
+            return records
+
+        bounded_obs = observations[:limit]
+
+        for obs in bounded_obs:
+            rec = self.reconcile_observation(obs, current_time=now)
+            records.append(rec)
+
+        return records
+
+    def reconcile_observation(
+        self,
+        observation: Any,
+        current_time: datetime | None = None,
+    ) -> ReconciliationRecord:
+        """
+        Reconcile an individual active recovery observation cycle.
+        """
+        candidate_id = getattr(observation, "observation_id", "unknown")
+        tenant_id = getattr(observation, "tenant_id", "unknown")
+        status = getattr(observation, "status", None)
+        status_val = (status.value if hasattr(status, "value") else str(status)).lower()
+
+        # 1. Skip if already terminal (recovered, escalated)
+        if status_val in ("recovered", "escalated"):
+            return ReconciliationRecord(
+                candidate_id=candidate_id,
+                candidate_type=ReconciliationCandidateType.RECOVERY_OBSERVATION,
+                tenant_id=tenant_id,
+                outcome=ReconciliationOutcome.ALREADY_COMPLETED,
+                action_taken=f"Observation {candidate_id} already terminal ({status_val}); skipped.",
+                details={"status": status_val, "observation_id": candidate_id},
+            )
+
+        now = current_time or datetime.now(timezone.utc)
+        if now.tzinfo is None:
+            now = now.replace(tzinfo=timezone.utc)
+
+        deadline = getattr(observation, "deadline", None)
+        if deadline is not None and deadline.tzinfo is None:
+            deadline = deadline.replace(tzinfo=timezone.utc)
+
+        # 2. Defer if deadline has not arrived yet
+        if deadline is not None and now < deadline:
+            remaining = (deadline - now).total_seconds()
+            try:
+                if hasattr(self._recovery_repo, "record_evaluation_attempt"):
+                    self._recovery_repo.record_evaluation_attempt(
+                        candidate_id,
+                        tenant_id=tenant_id,
+                        evaluated_at=now,
+                    )
+                elif hasattr(self._recovery_repo, "save") and observation is not None:
+                    setattr(observation, "last_evaluated_at", now)
+                    self._recovery_repo.save(observation)
+            except Exception:
+                pass
+
+            return ReconciliationRecord(
+                candidate_id=candidate_id,
+                candidate_type=ReconciliationCandidateType.RECOVERY_OBSERVATION,
+                tenant_id=tenant_id,
+                outcome=ReconciliationOutcome.WAIT_FOR_LEASE_EXPIRY,
+                action_taken=(
+                    f"Observation window active; deadline has not arrived yet "
+                    f"({remaining:.1f}s remaining). Deferred."
+                ),
+                details={
+                    "observation_id": candidate_id,
+                    "deadline": deadline.isoformat(),
+                    "remaining_seconds": remaining,
+                    "status": status_val,
+                },
+            )
+
+        # 3. Due observation: evaluate via SelfHealingService
+        self_healing = self._self_healing_service
+        if self_healing is None:
+            return ReconciliationRecord(
+                candidate_id=candidate_id,
+                candidate_type=ReconciliationCandidateType.RECOVERY_OBSERVATION,
+                tenant_id=tenant_id,
+                outcome=ReconciliationOutcome.FAILED_INTERVENTION_REQUIRED,
+                action_taken="Self-healing service unavailable for due observation evaluation",
+                details={"observation_id": candidate_id},
+            )
+
+        incident_id = getattr(observation, "incident_id", None)
+        if not incident_id:
+            return ReconciliationRecord(
+                candidate_id=candidate_id,
+                candidate_type=ReconciliationCandidateType.RECOVERY_OBSERVATION,
+                tenant_id=tenant_id,
+                outcome=ReconciliationOutcome.FAILED_INTERVENTION_REQUIRED,
+                action_taken="Observation missing incident_id",
+                details={"observation_id": candidate_id},
+            )
+
+        try:
+            obs, eval_result = self_healing.evaluate_incident_recovery(
+                tenant_id=tenant_id,
+                incident_id=incident_id,
+                current_time=now,
+            )
+        except Exception as exc:
+            logger.warning(
+                "Error evaluating due recovery observation %s (incident=%s): %s",
+                candidate_id,
+                incident_id,
+                exc,
+            )
+            # Apply evaluator retry backoff: increment the failure count stored in
+            # observation.metadata and advance last_evaluated_at to the backoff
+            # deadline, so the fair scheduler naturally defers this observation.
+            # INSUFFICIENT_EVIDENCE is not an exception; it does NOT receive backoff.
+            obs_metadata = getattr(observation, "metadata", {}) or {}
+            updated_metadata, new_failure_count = increment_failure_count(obs_metadata)
+            next_eval = compute_next_eval_not_before(new_failure_count, now=now)
+            logger.info(
+                "Scheduling evaluator retry backoff for observation %s: "
+                "failure_count=%d, next_eval_not_before=%s",
+                candidate_id,
+                new_failure_count,
+                next_eval.isoformat(),
+            )
+            if observation is not None:
+                setattr(observation, "metadata", dict(updated_metadata))
+            try:
+                if hasattr(self._recovery_repo, "record_evaluation_attempt"):
+                    self._recovery_repo.record_evaluation_attempt(
+                        candidate_id,
+                        tenant_id=tenant_id,
+                        evaluated_at=now,
+                        summary=f"Evaluator error (attempt {new_failure_count}): {exc}",
+                        next_eval_not_before=next_eval,
+                        evaluator_failure_count=new_failure_count,
+                    )
+                elif hasattr(self._recovery_repo, "save") and observation is not None:
+                    # Fallback for in-memory test repos: update metadata + backoff ts
+                    obs_meta_copy = dict(updated_metadata)
+                    setattr(observation, "metadata", obs_meta_copy)
+                    setattr(observation, "last_evaluated_at", next_eval)
+                    setattr(observation, "evaluation_summary", f"Evaluator error (attempt {new_failure_count}): {exc}")
+                    self._recovery_repo.save(observation)
+            except Exception as _rec_exc:
+                logger.warning("Could not record evaluation attempt for %s: %s", candidate_id, _rec_exc)
+
+            return ReconciliationRecord(
+                candidate_id=candidate_id,
+                candidate_type=ReconciliationCandidateType.RECOVERY_OBSERVATION,
+                tenant_id=tenant_id,
+                outcome=ReconciliationOutcome.FAILED_INTERVENTION_REQUIRED,
+                action_taken=f"Evaluator error for observation {candidate_id}: {exc}",
+                details={
+                    "observation_id": candidate_id,
+                    "error": str(exc),
+                    FAILURE_COUNT_KEY: new_failure_count,
+                    "next_eval_not_before": next_eval.isoformat(),
+                },
+            )
+
+        # 4. Map evaluation outcome
+        eval_status = eval_result.status
+        eval_status_val = (eval_status.value if hasattr(eval_status, "value") else str(eval_status)).lower()
+
+        # Clear failure streak on successful evaluation pass (Phase 4 item 6)
+        obs_meta = getattr(observation, "metadata", {}) or {}
+        if get_failure_count(obs_meta) > 0:
+            updated_meta = reset_failure_count(obs_meta)
+            if observation is not None:
+                setattr(observation, "metadata", updated_meta)
+            try:
+                if hasattr(self._recovery_repo, "record_evaluation_attempt"):
+                    self._recovery_repo.record_evaluation_attempt(
+                        candidate_id,
+                        tenant_id=tenant_id,
+                        evaluated_at=now,
+                        evaluator_failure_count=0,
+                    )
+                elif hasattr(self._recovery_repo, "save") and observation is not None:
+                    self._recovery_repo.save(observation)
+            except Exception as _reset_exc:
+                logger.warning("Could not reset failure count for %s: %s", candidate_id, _reset_exc)
+
+        if eval_status_val == "recovered":
+            return ReconciliationRecord(
+                candidate_id=candidate_id,
+                candidate_type=ReconciliationCandidateType.RECOVERY_OBSERVATION,
+                tenant_id=tenant_id,
+                outcome=ReconciliationOutcome.ALREADY_COMPLETED,
+                action_taken=f"Evaluated due observation {candidate_id}; sustained recovery confirmed",
+                details={
+                    "observation_id": candidate_id,
+                    "incident_id": incident_id,
+                    "recovery_status": eval_status_val,
+                    "signals_verified": getattr(eval_result, "signals_verified", []),
+                    "summary": getattr(eval_result, "summary", ""),
+                },
+            )
+        elif eval_status_val == "escalated":
+            return ReconciliationRecord(
+                candidate_id=candidate_id,
+                candidate_type=ReconciliationCandidateType.RECOVERY_OBSERVATION,
+                tenant_id=tenant_id,
+                outcome=ReconciliationOutcome.FAILED_INTERVENTION_REQUIRED,
+                action_taken=f"Evaluated due observation {candidate_id}; recovery escalated ({getattr(eval_result, 'summary', '')})",
+                details={
+                    "observation_id": candidate_id,
+                    "incident_id": incident_id,
+                    "recovery_status": eval_status_val,
+                    "summary": getattr(eval_result, "summary", ""),
+                    "escalated": True,
+                },
+            )
+        elif eval_status_val == "insufficient_evidence":
+            return ReconciliationRecord(
+                candidate_id=candidate_id,
+                candidate_type=ReconciliationCandidateType.RECOVERY_OBSERVATION,
+                tenant_id=tenant_id,
+                outcome=ReconciliationOutcome.FAILED_INTERVENTION_REQUIRED,
+                action_taken=f"Evaluated due observation {candidate_id}; insufficient evidence ({getattr(eval_result, 'summary', '')})",
+                details={
+                    "observation_id": candidate_id,
+                    "incident_id": incident_id,
+                    "recovery_status": eval_status_val,
+                    "summary": getattr(eval_result, "summary", ""),
+                    "is_window_elapsed": getattr(eval_result, "is_window_elapsed", True),
+                },
+            )
+        else:
+            return ReconciliationRecord(
+                candidate_id=candidate_id,
+                candidate_type=ReconciliationCandidateType.RECOVERY_OBSERVATION,
+                tenant_id=tenant_id,
+                outcome=ReconciliationOutcome.WAIT_FOR_LEASE_EXPIRY,
+                action_taken=f"Evaluated observation {candidate_id}; cycle active ({eval_status_val})",
+                details={
+                    "observation_id": candidate_id,
+                    "incident_id": incident_id,
+                    "recovery_status": eval_status_val,
+                    "summary": getattr(eval_result, "summary", ""),
+                },
+            )
+
+    # -----------------------------------------------------------------------
     # Helpers
     # -----------------------------------------------------------------------
+
+    def _is_reconciliation_lease_valid(
+        self,
+        key: str,
+        *,
+        tenant_id: str,
+        owner_id: str,
+        fencing_token: int | None,
+    ) -> bool:
+        """Check if active execution lease is still held by owner_id with fencing_token."""
+        if fencing_token is None:
+            return True
+        store = self._idempotency_store
+        if store is None or not hasattr(store, "get_lease"):
+            return True
+        try:
+            current_lease = store.get_lease(key, tenant_id=tenant_id)
+            if current_lease is None:
+                return False
+            if current_lease.owner_id != owner_id:
+                return False
+            if current_lease.fencing_token != fencing_token:
+                return False
+            if current_lease.is_expired:
+                return False
+            return True
+        except Exception as exc:
+            logger.warning("Error checking reconciliation lease validity for %s: %s", key, exc)
+            return False
 
     def _get_task(self, task_id: str | None, tenant_id: str) -> Task | None:
         if not task_id:

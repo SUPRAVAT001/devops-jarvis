@@ -8,7 +8,16 @@ Simulation executes against the SAME resolved target cluster that will be used f
 from __future__ import annotations
 
 from jarvis.cluster.repository import ClusterRepository
-from jarvis.domain.actions import DeploymentAction
+from jarvis.domain.actions import (
+    ActionType,
+    CANONICAL_PROTECTED_SERVICES,
+    DeploymentAction,
+    HostRollbackAction,
+    HostServiceAction,
+    ServiceTargetState,
+    _HOST_ID_RE,
+    _SERVICE_NAME_RE,
+)
 from jarvis.domain.cluster import Cluster, ClusterHealthStatus
 from jarvis.domain.dependency_safety import DependencySafetyContext
 from jarvis.domain.graph import BlastRadiusClassification
@@ -37,12 +46,14 @@ class SimulationService:
 
     def simulate(
         self,
-        action: DeploymentAction,
+        action: DeploymentAction | HostServiceAction | HostRollbackAction,
         *,
         cluster: Cluster | None = None,
         dependency_context: DependencySafetyContext | None = None,
         pre_change_context: PreChangeSimulationContext | PreChangeAssessment | None = None,
     ) -> SimulationResult:
+        if isinstance(action, (HostServiceAction, HostRollbackAction)):
+            return self.simulate_host_action(action)
         affected_upstream: list[str] = []
         affected_downstream: list[str] = []
         blast_class: str | None = None
@@ -251,3 +262,150 @@ class SimulationService:
                 f"Replica count '{action.replicas}' exceeds the "
                 f"maximum allowed value of {cls.MAX_REPLICAS}."
             )
+
+    def simulate_host_action(
+        self,
+        action: HostServiceAction | HostRollbackAction,
+    ) -> SimulationResult:
+        """
+        Deterministic structural dry-run validation for host service actions (M10.1B).
+
+        Performs strictly zero network or host I/O (no SSH, no D-Bus, no subprocess).
+        """
+        # 1. Canonical Protected Services check
+        if action.service_name in CANONICAL_PROTECTED_SERVICES:
+            if action.action_type == ActionType.HOST_SERVICE_STATUS:
+                return SimulationResult(
+                    action_id=action.action_id,
+                    passed=True,
+                    message=(
+                        f"Simulation passed: Read-only status query for protected service "
+                        f"'{action.service_name}' on host '{action.host_id}'. "
+                        "No infrastructure will be modified."
+                    ),
+                    required_verifications=[
+                        f"Verify '{action.service_name}' status query executes in read-only mode."
+                    ],
+                )
+            else:
+                return SimulationResult(
+                    action_id=action.action_id,
+                    passed=False,
+                    message=(
+                        f"Simulation failed: Service '{action.service_name}' is a protected "
+                        "system service; mutation is blocked."
+                    ),
+                )
+
+        # 2. Identifier format and bounds validation
+        if not action.host_id or not _HOST_ID_RE.fullmatch(action.host_id):
+            return SimulationResult(
+                action_id=action.action_id,
+                passed=False,
+                message=f"Simulation failed: Invalid host_id '{action.host_id}'.",
+            )
+
+        if not action.service_name or not _SERVICE_NAME_RE.fullmatch(action.service_name):
+            return SimulationResult(
+                action_id=action.action_id,
+                passed=False,
+                message=f"Simulation failed: Invalid service_name '{action.service_name}'.",
+            )
+
+        if not (1 <= action.timeout_seconds <= 300):
+            return SimulationResult(
+                action_id=action.action_id,
+                passed=False,
+                message=(
+                    f"Simulation failed: timeout_seconds {action.timeout_seconds} "
+                    "outside allowed bounds (1–300)."
+                ),
+            )
+
+        if not action.tenant_id:
+            return SimulationResult(
+                action_id=action.action_id,
+                passed=False,
+                message="Simulation failed: tenant_id must not be empty.",
+            )
+
+        # 3. Target state requirements & contradiction checks
+        if action.action_type == ActionType.HOST_SERVICE_START:
+            if action.target_state is None:
+                return SimulationResult(
+                    action_id=action.action_id,
+                    passed=False,
+                    message="Simulation failed: target_state is required for START action.",
+                )
+            if action.target_state != ServiceTargetState.ACTIVE:
+                return SimulationResult(
+                    action_id=action.action_id,
+                    passed=False,
+                    message=(
+                        f"Simulation failed: Contradictory target_state '{action.target_state}' "
+                        "for START action; expected 'active'."
+                    ),
+                )
+        elif action.action_type == ActionType.HOST_SERVICE_STOP:
+            if action.target_state is None:
+                return SimulationResult(
+                    action_id=action.action_id,
+                    passed=False,
+                    message="Simulation failed: target_state is required for STOP action.",
+                )
+            if action.target_state != ServiceTargetState.INACTIVE:
+                return SimulationResult(
+                    action_id=action.action_id,
+                    passed=False,
+                    message=(
+                        f"Simulation failed: Contradictory target_state '{action.target_state}' "
+                        "for STOP action; expected 'inactive'."
+                    ),
+                )
+        elif action.action_type == ActionType.HOST_SERVICE_RESTART:
+            if action.target_state is None:
+                return SimulationResult(
+                    action_id=action.action_id,
+                    passed=False,
+                    message="Simulation failed: target_state is required for RESTART action.",
+                )
+            if action.target_state != ServiceTargetState.ACTIVE:
+                return SimulationResult(
+                    action_id=action.action_id,
+                    passed=False,
+                    message=(
+                        f"Simulation failed: Contradictory target_state '{action.target_state}' "
+                        "for RESTART action; expected 'active'."
+                    ),
+                )
+        elif isinstance(action, HostRollbackAction):
+            if action.prior_state == action.target_state:
+                return SimulationResult(
+                    action_id=action.action_id,
+                    passed=False,
+                    message="Simulation failed: prior_state and target_state must differ.",
+                )
+
+        # 4. Successful structural simulation
+        if action.action_type == ActionType.HOST_SERVICE_STATUS:
+            return SimulationResult(
+                action_id=action.action_id,
+                passed=True,
+                message=(
+                    f"Simulation passed: Read-only query of service '{action.service_name}' "
+                    f"on host '{action.host_id}'. No infrastructure will be modified."
+                ),
+            )
+
+        return SimulationResult(
+            action_id=action.action_id,
+            passed=True,
+            message=(
+                f"Simulation passed for host service action '{action.action_type.value}' "
+                f"on service '{action.service_name}' (host '{action.host_id}'). "
+                "No infrastructure was modified."
+            ),
+            required_verifications=[
+                f"Verify post-execution service state matches target '{action.target_state}'."
+            ],
+        )

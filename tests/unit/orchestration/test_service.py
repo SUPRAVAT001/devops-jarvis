@@ -42,6 +42,7 @@ def make_intent(
 def make_service(
     fake_executor: MagicMock,
     task_state_machine: TaskStateMachine,
+    recovery_evaluator: Any | None = None,
 ) -> M1OrchestrationService:
     execution_controller = ExecutionController(
         fake_executor,
@@ -57,6 +58,7 @@ def make_service(
         execution_controller=execution_controller,
         task_state_machine=task_state_machine,
         simulation_service=SimulationService(),
+        recovery_evaluator=recovery_evaluator,
     )
 
 def make_success_result() -> ExecutionResult:

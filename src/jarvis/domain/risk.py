@@ -47,6 +47,11 @@ class RiskAssessment(BaseModel):
         ...,
         description="Whether policy may permit autonomous execution at this risk level.",
     )
+
+    rollback_feasible: bool = Field(
+        default=False,
+        description="Whether rollback is theoretically and empirically feasible.",
+    )
 class StepRisk(BaseModel):
     action_id: str
     risk_level: RiskLevel

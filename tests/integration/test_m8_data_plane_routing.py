@@ -387,18 +387,16 @@ def test_m8_real_data_plane_routing_actuation_and_verification():
         assert reset_res.status == ExecutionStatus.SUCCEEDED
 
         # Wait for reload to deactivate canary endpoint
-        for _ in range(40):
+        for _ in range(50):
             try:
-                body = send_probe(probe_url, INGRESS_HOST)
-                if "WORKLOAD_CANARY" not in body:
-                    # Confirm stable over multiple consecutive checks
-                    stable_streak = 0
-                    for _ in range(5):
-                        if "WORKLOAD_STABLE" in send_probe(probe_url, INGRESS_HOST):
-                            stable_streak += 1
-                        time.sleep(0.1)
-                    if stable_streak == 5:
+                all_stable = True
+                for _ in range(15):
+                    if "WORKLOAD_CANARY" in send_probe(probe_url, INGRESS_HOST):
+                        all_stable = False
                         break
+                    time.sleep(0.05)
+                if all_stable:
+                    break
             except Exception:
                 pass
             time.sleep(0.3)

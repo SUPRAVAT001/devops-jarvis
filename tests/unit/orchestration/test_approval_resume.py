@@ -81,6 +81,7 @@ def _make_service(
     executor: MagicMock,
     task_state_machine: TaskStateMachine,
     simulation_service=None,
+    recovery_evaluator=None,
 ) -> M1OrchestrationService:
     repository = task_state_machine._repository
     controller = ExecutionController(
@@ -96,6 +97,7 @@ def _make_service(
         execution_controller=controller,
         task_state_machine=task_state_machine,
         simulation_service=simulation_service or SimulationService(),
+        recovery_evaluator=recovery_evaluator,
     )
 
 

@@ -1,5 +1,6 @@
 from datetime import datetime, timezone
 from enum import StrEnum
+from typing import Any
 
 from pydantic import BaseModel, Field
 
@@ -8,6 +9,8 @@ from jarvis.domain.actions import (
     ConfigureTrafficRoutingAction,
     DeployCanaryAction,
     DeploymentAction,
+    HostRollbackAction,
+    HostServiceAction,
     PromoteCanaryAction,
     RollbackAction,
 )
@@ -51,6 +54,8 @@ class ExecutionRequest(BaseModel):
         | ConfigureTrafficRoutingAction
         | PromoteCanaryAction
         | AbortCanaryAction
+        | HostServiceAction
+        | HostRollbackAction
     ) = Field(
         ...,
         description="Typed infrastructure action to execute.",
@@ -59,6 +64,21 @@ class ExecutionRequest(BaseModel):
     policy_decision: PolicyDecision = Field(
         ...,
         description="Policy decision governing the execution.",
+    )
+
+    principal: Any | None = Field(
+        default=None,
+        description="Authenticated invoking principal.",
+    )
+
+    approval_id: str | None = Field(
+        default=None,
+        description="Approval identifier associated with the request.",
+    )
+
+    owner_id: str | None = Field(
+        default=None,
+        description="Worker identity owning this execution.",
     )
 
 
@@ -94,6 +114,18 @@ class ExecutionResult(BaseModel):
     timed_out: bool = Field(
         default=False,
         description="Whether execution ended because it exceeded its timeout.",
+    )
+    observed_state: str | None = Field(
+        default=None,
+        description="Observed steady-state of the target resource or service.",
+    )
+    is_simulated: bool = Field(
+        default=False,
+        description="Whether this execution was simulated rather than live.",
+    )
+    signed_audit_envelope: Any | None = Field(
+        default=None,
+        description="Cryptographically signed audit lineage envelope if produced.",
     )
 
 

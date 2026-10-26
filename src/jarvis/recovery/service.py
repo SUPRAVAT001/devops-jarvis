@@ -19,6 +19,7 @@ from jarvis.domain.recovery import (
     RecoveryStatus,
     compute_recurrence_fingerprint,
 )
+from jarvis.domain.task import TaskState
 from jarvis.rca.repository import PostgresRCARepository
 from jarvis.recovery.autonomous_policy import AutonomousExecutionPolicy
 from jarvis.recovery.config import RecoveryConfig, get_recovery_config
@@ -50,6 +51,7 @@ class SelfHealingService:
         autonomous_policy: AutonomousExecutionPolicy | None = None,
         remediation_service: Any = None,
         config: RecoveryConfig | None = None,
+        task_state_machine: Any = None,
     ) -> None:
         self._recovery_repo = recovery_repo or PostgresRecoveryRepository()
         self._incident_repo = incident_repo or PostgresIncidentRepository()
@@ -59,6 +61,17 @@ class SelfHealingService:
         self._autonomous_policy = autonomous_policy or AutonomousExecutionPolicy()
         self._remediation_service = remediation_service
         self._config = config or get_recovery_config()
+        self._task_state_machine = task_state_machine
+
+    @property
+    def _tsm(self) -> Any:
+        if self._task_state_machine is not None:
+            return self._task_state_machine
+        try:
+            from jarvis.api.dependencies import get_task_state_machine
+            return get_task_state_machine()
+        except Exception:
+            return None
 
     def set_remediation_service(self, remediation_service: Any) -> None:
         """Inject remediation service to avoid circular initialization dependencies."""
@@ -273,6 +286,24 @@ class SelfHealingService:
             incident.metadata = inc_meta
             self._incident_repo.update(incident)
 
+            # Mark associated task SUCCESS if under observation
+            if observation.task_id and self._tsm is not None:
+                try:
+                    task = self._tsm.get_task(observation.task_id, tenant_id=tenant_id)
+                    if task and task.state == TaskState.VERIFYING:
+                        self._tsm.transition(
+                            observation.task_id,
+                            TaskState.SUCCESS,
+                            tenant_id=tenant_id,
+                            reason="Background SRE observation confirmed sustained recovery",
+                        )
+                except Exception as task_err:
+                    logger.warning(
+                        "Could not update task %s to SUCCESS on recovery: %s",
+                        observation.task_id,
+                        task_err,
+                    )
+
             # M4 Phase 2: Record timeline, outcomes, and finalize organizational learning record
             try:
                 from jarvis.domain.memory import IncidentTimelineEventType
@@ -348,6 +379,24 @@ class SelfHealingService:
                     inc_meta["recovery"]["escalated_at"] = now.isoformat()
                 incident.metadata = inc_meta
                 self._incident_repo.update(incident)
+
+                # Mark associated task FAILED if under observation
+                if observation.task_id and self._tsm is not None:
+                    try:
+                        task = self._tsm.get_task(observation.task_id, tenant_id=tenant_id)
+                        if task and task.state == TaskState.VERIFYING:
+                            self._tsm.transition(
+                                observation.task_id,
+                                TaskState.FAILED,
+                                tenant_id=tenant_id,
+                                reason=f"Background SRE observation escalated: {escalation_reason}",
+                            )
+                    except Exception as task_err:
+                        logger.warning(
+                            "Could not update task %s to FAILED on escalation: %s",
+                            observation.task_id,
+                            task_err,
+                        )
 
                 eval_result.is_escalated = True
                 eval_result.status = RecoveryStatus.ESCALATED

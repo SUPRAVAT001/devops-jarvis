@@ -50,6 +50,53 @@ class RolloutPolicyConfig(BaseModel):
         ge=0.0,
         description="Maximum permitted relative increase in p95 latency (e.g. 0.25 = 25%)",
     )
+    max_latency_p99_relative_increase: float = Field(
+        default=0.35,
+        ge=0.0,
+        description="Maximum permitted relative increase in p99 latency (e.g. 0.35 = 35%)",
+    )
+    severe_p99_latency_relative_increase: float = Field(
+        default=1.0,
+        ge=0.0,
+        description="Immediate abort threshold for severe p99 latency surge (e.g. 1.0 = 100% / 2x baseline)",
+    )
+    max_cpu_saturation_pct: float | None = Field(
+        default=85.0,
+        ge=0.0,
+        le=100.0,
+        description="Maximum permitted canary CPU utilisation % before saturation breach",
+    )
+    max_memory_saturation_pct: float | None = Field(
+        default=85.0,
+        ge=0.0,
+        le=100.0,
+        description="Maximum permitted canary Memory utilisation % before saturation breach",
+    )
+    max_error_budget_consumption_pct: float | None = Field(
+        default=100.0,
+        ge=0.0,
+        description="Maximum permitted error budget consumption percentage",
+    )
+    slo_target_error_rate_pct: float | None = Field(
+        default=None,
+        ge=0.0,
+        le=100.0,
+        description="Configured SLO target error rate ceiling for canary",
+    )
+    slo_target_p95_latency_ms: float | None = Field(
+        default=None,
+        ge=0.0,
+        description="Configured SLO target p95 latency ceiling for canary",
+    )
+    slo_target_p99_latency_ms: float | None = Field(
+        default=None,
+        ge=0.0,
+        description="Configured SLO target p99 latency ceiling for canary",
+    )
+    required_slis: list[str] = Field(
+        default_factory=lambda: ["error_rate", "p95_latency"],
+        description="List of required SLIs that must have valid metrics to progress",
+    )
     max_consecutive_breaches_to_abort: int = Field(
         default=3,
         ge=1,
@@ -83,6 +130,11 @@ class RolloutPolicyConfig(BaseModel):
                 environment=environment,
                 max_error_rate_delta_pp=2.0,
                 max_latency_p95_relative_increase=0.35,
+                max_latency_p99_relative_increase=0.40,
+                severe_p99_latency_relative_increase=1.0,
+                max_cpu_saturation_pct=85.0,
+                max_memory_saturation_pct=85.0,
+                max_error_budget_consumption_pct=100.0,
                 max_consecutive_breaches_to_abort=2,
                 severe_error_surge_threshold_pp=5.0,
                 dwell_seconds=12,  # 12 seconds test dwell
@@ -98,6 +150,11 @@ class RolloutPolicyConfig(BaseModel):
                 environment=environment,
                 max_error_rate_delta_pp=1.0,
                 max_latency_p95_relative_increase=0.25,
+                max_latency_p99_relative_increase=0.35,
+                severe_p99_latency_relative_increase=0.80,
+                max_cpu_saturation_pct=80.0,
+                max_memory_saturation_pct=80.0,
+                max_error_budget_consumption_pct=100.0,
                 max_consecutive_breaches_to_abort=3,
                 severe_error_surge_threshold_pp=5.0,
                 dwell_seconds=600,  # 10 minutes
@@ -113,6 +170,11 @@ class RolloutPolicyConfig(BaseModel):
                 environment=environment,
                 max_error_rate_delta_pp=1.0,
                 max_latency_p95_relative_increase=0.25,
+                max_latency_p99_relative_increase=0.35,
+                severe_p99_latency_relative_increase=1.0,
+                max_cpu_saturation_pct=85.0,
+                max_memory_saturation_pct=85.0,
+                max_error_budget_consumption_pct=100.0,
                 max_consecutive_breaches_to_abort=3,
                 severe_error_surge_threshold_pp=5.0,
                 dwell_seconds=180,  # 3 minutes
@@ -128,6 +190,11 @@ class RolloutPolicyConfig(BaseModel):
                 environment=environment,
                 max_error_rate_delta_pp=2.0,
                 max_latency_p95_relative_increase=0.35,
+                max_latency_p99_relative_increase=0.40,
+                severe_p99_latency_relative_increase=1.0,
+                max_cpu_saturation_pct=85.0,
+                max_memory_saturation_pct=85.0,
+                max_error_budget_consumption_pct=100.0,
                 max_consecutive_breaches_to_abort=2,
                 severe_error_surge_threshold_pp=5.0,
                 dwell_seconds=180,  # 3 minutes
@@ -178,6 +245,32 @@ class RolloutPolicyConfig(BaseModel):
                 current_consecutive_breaches,
             )
 
+        # Check required SLIs presence
+        if "p99_latency" in self.required_slis and diff.latency_p99_relative_increase is None:
+            return (
+                StageDecision.INCONCLUSIVE,
+                "Required SLI p99_latency is missing from telemetry differential.",
+                current_consecutive_breaches,
+            )
+        if "cpu_saturation" in self.required_slis and diff.canary_cpu_utilisation_pct is None:
+            return (
+                StageDecision.INCONCLUSIVE,
+                "Required SLI cpu_saturation is missing from telemetry differential.",
+                current_consecutive_breaches,
+            )
+        if "memory_saturation" in self.required_slis and diff.canary_memory_utilisation_pct is None:
+            return (
+                StageDecision.INCONCLUSIVE,
+                "Required SLI memory_saturation is missing from telemetry differential.",
+                current_consecutive_breaches,
+            )
+        if "error_budget" in self.required_slis and diff.error_budget_consumed_pct is None and self.slo_target_error_rate_pct is None:
+            return (
+                StageDecision.INCONCLUSIVE,
+                "Required SLI error_budget is missing from telemetry differential.",
+                current_consecutive_breaches,
+            )
+
         # 2. Instant Severe Failure: Pod CrashLoop or OOM
         if diff.canary_crashloops > 0:
             return (
@@ -192,7 +285,7 @@ class RolloutPolicyConfig(BaseModel):
                 current_consecutive_breaches + 1,
             )
 
-        # 3. Severe Error Rate Surge
+        # 3. Severe Error Rate Surge (Instant Abort)
         if diff.error_rate_delta_pp is not None and diff.error_rate_delta_pp >= self.severe_error_surge_threshold_pp:
             return (
                 StageDecision.ABORT_AND_RECOVER,
@@ -200,25 +293,100 @@ class RolloutPolicyConfig(BaseModel):
                 current_consecutive_breaches + 1,
             )
 
-        # 4. Threshold Breach Check
-        is_error_breach = (
-            diff.error_rate_delta_pp is not None
-            and diff.error_rate_delta_pp > self.max_error_rate_delta_pp
-        )
-        is_latency_breach = (
+        # 3b. Severe P99 Latency Surge (Instant Abort)
+        if (
+            diff.latency_p99_relative_increase is not None
+            and diff.latency_p99_relative_increase >= self.severe_p99_latency_relative_increase
+        ):
+            return (
+                StageDecision.ABORT_AND_RECOVER,
+                (
+                    f"Severe p99 latency surge detected (Δp99={diff.latency_p99_relative_increase*100:+.1f}% "
+                    f">= {self.severe_p99_latency_relative_increase*100:.1f}%). Instant abort."
+                ),
+                current_consecutive_breaches + 1,
+            )
+
+        # 4. Multi-Metric Threshold Breach Check
+        breach_reasons: list[str] = []
+
+        # Error rate breach
+        if diff.error_rate_delta_pp is not None and diff.error_rate_delta_pp > self.max_error_rate_delta_pp:
+            breach_reasons.append(f"Δerr={diff.error_rate_delta_pp:+.2f}pp > {self.max_error_rate_delta_pp}pp")
+        if (
+            self.slo_target_error_rate_pct is not None
+            and diff.canary_error_rate is not None
+            and diff.canary_error_rate > self.slo_target_error_rate_pct
+        ):
+            breach_reasons.append(f"err_rate={diff.canary_error_rate:.2f}% > SLO {self.slo_target_error_rate_pct:.2f}%")
+
+        # P95 latency breach
+        if (
             diff.latency_p95_relative_increase is not None
             and diff.latency_p95_relative_increase > self.max_latency_p95_relative_increase
-        )
+        ):
+            breach_reasons.append(
+                f"Δp95={diff.latency_p95_relative_increase*100:+.1f}% > {self.max_latency_p95_relative_increase*100:.1f}%"
+            )
+        if (
+            self.slo_target_p95_latency_ms is not None
+            and diff.canary_p95_latency is not None
+            and diff.canary_p95_latency > self.slo_target_p95_latency_ms
+        ):
+            breach_reasons.append(f"p95={diff.canary_p95_latency:.1f}ms > SLO {self.slo_target_p95_latency_ms:.1f}ms")
 
-        if is_error_breach or is_latency_breach:
+        # P99 latency breach
+        if (
+            diff.latency_p99_relative_increase is not None
+            and diff.latency_p99_relative_increase > self.max_latency_p99_relative_increase
+        ):
+            breach_reasons.append(
+                f"Δp99={diff.latency_p99_relative_increase*100:+.1f}% > {self.max_latency_p99_relative_increase*100:.1f}%"
+            )
+        if (
+            self.slo_target_p99_latency_ms is not None
+            and diff.canary_p99_latency is not None
+            and diff.canary_p99_latency > self.slo_target_p99_latency_ms
+        ):
+            breach_reasons.append(f"p99={diff.canary_p99_latency:.1f}ms > SLO {self.slo_target_p99_latency_ms:.1f}ms")
+
+        # CPU saturation breach
+        if (
+            self.max_cpu_saturation_pct is not None
+            and diff.canary_cpu_utilisation_pct is not None
+            and diff.canary_cpu_utilisation_pct > self.max_cpu_saturation_pct
+        ):
+            breach_reasons.append(
+                f"cpu={diff.canary_cpu_utilisation_pct:.1f}% > saturation ceiling {self.max_cpu_saturation_pct:.1f}%"
+            )
+
+        # Memory saturation breach
+        if (
+            self.max_memory_saturation_pct is not None
+            and diff.canary_memory_utilisation_pct is not None
+            and diff.canary_memory_utilisation_pct > self.max_memory_saturation_pct
+        ):
+            breach_reasons.append(
+                f"mem={diff.canary_memory_utilisation_pct:.1f}% > saturation ceiling {self.max_memory_saturation_pct:.1f}%"
+            )
+
+        # Error budget consumption breach
+        budget_consumed = diff.error_budget_consumed_pct
+        if budget_consumed is None and self.slo_target_error_rate_pct is not None and self.slo_target_error_rate_pct > 0:
+            if diff.canary_error_rate is not None:
+                budget_consumed = (diff.canary_error_rate / self.slo_target_error_rate_pct) * 100.0
+
+        if (
+            self.max_error_budget_consumption_pct is not None
+            and budget_consumed is not None
+            and budget_consumed > self.max_error_budget_consumption_pct
+        ):
+            breach_reasons.append(
+                f"budget_consumed={budget_consumed:.1f}% > budget ceiling {self.max_error_budget_consumption_pct:.1f}%"
+            )
+
+        if breach_reasons:
             updated_breaches = current_consecutive_breaches + 1
-            breach_reasons = []
-            if is_error_breach:
-                breach_reasons.append(f"Δerr={diff.error_rate_delta_pp:+.2f}pp > {self.max_error_rate_delta_pp}pp")
-            if is_latency_breach:
-                breach_reasons.append(
-                    f"Δlat={diff.latency_p95_relative_increase*100:+.1f}% > {self.max_latency_p95_relative_increase*100:.1f}%"
-                )
             reason_str = ", ".join(breach_reasons)
 
             if updated_breaches >= self.max_consecutive_breaches_to_abort:
@@ -246,8 +414,9 @@ class RolloutPolicyConfig(BaseModel):
             )
 
         # 6. Clean Progression Eligibility
+        p99_str = f", Δp99={diff.latency_p99_relative_increase*100:+.1f}%" if diff.latency_p99_relative_increase is not None else ""
         return (
             StageDecision.SAFE_TO_PROGRESS,
-            f"All stage criteria satisfied: Δerr={diff.error_rate_delta_pp:+.2f}pp, Δlat={diff.latency_p95_relative_increase*100:+.1f}%, samples={diff.sample_count}.",
+            f"All stage criteria satisfied: Δerr={diff.error_rate_delta_pp:+.2f}pp, Δlat={diff.latency_p95_relative_increase*100:+.1f}%{p99_str}, samples={diff.sample_count}.",
             updated_breaches,
         )

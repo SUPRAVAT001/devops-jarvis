@@ -21,7 +21,27 @@ def test_migration_chain_integrity():
     script = ScriptDirectory.from_config(config)
 
     head_rev = script.get_current_head()
-    assert head_rev == "c5d6e7f8a9b0"
+    assert head_rev == "i1b2c3d4e5f6"
+
+    m10_8_rev = script.get_revision("i1b2c3d4e5f6")
+    assert m10_8_rev is not None
+    assert m10_8_rev.down_revision == "h1b2c3d4e5f6"
+
+    m10_6_rev = script.get_revision("h1b2c3d4e5f6")
+    assert m10_6_rev is not None
+    assert m10_6_rev.down_revision == "g1b2c3d4e5f6"
+
+    m10_5_rev = script.get_revision("g1b2c3d4e5f6")
+    assert m10_5_rev is not None
+    assert m10_5_rev.down_revision == "f1b2c3d4e5f6"
+
+    m10_4_rev = script.get_revision("f1b2c3d4e5f6")
+    assert m10_4_rev is not None
+    assert m10_4_rev.down_revision == "e1b2c3d4e5f6"
+
+    m10_3_rev = script.get_revision("e1b2c3d4e5f6")
+    assert m10_3_rev is not None
+    assert m10_3_rev.down_revision == "c5d6e7f8a9b0"
 
     m9_rev = script.get_revision("c5d6e7f8a9b0")
     assert m9_rev is not None

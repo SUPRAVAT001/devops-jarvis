@@ -142,6 +142,10 @@ class PostgresCanaryRolloutRepository:
                 logger.error("Failed to save rollout %s: %s", rollout.rollout_id, e)
                 raise
 
+    def update_rollout(self, rollout: CanaryRollout) -> CanaryRollout:
+        """Update an existing CanaryRollout aggregate root (alias for save_rollout)."""
+        return self.save_rollout(rollout)
+
     def get_rollout(self, rollout_id: str, tenant_id: str) -> CanaryRollout | None:
         """Retrieve a CanaryRollout by ID with mandatory tenant scoping."""
         with self._session_factory() as session:
@@ -394,6 +398,14 @@ class PostgresCanaryRolloutRepository:
             freshness_threshold_seconds=data.get("observation_config", {}).get("freshness_threshold_seconds", 60),
         )
 
+        latest_eval = None
+        if data.get("latest_evaluation"):
+            try:
+                from jarvis.domain.canary import RolloutStageEvaluation
+                latest_eval = RolloutStageEvaluation.model_validate(data["latest_evaluation"])
+            except Exception as e:
+                logger.debug("Failed deserializing latest_evaluation from rollout_json: %s", e)
+
         return CanaryRollout(
             rollout_id=model.rollout_id,
             tenant_id=model.tenant_id,
@@ -420,6 +432,7 @@ class PostgresCanaryRolloutRepository:
             stage_started_at=ensure_utc(model.stage_started_at),
             dwell_completed_at=ensure_utc(model.dwell_completed_at),
             latest_decision=StageDecision(model.latest_decision) if model.latest_decision else None,
+            latest_evaluation=latest_eval,
             is_stale=model.is_stale,
             is_unknown=model.is_unknown,
             recovery_status=model.recovery_status,

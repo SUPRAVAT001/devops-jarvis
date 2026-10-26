@@ -31,6 +31,10 @@ PASSWORD_ASSIGNMENT_PATTERN = re.compile(
     r"(?i)(password|secret|token|api[_-]?key)\s*[:=]\s*['\"]?([^'\",\s]+)['\"]?"
 )
 
+URI_CREDENTIAL_PATTERN = re.compile(
+    r"(://[^:\s]+:)([^@\s]+)(@)"
+)
+
 
 def sanitize_text(text: str) -> str:
     """Mask credentials, tokens, and private keys within arbitrary string text."""
@@ -40,6 +44,7 @@ def sanitize_text(text: str) -> str:
     sanitized = PRIVATE_KEY_PATTERN.sub("[REDACTED_PRIVATE_KEY]", text)
     sanitized = BEARER_TOKEN_PATTERN.sub("Bearer [REDACTED]", sanitized)
     sanitized = PASSWORD_ASSIGNMENT_PATTERN.sub(r"\1=[REDACTED]", sanitized)
+    sanitized = URI_CREDENTIAL_PATTERN.sub(r"\1[REDACTED]\3", sanitized)
     return sanitized
 
 

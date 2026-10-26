@@ -132,6 +132,12 @@ class Cluster(BaseModel):
         description="Validated endpoint reference (e.g. local://minikube, context://development). Raw arbitrary URLs prohibited.",
     )
 
+    telemetry_endpoint_ref: str | None = Field(
+        default=None,
+        max_length=255,
+        description="Validated telemetry endpoint reference or URL for cluster metrics (e.g. http://192.168.49.2:30090, http://localhost:9090, or prometheus://...).",
+    )
+
     credential_ref: str = Field(
         ...,
         max_length=255,
@@ -196,6 +202,24 @@ class Cluster(BaseModel):
                 is_allowed = True
         if not is_allowed:
             raise ValueError(f"Endpoint reference '{v}' must start with an authorized scheme.")
+        return v
+
+    @field_validator("telemetry_endpoint_ref")
+    @classmethod
+    def validate_telemetry_endpoint_ref(cls, value: str | None) -> str | None:
+        """Reject shell injection and enforce valid telemetry endpoint schemes."""
+        if value is None:
+            return None
+        v = value.strip()
+        if not v:
+            return None
+        if any(char in v for char in (";", "&", "|", "`", "$", "\n", "\r", " ")):
+            raise ValueError(f"Telemetry endpoint reference '{v}' contains prohibited characters.")
+        allowed_schemes = ("http://", "https://", "prometheus://", "victoriametrics://")
+        if not any(v.startswith(prefix) for prefix in allowed_schemes):
+            raise ValueError(
+                f"Telemetry endpoint reference '{v}' must start with an authorized scheme ({', '.join(allowed_schemes)})."
+            )
         return v
 
     @field_validator("credential_ref")

@@ -154,6 +154,12 @@ class ControlLoopMetrics:
         self._last_reconciliation_at: datetime | None = None
         self._reconciliation_lock = threading.Lock()
 
+        # Enterprise Operational Readiness Metrics (M10.10)
+        self._lease_conflicts = _Counter()
+        self._stale_fencing_tokens = _Counter()
+        self._unresolved_outcomes = _Counter()
+        self._policy_denials = _Counter()
+
         # Per-event-type counters (no tenant data in keys)
         self._per_type_processed: dict[str, int] = defaultdict(int)
         self._per_type_lock = threading.Lock()
@@ -195,6 +201,18 @@ class ControlLoopMetrics:
 
     def record_recovery_duration(self, ms: float) -> None:
         self._recovery_latency.record(ms)
+
+    def record_lease_conflict(self) -> None:
+        self._lease_conflicts.increment()
+
+    def record_stale_fencing_token(self) -> None:
+        self._stale_fencing_tokens.increment()
+
+    def record_unresolved_outcome(self) -> None:
+        self._unresolved_outcomes.increment()
+
+    def record_policy_denial(self) -> None:
+        self._policy_denials.increment()
 
     def record_reconciliation(
         self,
@@ -299,6 +317,12 @@ class ControlLoopMetrics:
             "reconciliation_failures": self._reconciliation_failures.value,
             "reconciliation_duration_avg_ms": recon_avg,
             "last_reconciliation_at": last_rec,
+
+            # Enterprise Operational Readiness (M10.10)
+            "lease_conflicts_total": self._lease_conflicts.value,
+            "stale_fencing_tokens_total": self._stale_fencing_tokens.value,
+            "unresolved_outcomes_total": self._unresolved_outcomes.value,
+            "policy_denials_total": self._policy_denials.value,
 
             # Shared context
             "active_workers": active,

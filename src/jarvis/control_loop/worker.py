@@ -47,6 +47,7 @@ from jarvis.control_loop.health import WorkerState, worker_registry
 from jarvis.control_loop.metrics import metrics
 from jarvis.control_loop.queue import PostgresOperationalWorkQueue
 from jarvis.control_loop.slo import slo_tracker
+from jarvis.domain.recovery import RecoveryStatus
 
 logger = logging.getLogger("jarvis.control_loop.worker")
 
@@ -98,6 +99,7 @@ class ControlLoopWorker:
         observability_service: Any = None,
         learning_lifecycle_service: Any = None,
         canary_coordinator: Any = None,
+        multi_cluster_coordinator: Any = None,
         reconciliation_service: Any = None,
         reconciliation_interval_seconds: float = 30.0,
     ) -> None:
@@ -135,6 +137,7 @@ class ControlLoopWorker:
         self._observability_service = observability_service
         self._learning_lifecycle_service = learning_lifecycle_service
         self._canary_coordinator = canary_coordinator
+        self._multi_cluster_coordinator = multi_cluster_coordinator
         self._reconciliation_service = reconciliation_service
         self._reconciliation_interval = reconciliation_interval_seconds
         self._last_reconciliation_time: float = 0.0
@@ -213,12 +216,30 @@ class ControlLoopWorker:
 
             m1_svc = self._get_m1_service()
             exec_ctrl = getattr(m1_svc, "_execution_controller", None)
+            tsm = getattr(m1_svc, "_task_state_machine", None)
 
             self._canary_coordinator = CanaryRolloutCoordinator(
                 queue=self._queue,
                 execution_controller=exec_ctrl,
+                task_state_machine=tsm,
             )
         return self._canary_coordinator
+
+    def _get_multi_cluster_coordinator(self):
+        if self._multi_cluster_coordinator is None:
+            try:
+                from jarvis.api.dependencies import get_multi_cluster_canary_coordinator
+
+                self._multi_cluster_coordinator = get_multi_cluster_canary_coordinator()
+            except Exception:
+                from jarvis.canary.multi_cluster import MultiClusterCanaryCoordinator
+
+                canary_coord = self._get_canary_coordinator()
+                self._multi_cluster_coordinator = MultiClusterCanaryCoordinator(
+                    coordinator=canary_coord,
+                    rollout_repo=getattr(canary_coord, "_rollout_repo", None),
+                )
+        return self._multi_cluster_coordinator
 
     def _get_reconciliation_service(self):
         if self._reconciliation_service is None:
@@ -227,6 +248,9 @@ class ControlLoopWorker:
             self._reconciliation_service = WorkflowReconciliationService(
                 queue=self._queue,
                 canary_coordinator=self._get_canary_coordinator(),
+                multi_cluster_coordinator=self._get_multi_cluster_coordinator(),
+                self_healing_service=self._get_self_healing_service(),
+                approval_service=self._get_approval_service(),
             )
         return self._reconciliation_service
 
@@ -550,6 +574,8 @@ class ControlLoopWorker:
             self._handle_canary_stage_evaluated(event)
         elif et == ControlLoopEventType.CANARY_RECOVERY_REQUESTED:
             self._handle_canary_recovery_requested(event)
+        elif et == ControlLoopEventType.CANARY_ROLLOUT_COMPLETED:
+            self._handle_canary_rollout_completed(event)
         else:
             logger.info(
                 "No handler for event type %s (event=%s) — marking complete.",
@@ -1053,17 +1079,42 @@ class ControlLoopWorker:
                 proposal_id=proposal_id,
                 task_id=task_id,
             )
-            # Emit RECOVERY_SUCCEEDED to close the loop
-            success_event = event.make_child(
-                ControlLoopEventType.RECOVERY_SUCCEEDED,
-                aggregate_id=incident_id,
-                payload={
-                    "incident_id": incident_id,
-                    "task_id": task_id,
-                    "proposal_id": proposal_id,
-                },
+            # Evaluate observation state
+            obs, eval_result = svc.evaluate_incident_recovery(
+                tenant_id=tenant_id,
+                incident_id=incident_id,
             )
-            self._queue.enqueue(success_event)
+            if eval_result.status == RecoveryStatus.RECOVERED:
+                success_event = event.make_child(
+                    ControlLoopEventType.RECOVERY_SUCCEEDED,
+                    aggregate_id=incident_id,
+                    payload={
+                        "incident_id": incident_id,
+                        "task_id": task_id,
+                        "proposal_id": proposal_id,
+                        "signals_verified": eval_result.signals_verified,
+                    },
+                )
+                self._queue.enqueue(success_event)
+            elif eval_result.status == RecoveryStatus.ESCALATED:
+                failure_event = event.make_child(
+                    ControlLoopEventType.RECOVERY_FAILED,
+                    aggregate_id=incident_id,
+                    payload={
+                        "incident_id": incident_id,
+                        "task_id": task_id,
+                        "proposal_id": proposal_id,
+                        "reason": eval_result.summary,
+                    },
+                )
+                self._queue.enqueue(failure_event)
+            else:
+                logger.info(
+                    "RECOVERY_OBSERVED: observation active (status=%s) for incident=%s task=%s",
+                    eval_result.status.value if hasattr(eval_result.status, "value") else str(eval_result.status),
+                    incident_id,
+                    task_id,
+                )
         except Exception as exc:
             logger.warning("Could not start recovery observation: %s", exc)
             failure_event = event.make_child(
@@ -1552,6 +1603,22 @@ class ControlLoopWorker:
             )
             return
 
+        # Coordinated multi-cluster delegation: advance in lockstep across all clusters
+        plan_id = rollout.metadata.get("multi_cluster_plan_id")
+        strategy = rollout.metadata.get("strategy")
+        if plan_id and strategy == "coordinated":
+            mc_coordinator = self._get_multi_cluster_coordinator()
+            if mc_coordinator is not None:
+                logger.info(
+                    "Rollout '%s' is part of coordinated plan '%s'; triggering multi-cluster lockstep progression.",
+                    rollout.rollout_id,
+                    plan_id,
+                )
+                mc_coordinator.progress_multi_cluster_rollout(
+                    plan_id, rollout.tenant_id, operator_id=payload.get("operator_id")
+                )
+                return
+
         # 5. Policy & Human Supervision Check
         from jarvis.canary.policy import RolloutPolicyConfig
         policy = RolloutPolicyConfig.default_for_environment(
@@ -1617,6 +1684,129 @@ class ControlLoopWorker:
         """Capability M7 Phase 3: Governed canary recovery job."""
         coordinator = self._get_canary_coordinator()
         coordinator.process_recovery_job(event)
+
+    def _handle_canary_rollout_completed(self, event: ControlLoopEvent) -> None:
+        """
+        M9 Phase 5 Slice C.3: Event-driven sequential and multi-cluster progression.
+
+        Processes a CANARY_ROLLOUT_COMPLETED event emitted when a child canary rollout
+        finishes full promotion (COMPLETED).
+
+        Invariants & Verification:
+        1. Validate required event fields (plan_id, tenant_id, rollout_id).
+        2. Resolve authoritative plan and tenant from multi-cluster coordinator / repository.
+        3. Verify the child rollout actually belongs to the resolved plan and tenant.
+        4. Revalidate plan fingerprint against authoritative plan (fail-closed if tampered/stale).
+        5. Safe no-op if aggregate is already terminal (COMPLETED, ABORTED, PARTIAL_FAILURE_ABORTED).
+        6. Delegate to WorkflowReconciliationService.reconcile_multi_cluster_rollout()
+           to acquire the distributed lease, enforce monotonic fencing tokens, and progress
+           the next sequential wave or terminal aggregate safely under distributed lock.
+        7. Never mutate rollouts directly from this event handler.
+        8. Defer safely if another worker holds the distributed lease.
+        """
+        payload = event.payload or {}
+        plan_id = payload.get("plan_id") or event.aggregate_id
+        rollout_id = payload.get("rollout_id")
+        tenant_id = event.tenant_id
+
+        # 1. Validate required fields
+        if not plan_id or not rollout_id or not tenant_id:
+            logger.warning(
+                "CANARY_ROLLOUT_COMPLETED event %s missing required fields (plan_id=%s, rollout_id=%s, tenant_id=%s). Dropping.",
+                event.event_id,
+                plan_id,
+                rollout_id,
+                tenant_id,
+            )
+            return
+
+        payload_tenant = payload.get("tenant_id")
+        if payload_tenant and payload_tenant != tenant_id:
+            logger.warning(
+                "Tenant mismatch in event %s: payload tenant '%s' != event tenant '%s'. Dropping.",
+                event.event_id,
+                payload_tenant,
+                tenant_id,
+            )
+            return
+
+        # 2. Resolve authoritative plan and tenant
+        mc_coord = self._get_multi_cluster_coordinator()
+        if mc_coord is None:
+            logger.warning("MultiClusterCanaryCoordinator unavailable to handle event %s", event.event_id)
+            return
+
+        aggregate = mc_coord.get_multi_cluster_rollout(plan_id, tenant_id=tenant_id)
+        if aggregate is None:
+            logger.warning(
+                "Multi-cluster plan '%s' not found for tenant '%s' in event %s (dropping).",
+                plan_id,
+                tenant_id,
+                event.event_id,
+            )
+            return
+
+        # 3. Verify child rollout belongs to this plan
+        child_statuses = aggregate.cluster_statuses or {}
+        matching_status = next(
+            (s for s in child_statuses.values() if s.rollout_id == rollout_id),
+            None,
+        )
+        if matching_status is None:
+            coordinator = self._get_canary_coordinator()
+            child_ro = coordinator._rollout_repo.get_rollout(rollout_id, tenant_id=tenant_id)
+            if child_ro is None or child_ro.metadata.get("multi_cluster_plan_id") != plan_id:
+                logger.warning(
+                    "Child rollout '%s' does not belong to plan '%s' for tenant '%s' in event %s (dropping).",
+                    rollout_id,
+                    plan_id,
+                    tenant_id,
+                    event.event_id,
+                )
+                return
+
+        # 4. Revalidate current plan fingerprint
+        payload_fp = payload.get("plan_fingerprint")
+        if payload_fp and aggregate.plan_fingerprint and payload_fp != aggregate.plan_fingerprint:
+            logger.warning(
+                "Plan fingerprint mismatch for plan '%s' in event %s (event fp=%s, authoritative fp=%s). Dropping stale/tampered event.",
+                plan_id,
+                event.event_id,
+                payload_fp,
+                aggregate.plan_fingerprint,
+            )
+            return
+
+        # 5. Terminal check: safe no-op if plan is already terminal
+        from jarvis.domain.canary import MultiClusterRolloutState
+        if aggregate.state in (
+            MultiClusterRolloutState.COMPLETED,
+            MultiClusterRolloutState.ABORTED,
+            MultiClusterRolloutState.PARTIAL_FAILURE_ABORTED,
+            MultiClusterRolloutState.FAILED,
+        ):
+            logger.info(
+                "Plan '%s' is already in terminal state '%s'. Dropping duplicate/delayed completion event %s.",
+                plan_id,
+                aggregate.state.value,
+                event.event_id,
+            )
+            return
+
+        # 6. Delegate to WorkflowReconciliationService under distributed lease
+        recon_svc = self._get_reconciliation_service()
+        if recon_svc is None:
+            logger.warning("WorkflowReconciliationService unavailable to reconcile plan %s", plan_id)
+            return
+
+        rec = recon_svc.reconcile_multi_cluster_rollout(plan_id, tenant_id=tenant_id)
+        logger.info(
+            "Event-driven multi-cluster reconciliation completed for plan '%s' (event=%s): outcome=%s, action=%s",
+            plan_id,
+            event.event_id,
+            rec.outcome.value,
+            rec.action_taken,
+        )
 
 
 # ---------------------------------------------------------------------------

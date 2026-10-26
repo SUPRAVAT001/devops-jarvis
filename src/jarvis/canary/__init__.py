@@ -6,6 +6,7 @@ from jarvis.canary.coordinator import CanaryRolloutCoordinator
 from jarvis.canary.evaluator import CanaryEvaluator
 from jarvis.canary.policy import RolloutPolicyConfig
 from jarvis.canary.repository import PostgresCanaryRolloutRepository
+from jarvis.canary.multi_cluster import MultiClusterCanaryCoordinator
 from jarvis.canary.routing import (
     NginxIngressCanaryAdapter,
     PreflightValidationResult,
@@ -20,14 +21,24 @@ from jarvis.canary.routing import (
 from jarvis.canary.state_machine import RolloutStateMachine
 from jarvis.canary.telemetry import (
     CanaryTelemetryCollector,
+    ClusterTelemetryEndpointConfig,
+    ClusterTelemetryResolver,
     ComparativeTelemetryEvidence,
     InMemoryTelemetrySourceAdapter,
+    PrometheusTelemetrySourceAdapter,
+    TelemetryProviderType,
     TelemetrySourceAdapter,
+    VictoriaMetricsTelemetrySourceAdapter,
     WorkloadMetricPoint,
 )
 from jarvis.domain.canary import (
     CanaryMetricDifferential,
     CanaryRollout,
+    ClusterCanaryStatus,
+    MultiClusterCanaryAggregate,
+    MultiClusterCanaryPlan,
+    MultiClusterProgressionStrategy,
+    MultiClusterRolloutState,
     ObservationWindowConfig,
     RolloutStage,
     RolloutStageEvaluation,
@@ -35,6 +46,8 @@ from jarvis.domain.canary import (
     RolloutStateTransition,
     RoutingCapability,
     RoutingVerificationStatus,
+    SLIEvaluation,
+    SLIMetricStatus,
     StageDecision,
 )
 
@@ -44,12 +57,21 @@ __all__ = [
     "CanaryRollout",
     "CanaryRolloutCoordinator",
     "CanaryTelemetryCollector",
+    "ClusterCanaryStatus",
+    "ClusterTelemetryEndpointConfig",
+    "ClusterTelemetryResolver",
     "ComparativeTelemetryEvidence",
     "InMemoryTelemetrySourceAdapter",
+    "MultiClusterCanaryAggregate",
+    "MultiClusterCanaryCoordinator",
+    "MultiClusterCanaryPlan",
+    "MultiClusterProgressionStrategy",
+    "MultiClusterRolloutState",
     "NginxIngressCanaryAdapter",
     "ObservationWindowConfig",
     "PostgresCanaryRolloutRepository",
     "PreflightValidationResult",
+    "PrometheusTelemetrySourceAdapter",
     "ReplicaRatioApproximationAdapter",
     "RolloutPolicyConfig",
     "RolloutStage",
@@ -62,10 +84,14 @@ __all__ = [
     "RoutingContext",
     "RoutingVerificationResult",
     "RoutingVerificationStatus",
+    "SLIEvaluation",
+    "SLIMetricStatus",
     "StageDecision",
+    "TelemetryProviderType",
     "TelemetrySourceAdapter",
     "TrafficRoutingAdapter",
     "UnsupportedRoutingAdapter",
+    "VictoriaMetricsTelemetrySourceAdapter",
     "WorkloadMetricPoint",
     "default_routing_registry",
 ]

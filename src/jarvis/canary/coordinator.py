@@ -67,6 +67,7 @@ from jarvis.domain.canary import (
 )
 from jarvis.domain.execution import ExecutionRequest, ExecutionResult, ExecutionStatus
 from jarvis.domain.policy import PolicyDecision, PolicyDecisionType
+from jarvis.domain.task import TaskState
 from jarvis.execution.controller import ExecutionController
 from jarvis.observability.repository import PostgresOperationalEventRepository
 from jarvis.recovery.evaluator import RecoveryEvaluator
@@ -104,6 +105,8 @@ class CanaryRolloutCoordinator:
         recovery_evaluator: RecoveryEvaluator | None = None,
         learning_lifecycle_service: Any | None = None,
         event_repo: PostgresOperationalEventRepository | None = None,
+        task_state_machine: Any | None = None,
+        telemetry_resolver: Any | None = None,
     ) -> None:
         self._rollout_repo = rollout_repo or PostgresCanaryRolloutRepository()
         self._state_machine = state_machine or RolloutStateMachine()
@@ -119,12 +122,31 @@ class CanaryRolloutCoordinator:
                 )
             else:
                 self._telemetry_collector = CanaryTelemetryCollector()
+
+        if telemetry_resolver is not None:
+            self._telemetry_collector.telemetry_resolver = telemetry_resolver
+
         self._evaluator = evaluator or CanaryEvaluator()
         self._execution_controller = execution_controller
         self._routing_registry = routing_registry or default_routing_registry
         self._recovery_evaluator = recovery_evaluator or RecoveryEvaluator()
         self._learning_lifecycle_service = learning_lifecycle_service
         self._event_repo = event_repo
+        self._task_state_machine = task_state_machine
+
+    @property
+    def telemetry_collector(self) -> CanaryTelemetryCollector:
+        return self._telemetry_collector
+
+    def _get_tsm(self) -> Any:
+        """Resolve TaskStateMachine for lifecycle synchronization."""
+        if self._task_state_machine is not None:
+            return self._task_state_machine
+        try:
+            from jarvis.api.dependencies import get_task_state_machine
+            return get_task_state_machine()
+        except Exception:
+            return None
 
     # -----------------------------------------------------------------------
     # 1. Observation Job Scheduling
@@ -700,6 +722,31 @@ class CanaryRolloutCoordinator:
         self._rollout_repo.save_rollout(rollout)
         self._rollout_repo.save_transition(trans)
 
+        # Synchronize task lifecycle: transition associated task from VERIFYING to ROLLED_BACK
+        tsm = self._get_tsm()
+        if rollout.task_id and tsm is not None:
+            try:
+                task = tsm.get_task(rollout.task_id, tenant_id=rollout.tenant_id)
+                if task and task.state == TaskState.VERIFYING:
+                    tsm.transition(
+                        rollout.task_id,
+                        TaskState.ROLLING_BACK,
+                        tenant_id=rollout.tenant_id,
+                        reason=f"Canary rollout aborted: {reason}",
+                    )
+                    tsm.transition(
+                        rollout.task_id,
+                        TaskState.ROLLED_BACK,
+                        tenant_id=rollout.tenant_id,
+                        reason="Governed recovery restored 100% traffic to stable baseline",
+                    )
+            except Exception as task_err:
+                logger.warning(
+                    "Could not update task %s to ROLLED_BACK on canary abort: %s",
+                    rollout.task_id,
+                    task_err,
+                )
+
         # Trigger M6 post-change verification and M4.2 memory integration at terminal boundary
         self._invoke_terminal_integrations(rollout, succeeded=False, aborted=True)
 
@@ -744,6 +791,25 @@ class CanaryRolloutCoordinator:
         )
         self._rollout_repo.save_rollout(rollout)
         self._rollout_repo.save_transition(trans)
+
+        # Synchronize task lifecycle: transition associated task to FAILED
+        tsm = self._get_tsm()
+        if rollout.task_id and tsm is not None:
+            try:
+                task = tsm.get_task(rollout.task_id, tenant_id=rollout.tenant_id)
+                if task and task.state in (TaskState.VERIFYING, TaskState.ROLLING_BACK, TaskState.EXECUTING):
+                    tsm.transition(
+                        rollout.task_id,
+                        TaskState.FAILED,
+                        tenant_id=rollout.tenant_id,
+                        reason=f"Canary recovery failed requiring intervention: {reason}",
+                    )
+            except Exception as task_err:
+                logger.warning(
+                    "Could not update task %s to FAILED on intervention required: %s",
+                    rollout.task_id,
+                    task_err,
+                )
 
         self._invoke_terminal_integrations(rollout, succeeded=False, aborted=True)
         return rollout
@@ -1150,7 +1216,66 @@ class CanaryRolloutCoordinator:
         self._rollout_repo.save_rollout(rollout)
         self._rollout_repo.save_transition(trans)
 
+        # Synchronize task lifecycle: transition associated task from VERIFYING to SUCCESS
+        tsm = self._get_tsm()
+        if rollout.task_id and tsm is not None:
+            try:
+                task = tsm.get_task(rollout.task_id, tenant_id=rollout.tenant_id)
+                if task and task.state == TaskState.VERIFYING:
+                    tsm.transition(
+                        rollout.task_id,
+                        TaskState.SUCCESS,
+                        tenant_id=rollout.tenant_id,
+                        reason="Progressive canary observation completed with full promotion",
+                    )
+            except Exception as task_err:
+                logger.warning(
+                    "Could not update task %s to SUCCESS on canary completion: %s",
+                    rollout.task_id,
+                    task_err,
+                )
+
         self._invoke_terminal_integrations(rollout, succeeded=True, aborted=False)
+
+        # M9 Phase 5 Slice C.3: Event-driven progression trigger for multi-cluster child completions
+        plan_id = rollout.metadata.get("multi_cluster_plan_id") if rollout.metadata else None
+        if plan_id and self._queue is not None:
+            try:
+                now = datetime.now(timezone.utc)
+                event_id = f"ccmp-{uuid4().hex[:31]}"
+                event = ControlLoopEvent(
+                    event_id=event_id,
+                    tenant_id=rollout.tenant_id,
+                    event_type=ControlLoopEventType.CANARY_ROLLOUT_COMPLETED,
+                    aggregate_id=plan_id,
+                    correlation_id=plan_id,
+                    priority=EventPriority.HIGH,
+                    timestamp=now,
+                    payload={
+                        "plan_id": plan_id,
+                        "tenant_id": rollout.tenant_id,
+                        "rollout_id": rollout.rollout_id,
+                        "plan_fingerprint": rollout.metadata.get("plan_fingerprint"),
+                        "cluster": rollout.metadata.get("cluster") or rollout.cluster,
+                        "strategy": rollout.metadata.get("strategy"),
+                        "operator_id": operator_id,
+                        "completed_at": now.isoformat(),
+                    },
+                )
+                self._queue.enqueue(event)
+                logger.info(
+                    "Emitted CANARY_ROLLOUT_COMPLETED event %s for multi-cluster plan '%s' (child rollout '%s').",
+                    event_id,
+                    plan_id,
+                    rollout.rollout_id,
+                )
+            except Exception as q_err:
+                logger.warning(
+                    "Failed to enqueue CANARY_ROLLOUT_COMPLETED event for rollout '%s' (periodic reconciliation will recover): %s",
+                    rollout.rollout_id,
+                    q_err,
+                )
+
         return rollout
 
     def create_rollout(
@@ -1171,12 +1296,13 @@ class CanaryRolloutCoordinator:
         stable_digest: str | None = None,
         idempotency_key: str | None = None,
         operator_id: str | None = None,
+        metadata: dict[str, Any] | None = None,
     ) -> CanaryRollout:
         """Create and initialize a new CanaryRollout in STAGE_OBSERVING for stage 1 (10%)."""
         rollout_id = f"ro-{uuid4().hex[:12]}"
         now = datetime.now(timezone.utc)
         canary_name = canary_workload_name or f"{workload_name}-canary"
-        cfg = observation_config or ObservationWindowConfig(environment=environment)
+        cfg = observation_config or ObservationWindowConfig.default_for_environment(environment)
 
         ctx = RoutingContext(
             tenant_id=tenant_id,
@@ -1214,6 +1340,7 @@ class CanaryRolloutCoordinator:
             verified_weight=10.0,
             stage_started_at=now,
             observation_config=cfg,
+            metadata=metadata or {},
             created_at=now,
             updated_at=now,
         )

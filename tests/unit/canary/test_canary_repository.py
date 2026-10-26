@@ -88,6 +88,20 @@ def test_save_and_get_rollout(repo, tenant_a):
     assert retrieved.requested_weight == 10.0
 
 
+def test_update_rollout_alias(repo, tenant_a):
+    """Verify update_rollout alias functions identically to save_rollout."""
+    rollout = build_rollout(tenant_a, workload="order-service")
+    repo.save_rollout(rollout)
+
+    rollout.current_state = RolloutState.COMPLETED
+    updated = repo.update_rollout(rollout)
+    assert updated.current_state == RolloutState.COMPLETED
+
+    retrieved = repo.get_rollout(rollout.rollout_id, tenant_a)
+    assert retrieved is not None
+    assert retrieved.current_state == RolloutState.COMPLETED
+
+
 def test_strict_multi_tenant_isolation(repo, tenant_a, tenant_b):
     """Verify tenant isolation across get, list, and delete operations."""
     rollout_a = build_rollout(tenant_a, workload="service-a")

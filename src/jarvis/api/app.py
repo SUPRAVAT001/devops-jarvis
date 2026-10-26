@@ -1,3 +1,4 @@
+import asyncio
 import logging
 import os
 from contextlib import asynccontextmanager
@@ -9,7 +10,7 @@ from uuid import uuid4
 logger = logging.getLogger("jarvis.api")
 
 import jwt
-from fastapi import Depends, FastAPI, HTTPException, Query, status
+from fastapi import Depends, FastAPI, Header, HTTPException, Query, status
 from fastapi.responses import FileResponse
 from fastapi.staticfiles import StaticFiles
 
@@ -20,10 +21,12 @@ from jarvis.api.auth import (
 )
 from jarvis.api.dependencies import (
     get_approval_service,
+    get_audit_lineage_service,
     get_audit_repository,
     get_canary_coordinator,
     get_canary_repository,
     get_cluster_health_collector,
+    get_multi_cluster_canary_coordinator,
     get_cluster_health_repository,
     get_cluster_repository,
     get_context_graph_repository,
@@ -32,6 +35,10 @@ from jarvis.api.dependencies import (
     get_dependency_safety_analyzer,
     get_engineering_context_service,
     get_evidence_snapshot_service,
+    get_host_incident_analysis_service,
+    get_host_observation_service,
+    get_host_repository,
+    get_host_resolver,
     get_incident_timeline_service,
     get_intent_provider,
     get_m1_service,
@@ -40,6 +47,7 @@ from jarvis.api.dependencies import (
     get_post_change_repository,
     get_post_incident_learning_service,
     get_pre_change_assessment_service,
+    get_incident_lifecycle_coordinator,
     get_pre_change_repository,
     get_rca_service,
     get_remediation_outcome_service,
@@ -53,7 +61,18 @@ from jarvis.api.schemas import (
     ApprovalActionRequest,
     ApprovalResponse,
     AuditEventResponse,
+    AuditLineageExportPackage,
+    AuditLineageGraph,
     CapacitySummaryResponse,
+    IncidentClosureSummaryResponse,
+    IncidentDecisionResponse,
+    IncidentLifecycleApproveRequest,
+    IncidentLifecycleCloseRequest,
+    IncidentLifecycleListResponse,
+    IncidentLifecycleResponse,
+    IncidentLifecycleStartRequest,
+    IncidentLifecycleStepRequest,
+    IncidentLifecycleTransitionResponse,
     ChangeRecordListResponse,
     ChangeRecordResponse,
     ClusterHealthListResponse,
@@ -81,6 +100,11 @@ from jarvis.api.schemas import (
     FailoverEvaluateResponse,
     FailoverProposalListResponse,
     FailoverProposeRequest,
+    HostHealthIndicatorsResponse,
+    HostObservationListResponse,
+    HostObservationProvenanceResponse,
+    HostObservationRequest,
+    HostObservationResponse,
     IncidentEvidenceResponse,
     IncidentEvidenceSnapshotResponse,
     IncidentHistoryResponse,
@@ -109,11 +133,23 @@ from jarvis.api.schemas import (
     RemediationEvaluationResponse,
     RemediationListResponse,
     RemediationOutcomeResponse,
+    RemediationPlanActionCreateRequest,
+    RemediationPlanActionResponse,
+    RemediationPlanAssessRiskRequest,
+    RemediationPlanAuditVerificationResponse,
+    RemediationPlanCreateRequest,
+    RemediationPlanExecuteRequest,
+    RemediationPlanFromIncidentRequest,
+    RemediationPlanListResponse,
+    RemediationPlanOutcomeVerificationRequest,
+    RemediationPlanOutcomeVerificationResponse,
+    RemediationPlanResponse,
     RemediationProposalResponse,
     RootCauseProposalResponse,
     RoutingCandidateResponse,
     RoutingDecisionResponse,
     RoutingEvaluationRequest,
+    ServiceObservationResponse,
     SimilarIncidentMatchResponse,
     SimilarIncidentsResponse,
     SimilarityReasonResponse,
@@ -129,8 +165,10 @@ from jarvis.api.schemas import (
 from jarvis.domain.cluster import (
     AmbiguousRoutingError,
     Cluster,
+    ClusterDisabledError,
     ClusterHealthSnapshot,
     ClusterNotFoundError,
+    ClusterUnauthorizedError,
     NoEligibleClusterError,
     RoutingDecision,
 )
@@ -150,9 +188,51 @@ from jarvis.remediation.exceptions import (
     StatelessBoundaryViolationError,
     TenantMismatchError,
 )
+from jarvis.domain.actions import (
+    ActionType,
+    DeploymentAction,
+    HostRollbackAction,
+    HostServiceAction,
+    ServiceTargetState,
+)
+from jarvis.domain.auth import AuthenticatedPrincipal
+from jarvis.domain.host import (
+    HostNotFoundError,
+    HostUnauthorizedError,
+    HostUnavailableError,
+)
+from jarvis.incident import (
+    IncidentClosureIneligibleError,
+    IncidentDecision,
+    IncidentLifecycleConcurrencyError,
+    IncidentLifecycleCoordinator,
+    IncidentLifecycleRecord,
+    InvalidIncidentLifecycleTransitionError,
+    UnauthorizedWorkflowActionError,
+)
+from jarvis.domain.host_observation import (
+    HostObservation,
+    HostReachability,
+    ObservationErrorCategory,
+    ObservationStatus,
+    ServiceObservation,
+)
+from jarvis.domain.remediation_plan import (
+    OutcomeVerificationResult,
+    OutcomeVerificationStatus,
+    PlanActionStatus,
+    RemediationPlan,
+    RemediationPlanAction,
+    RemediationPlanStatus,
+)
 from jarvis.domain.observability import OperationalEvent
 from jarvis.approval.service import ApprovalService
 from jarvis.audit.repository import PostgresAuditRepository
+from jarvis.audit.lineage import (
+    AuditLineageService,
+    AuditSigningKeyConfigurationError,
+    LineageNotFoundError,
+)
 from jarvis.domain.intent import IntentSchema
 from jarvis.llm.base import BaseLLMProvider
 from jarvis.orchestration.service import M1OrchestrationService
@@ -177,11 +257,18 @@ from jarvis.api.schemas import (
     CanaryRolloutResponse,
     CanaryTransitionListResponse,
     CanaryTransitionResponse,
+    ClusterCanaryStatusResponse,
+    MultiClusterCanaryAggregateResponse,
+    MultiClusterCanaryPlanListResponse,
+    MultiClusterPlanCreateRequest,
 )
 from jarvis.domain.canary import (
     CanaryRollout,
     ConflictingIdempotencyKeyError,
     M7_ADVISORY_DISCLAIMER,
+    MultiClusterCanaryAggregate,
+    MultiClusterCanaryPlan,
+    MultiClusterProgressionStrategy,
     ObservationWindowConfig,
     RolloutIllegalTransitionError,
     RolloutPreconditionError,
@@ -203,6 +290,14 @@ def recover_interrupted_tasks() -> None:
 
 @asynccontextmanager
 async def lifespan(app: FastAPI):
+    # M10.10: Validate startup and enterprise configuration
+    try:
+        from jarvis.api.config_validation import validate_startup_configuration
+        validate_startup_configuration()
+    except Exception as _cfg_exc:
+        logger.critical("Startup configuration validation failed: %s", _cfg_exc)
+        raise
+
     recover_interrupted_tasks()
     # M9 Phase 3: Autonomous startup workflow reconciliation
     try:
@@ -274,6 +369,49 @@ def health() -> dict[str, str]:
     return {
         "status": "ok",
         "version": "0.1.0",
+    }
+
+
+@app.get(
+    "/livez",
+    tags=["system"],
+    summary="Process liveness probe",
+    description="Returns HTTP 200 indicating that the HTTP process is running and responsive.",
+)
+def livez() -> dict[str, Any]:
+    return {
+        "status": "alive",
+        "timestamp": datetime.now(timezone.utc).isoformat(),
+        "service": "devops-jarvis",
+    }
+
+
+@app.get(
+    "/readyz",
+    tags=["system"],
+    summary="Dependency readiness probe",
+    description="Returns HTTP 200 when required dependencies (PostgreSQL) are healthy, or HTTP 503 if unready.",
+)
+def readyz() -> dict[str, Any]:
+    from jarvis.db.session import check_db_connectivity
+    db_ok = check_db_connectivity()
+    if not db_ok:
+        raise HTTPException(
+            status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
+            detail={
+                "status": "not_ready",
+                "database": "unreachable",
+                "message": "Database ping failed; service not ready for traffic.",
+                "timestamp": datetime.now(timezone.utc).isoformat(),
+            },
+        )
+    return {
+        "status": "ready",
+        "database": "connected",
+        "timestamp": datetime.now(timezone.utc).isoformat(),
+        "dependencies": {
+            "database": "ok",
+        },
     }
 
 
@@ -467,6 +605,13 @@ async def create_task(
     intent_provider: BaseLLMProvider = Depends(get_intent_provider),
     orchestration_service: M1OrchestrationService = Depends(get_m1_service),
 ) -> CreateTaskResponse:
+    roles = set(context.roles)
+    if not (roles & {"operator", "admin"}):
+        raise HTTPException(
+            status_code=status.HTTP_403_FORBIDDEN,
+            detail=f"Caller roles {context.roles} are not authorized to create tasks.",
+        )
+
     task_id = str(uuid4())
 
     intent = await intent_provider.complete(
@@ -615,6 +760,13 @@ def approve_task(
     ),
     task_state_machine: TaskStateMachine = Depends(get_task_state_machine),
 ) -> TaskResponse:
+    roles = set(context.roles)
+    if not (roles & {"operator", "admin"}):
+        raise HTTPException(
+            status_code=status.HTTP_403_FORBIDDEN,
+            detail=f"Caller roles {context.roles} are not authorized to approve operations.",
+        )
+
     # Step 1 — record the approval decision
     try:
         approval = approval_service.approve(
@@ -635,17 +787,33 @@ def approve_task(
         ) from exc
 
     # Step 2 — resume the task pipeline from persisted ExecutionContext
-    try:
-        orchestration_service.resume_approved_task(
-            task_id=approval.task_id,
-            tenant_id=context.tenant_id,
-            approval=approval,
-        )
-    except ValueError as exc:
-        raise HTTPException(
-            status_code=status.HTTP_409_CONFLICT,
-            detail=str(exc),
-        ) from exc
+    if approval.action_id and approval.action_id.startswith("mcplan-"):
+        plan_id = approval.action_id[len("mcplan-") :]
+        try:
+            mc_coord = get_multi_cluster_canary_coordinator()
+            mc_coord.approve_multi_cluster_rollout(
+                plan_id=plan_id,
+                approver_id=body.approver_id,
+                tenant_id=context.tenant_id,
+                comment=body.comment,
+            )
+        except ValueError as exc:
+            raise HTTPException(
+                status_code=status.HTTP_409_CONFLICT,
+                detail=str(exc),
+            ) from exc
+    else:
+        try:
+            orchestration_service.resume_approved_task(
+                task_id=approval.task_id,
+                tenant_id=context.tenant_id,
+                approval=approval,
+            )
+        except ValueError as exc:
+            raise HTTPException(
+                status_code=status.HTTP_409_CONFLICT,
+                detail=str(exc),
+            ) from exc
 
     # Step 3 — return the final task state
     task = task_state_machine.get_task(
@@ -705,6 +873,13 @@ def reject_task(
     ),
     task_state_machine: TaskStateMachine = Depends(get_task_state_machine),
 ) -> TaskResponse:
+    roles = set(context.roles)
+    if not (roles & {"operator", "admin"}):
+        raise HTTPException(
+            status_code=status.HTTP_403_FORBIDDEN,
+            detail=f"Caller roles {context.roles} are not authorized to reject operations.",
+        )
+
     # Step 1 — record the rejection decision
     try:
         approval = approval_service.reject(
@@ -725,17 +900,33 @@ def reject_task(
         ) from exc
 
     # Step 2 — drive the task to REJECTED terminal state
-    try:
-        orchestration_service.resume_rejected_task(
-            task_id=approval.task_id,
-            tenant_id=context.tenant_id,
-            reason=body.comment or "Rejected by approver.",
-        )
-    except ValueError as exc:
-        raise HTTPException(
-            status_code=status.HTTP_409_CONFLICT,
-            detail=str(exc),
-        ) from exc
+    if approval.action_id and approval.action_id.startswith("mcplan-"):
+        plan_id = approval.action_id[len("mcplan-") :]
+        try:
+            mc_coord = get_multi_cluster_canary_coordinator()
+            mc_coord.reject_multi_cluster_rollout(
+                plan_id=plan_id,
+                approver_id=body.approver_id,
+                tenant_id=context.tenant_id,
+                comment=body.comment,
+            )
+        except ValueError as exc:
+            raise HTTPException(
+                status_code=status.HTTP_409_CONFLICT,
+                detail=str(exc),
+            ) from exc
+    else:
+        try:
+            orchestration_service.resume_rejected_task(
+                task_id=approval.task_id,
+                tenant_id=context.tenant_id,
+                reason=body.comment or "Rejected by approver.",
+            )
+        except ValueError as exc:
+            raise HTTPException(
+                status_code=status.HTTP_409_CONFLICT,
+                detail=str(exc),
+            ) from exc
 
     task = task_state_machine.get_task(
         approval.task_id,
@@ -4982,3 +5173,3049 @@ def list_canary_transitions(
         rollout_id=rollout_id,
         tenant_id=context.tenant_id,
     )
+
+
+# ---------------------------------------------------------------------------
+# Multi-Cluster Canary Rollout Endpoints
+# ---------------------------------------------------------------------------
+
+
+def _aggregate_to_response(agg: MultiClusterCanaryAggregate) -> MultiClusterCanaryAggregateResponse:
+    cluster_statuses_resp = {}
+    for c_name, st in agg.cluster_statuses.items():
+        cluster_statuses_resp[c_name] = ClusterCanaryStatusResponse(
+            cluster=st.cluster,
+            rollout_id=st.rollout_id,
+            state=st.state.value if hasattr(st.state, "value") else str(st.state),
+            current_stage=st.current_stage.value if hasattr(st.current_stage, "value") else str(st.current_stage),
+            verified_weight=st.verified_weight,
+            latest_decision=st.latest_decision.value if hasattr(st.latest_decision, "value") and st.latest_decision else (str(st.latest_decision) if st.latest_decision else None),
+            telemetry_status=st.telemetry_status,
+            sli_evaluations=st.sli_evaluations,
+            progression_status=st.progression_status,
+            is_stale=st.is_stale,
+            query_failure=st.query_failure,
+            error=st.error,
+            updated_at=st.updated_at.isoformat(),
+        )
+    return MultiClusterCanaryAggregateResponse(
+        plan_id=agg.plan_id,
+        tenant_id=agg.tenant_id,
+        workload_name=agg.workload_name,
+        strategy=agg.strategy.value if hasattr(agg.strategy, "value") else str(agg.strategy),
+        state=agg.state.value if hasattr(agg.state, "value") else str(agg.state),
+        target_clusters=agg.target_clusters,
+        active_cluster_index=agg.active_cluster_index,
+        cluster_statuses=cluster_statuses_resp,
+        failure_reason=agg.failure_reason,
+        plan_fingerprint=agg.plan_fingerprint,
+        approval_id=agg.approval_id,
+        approval_status=agg.approval_status,
+        requires_approval=agg.requires_approval,
+        risk_level=agg.risk_level,
+        governance_reasons=agg.governance_reasons or [],
+        simulation_passed=agg.simulation_passed,
+        created_at=agg.created_at.isoformat(),
+        updated_at=agg.updated_at.isoformat(),
+    )
+
+
+@app.post(
+    "/api/v1/canary/multi-cluster/plans",
+    response_model=MultiClusterCanaryAggregateResponse,
+    status_code=status.HTTP_201_CREATED,
+    tags=["canary"],
+    summary="Create and initialize a multi-cluster canary rollout plan",
+)
+def create_multi_cluster_plan(
+    request: MultiClusterPlanCreateRequest,
+    context: AuthenticatedContext = Depends(get_authenticated_context),
+    coordinator=Depends(get_multi_cluster_canary_coordinator),
+):
+    """
+    Create a new multi-cluster progressive canary rollout strictly scoped to authenticated tenant.
+    Enforces tenant boundaries, cluster eligibility, and progression strategy.
+    """
+    obs_config = ObservationWindowConfig(
+        environment=request.environment,
+        dwell_seconds=request.dwell_seconds,
+        min_samples=request.min_samples,
+        max_observation_seconds=request.max_observation_seconds,
+        freshness_threshold_seconds=request.freshness_threshold_seconds,
+    )
+    try:
+        strat = MultiClusterProgressionStrategy(request.strategy)
+    except ValueError:
+        strat = MultiClusterProgressionStrategy.SEQUENTIAL
+
+    plan = MultiClusterCanaryPlan(
+        tenant_id=context.tenant_id,
+        workload_name=request.workload_name,
+        target_image=request.target_image,
+        stable_image=request.stable_image,
+        clusters=request.clusters,
+        namespace=request.namespace,
+        environment=request.environment,
+        strategy=strat,
+        observation_config=obs_config,
+        operator_id=context.user_id,
+        metadata=request.metadata,
+    )
+
+    try:
+        agg = coordinator.create_multi_cluster_rollout(plan)
+        return _aggregate_to_response(agg)
+    except (ClusterNotFoundError, ClusterDisabledError, ClusterUnauthorizedError) as e:
+        raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail=str(e)) from e
+    except Exception as exc:
+        logger.error("Failed to create multi-cluster canary plan: %s", exc)
+        raise HTTPException(
+            status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
+            detail=f"Failed to create multi-cluster canary plan: {exc}",
+        ) from exc
+
+
+@app.get(
+    "/api/v1/canary/multi-cluster/plans",
+    response_model=MultiClusterCanaryPlanListResponse,
+    tags=["canary"],
+    summary="List active multi-cluster canary rollout plans for tenant",
+)
+def list_multi_cluster_plans(
+    context: AuthenticatedContext = Depends(get_authenticated_context),
+    coordinator=Depends(get_multi_cluster_canary_coordinator),
+):
+    """
+    List all active and tracked multi-cluster canary plans strictly scoped to authenticated tenant.
+    """
+    active_plans = coordinator.discover_active_plans(tenant_id=context.tenant_id)
+    results = []
+    for plan_id, _ in active_plans:
+        agg = coordinator.get_multi_cluster_rollout(plan_id, context.tenant_id)
+        if agg is not None:
+            results.append(_aggregate_to_response(agg))
+    return MultiClusterCanaryPlanListResponse(
+        items=results,
+        total=len(results),
+        tenant_id=context.tenant_id,
+    )
+
+
+@app.get(
+    "/api/v1/canary/multi-cluster/plans/{plan_id}",
+    response_model=MultiClusterCanaryAggregateResponse,
+    tags=["canary"],
+    summary="Get unified status for a multi-cluster canary rollout",
+)
+def get_multi_cluster_plan(
+    plan_id: str,
+    context: AuthenticatedContext = Depends(get_authenticated_context),
+    coordinator=Depends(get_multi_cluster_canary_coordinator),
+):
+    """
+    Retrieve unified aggregate and per-cluster rollout status for a multi-cluster canary plan.
+    Strictly scoped to authenticated tenant; returns 404 on tenant mismatch.
+    """
+    agg = coordinator.get_multi_cluster_rollout(plan_id, context.tenant_id)
+    if agg is None:
+        raise HTTPException(
+            status_code=status.HTTP_404_NOT_FOUND,
+            detail=f"Multi-cluster canary plan '{plan_id}' not found",
+        )
+    return _aggregate_to_response(agg)
+
+
+@app.post(
+    "/api/v1/canary/multi-cluster/plans/{plan_id}/approve",
+    response_model=MultiClusterCanaryAggregateResponse,
+    tags=["canary"],
+    summary="Approve a multi-cluster canary plan awaiting approval",
+)
+def approve_multi_cluster_plan(
+    plan_id: str,
+    body: ApprovalActionRequest,
+    context: AuthenticatedContext = Depends(get_authenticated_context),
+    coordinator=Depends(get_multi_cluster_canary_coordinator),
+):
+    """
+    Approve a multi-cluster canary plan awaiting human governance approval.
+    Verifies tenant ownership and plan specification integrity before actuating rollouts.
+    """
+    if body.approver_id and body.approver_id != context.user_id:
+        raise HTTPException(
+            status_code=status.HTTP_403_FORBIDDEN,
+            detail=f"Authenticated identity '{context.user_id}' cannot submit approval on behalf of approver '{body.approver_id}'.",
+        )
+    effective_approver_id = context.user_id or body.approver_id
+    try:
+        agg = coordinator.approve_multi_cluster_rollout(
+            plan_id=plan_id,
+            approver_id=effective_approver_id,
+            tenant_id=context.tenant_id,
+            comment=body.comment,
+        )
+        return _aggregate_to_response(agg)
+    except ValueError as exc:
+        raise HTTPException(status_code=status.HTTP_409_CONFLICT, detail=str(exc)) from exc
+
+
+@app.post(
+    "/api/v1/canary/multi-cluster/plans/{plan_id}/reject",
+    response_model=MultiClusterCanaryAggregateResponse,
+    tags=["canary"],
+    summary="Reject a multi-cluster canary plan awaiting approval",
+)
+def reject_multi_cluster_plan(
+    plan_id: str,
+    body: ApprovalActionRequest,
+    context: AuthenticatedContext = Depends(get_authenticated_context),
+    coordinator=Depends(get_multi_cluster_canary_coordinator),
+):
+    """
+    Reject a multi-cluster canary plan awaiting human governance approval.
+    Transitions plan aggregate to FAILED and child statuses to ABORTED.
+    """
+    if body.approver_id and body.approver_id != context.user_id:
+        raise HTTPException(
+            status_code=status.HTTP_403_FORBIDDEN,
+            detail=f"Authenticated identity '{context.user_id}' cannot submit rejection on behalf of approver '{body.approver_id}'.",
+        )
+    effective_approver_id = context.user_id or body.approver_id
+    try:
+        agg = coordinator.reject_multi_cluster_rollout(
+            plan_id=plan_id,
+            approver_id=effective_approver_id,
+            tenant_id=context.tenant_id,
+            comment=body.comment,
+        )
+        return _aggregate_to_response(agg)
+    except ValueError as exc:
+        raise HTTPException(status_code=status.HTTP_409_CONFLICT, detail=str(exc)) from exc
+
+
+# ===========================================================================
+# M9 Phase 4 Slice A: Unified Audit Lineage Endpoints
+# ===========================================================================
+
+
+@app.get(
+    "/api/v1/audit/lineage/tasks/{task_id}",
+    response_model=AuditLineageGraph,
+    tags=["audit"],
+    summary="Retrieve unified audit lineage for a task",
+    description=(
+        "Returns the complete causal operational lineage for a task, assembling "
+        "intent, plan, risk, policy, simulation, approval, lease, actuation, "
+        "verification, and rollback evidence with SHA-256 hash-chain integrity verification."
+    ),
+)
+def get_task_audit_lineage(
+    task_id: str,
+    context: AuthenticatedContext = Depends(get_authenticated_context),
+    service: AuditLineageService = Depends(get_audit_lineage_service),
+) -> AuditLineageGraph:
+    """
+    Retrieve unified audit lineage for a task strictly scoped to authenticated tenant.
+    Returns 404 for nonexistent or cross-tenant tasks without revealing existence.
+    """
+    try:
+        return service.get_task_lineage(task_id, context.tenant_id)
+    except LineageNotFoundError as exc:
+        raise HTTPException(
+            status_code=status.HTTP_404_NOT_FOUND,
+            detail=f"Task '{task_id}' not found.",
+        ) from exc
+    except Exception as exc:
+        logger.exception("Failed to reconstruct audit lineage for task '%s': %s", task_id, exc)
+        raise HTTPException(
+            status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
+            detail="Failed to reconstruct audit lineage due to an internal error.",
+        ) from exc
+
+
+@app.get(
+    "/api/v1/audit/lineage/canary/{rollout_id}",
+    response_model=AuditLineageGraph,
+    tags=["audit"],
+    summary="Retrieve unified audit lineage for a canary rollout",
+    description=(
+        "Returns the complete causal operational lineage for a canary rollout, assembling "
+        "rollout specifications, parent task governance, evaluations, transitions, "
+        "and outcome records with SHA-256 hash-chain integrity verification."
+    ),
+)
+def get_canary_audit_lineage(
+    rollout_id: str,
+    context: AuthenticatedContext = Depends(get_authenticated_context),
+    service: AuditLineageService = Depends(get_audit_lineage_service),
+) -> AuditLineageGraph:
+    """
+    Retrieve unified audit lineage for a canary rollout strictly scoped to authenticated tenant.
+    Returns 404 for nonexistent or cross-tenant rollouts without revealing existence.
+    """
+    try:
+        return service.get_canary_lineage(rollout_id, context.tenant_id)
+    except LineageNotFoundError as exc:
+        raise HTTPException(
+            status_code=status.HTTP_404_NOT_FOUND,
+            detail=f"Canary rollout '{rollout_id}' not found.",
+        ) from exc
+    except Exception as exc:
+        logger.exception("Failed to reconstruct audit lineage for canary rollout '%s': %s", rollout_id, exc)
+        raise HTTPException(
+            status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
+            detail="Failed to reconstruct audit lineage due to an internal error.",
+        ) from exc
+
+
+@app.get(
+    "/api/v1/audit/lineage/multi-cluster/{plan_id}",
+    response_model=AuditLineageGraph,
+    tags=["audit"],
+    summary="Retrieve unified audit lineage for a multi-cluster canary plan",
+    description=(
+        "Returns the complete causal operational lineage for a multi-cluster canary plan, assembling "
+        "aggregate plan governance, risk, policy, simulation, approvals, child rollout progression, "
+        "and aggregate outcome with SHA-256 hash-chain integrity verification."
+    ),
+)
+def get_multi_cluster_audit_lineage(
+    plan_id: str,
+    context: AuthenticatedContext = Depends(get_authenticated_context),
+    service: AuditLineageService = Depends(get_audit_lineage_service),
+) -> AuditLineageGraph:
+    """
+    Retrieve unified audit lineage for a multi-cluster plan strictly scoped to authenticated tenant.
+    Returns 404 for nonexistent or cross-tenant plans without revealing existence.
+    """
+    try:
+        return service.get_multi_cluster_lineage(plan_id, context.tenant_id)
+    except LineageNotFoundError as exc:
+        raise HTTPException(
+            status_code=status.HTTP_404_NOT_FOUND,
+            detail=f"Multi-cluster canary plan '{plan_id}' not found.",
+        ) from exc
+    except Exception as exc:
+        logger.exception("Failed to reconstruct audit lineage for multi-cluster plan '%s': %s", plan_id, exc)
+        raise HTTPException(
+            status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
+            detail="Failed to reconstruct audit lineage due to an internal error.",
+        ) from exc
+
+
+@app.get(
+    "/api/v1/audit/lineage/{entity_type}/{entity_id}/export",
+    response_model=AuditLineageExportPackage,
+    tags=["audit"],
+    summary="Export deterministic audit lineage package",
+    description=(
+        "Exports a versioned, canonical JSON audit lineage package for a task, "
+        "canary rollout, or multi-cluster plan with SHA-256 manifest verification, "
+        "strictly scoped to the authenticated tenant."
+    ),
+)
+def export_audit_lineage(
+    entity_type: str,
+    entity_id: str,
+    context: AuthenticatedContext = Depends(get_authenticated_context),
+    service: AuditLineageService = Depends(get_audit_lineage_service),
+) -> AuditLineageExportPackage:
+    """
+    Export unified audit lineage package strictly scoped to authenticated tenant.
+    Rejects unsupported entity types and malformed identifiers with 400 Bad Request.
+    Returns 404 for nonexistent or cross-tenant entities without revealing existence.
+    """
+    try:
+        return service.export_lineage(entity_type, entity_id, context.tenant_id)
+    except ValueError as exc:
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail=str(exc),
+        ) from exc
+    except LineageNotFoundError as exc:
+        raise HTTPException(
+            status_code=status.HTTP_404_NOT_FOUND,
+            detail=f"{entity_type.capitalize()} '{entity_id}' not found.",
+        ) from exc
+    except AuditSigningKeyConfigurationError as exc:
+        logger.error("Audit lineage signing key misconfigured: %s", exc)
+        raise HTTPException(
+            status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
+            detail="Audit lineage export failed: signing key misconfigured.",
+        ) from exc
+    except Exception as exc:
+        logger.exception("Failed to export audit lineage for %s '%s': %s", entity_type, entity_id, exc)
+        raise HTTPException(
+            status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
+            detail="Failed to export audit lineage due to an internal error.",
+        ) from exc
+
+
+# ===========================================================================
+# M10.1G: Multi-Action Remediation Plan Inspector & Governance Endpoints
+# ===========================================================================
+
+
+def _plan_to_response(plan: RemediationPlan, service: Any) -> RemediationPlanResponse:
+    """Serialize domain RemediationPlan into typed RemediationPlanResponse."""
+    actions_resp: list[RemediationPlanActionResponse] = []
+    for a in plan.actions:
+        action_obj = a.action
+        target_type = "unknown"
+        target_name = "unknown"
+        target_env = "development"
+        details: dict[str, Any] = {}
+
+        if isinstance(action_obj, DeploymentAction):
+            target_type = "kubernetes"
+            target_name = action_obj.workload_name
+            target_env = action_obj.namespace
+            details = {
+                "workload_name": action_obj.workload_name,
+                "cluster": action_obj.cluster,
+                "namespace": action_obj.namespace,
+                "image_repository": action_obj.image_repository,
+                "image_tag": action_obj.image_tag,
+                "replicas": action_obj.replicas,
+            }
+        elif isinstance(action_obj, HostServiceAction):
+            target_type = "host"
+            target_name = action_obj.host_id
+            target_env = "development"
+            details = {
+                "host_id": action_obj.host_id,
+                "service_name": action_obj.service_name,
+                "target_state": action_obj.target_state.value if hasattr(action_obj.target_state, "value") else str(action_obj.target_state),
+            }
+        elif isinstance(action_obj, HostRollbackAction):
+            target_type = "host"
+            target_name = action_obj.host_id
+            details = {
+                "host_id": action_obj.host_id,
+                "service_name": action_obj.service_name,
+                "original_action_id": action_obj.original_action_id,
+                "target_state": action_obj.target_state.value if hasattr(action_obj.target_state, "value") else str(action_obj.target_state),
+            }
+        elif isinstance(action_obj, dict):
+            target_type = action_obj.get("target_type", "generic")
+            target_name = action_obj.get("target_name", "generic-target")
+            details = dict(action_obj)
+        else:
+            target_type = getattr(action_obj, "action_type", "generic")
+            if hasattr(target_type, "value"):
+                target_type = target_type.value
+            target_name = getattr(action_obj, "host_id", None) or getattr(action_obj, "workload_name", "generic-target")
+
+        has_comp = a.compensating_action is not None
+        comp_type = None
+        comp_details = None
+        if has_comp:
+            comp_obj = a.compensating_action
+            if hasattr(comp_obj, "action_type"):
+                at = comp_obj.action_type
+                comp_type = at.value if hasattr(at, "value") else str(at)
+            else:
+                comp_type = "COMPENSATING_ACTION"
+            comp_details = {
+                "service_name": getattr(comp_obj, "service_name", None),
+                "host_id": getattr(comp_obj, "host_id", None),
+                "target_state": str(getattr(comp_obj, "target_state", None)),
+            }
+
+        exec_res_dict = None
+        if a.execution_result is not None:
+            exec_res_dict = {
+                "status": a.execution_result.status.value,
+                "message": a.execution_result.message,
+                "observed_state": a.execution_result.observed_state,
+                "retryable": a.execution_result.retryable,
+                "is_simulated": True,
+            }
+
+        act_type_str = a.action.action_type.value if hasattr(a.action, "action_type") and hasattr(a.action.action_type, "value") else str(getattr(a.action, "action_type", "UNKNOWN"))
+
+        actions_resp.append(
+            RemediationPlanActionResponse(
+                action_id=a.action_id,
+                action_type=act_type_str,
+                target_type=target_type,
+                target_name=target_name,
+                target_environment=target_env,
+                details=details,
+                dependencies=list(a.dependencies),
+                has_compensating_action=has_comp,
+                compensating_action_type=comp_type,
+                compensating_action_details=comp_details,
+                requires_approval=a.requires_approval or (a.approval_id is not None),
+                approval_id=a.approval_id,
+                approval_status=a.approval_status,
+                approved_by=getattr(a, "approved_by", None),
+                rejected_by=getattr(a, "rejected_by", None),
+                status=a.status.value if hasattr(a.status, "value") else str(a.status),
+                execution_result=exec_res_dict,
+                error=a.error,
+                risk_level=a.risk_level,
+                risk_rationale=a.risk_rationale,
+                policy_decision=a.policy_decision,
+                simulation_findings=a.simulation_findings,
+                expected_postconditions=list(a.expected_postconditions),
+                verification_requirements=list(a.verification_requirements),
+                outcome_verification=a.outcome_verification.model_dump() if (a.outcome_verification and hasattr(a.outcome_verification, "model_dump")) else (a.outcome_verification if isinstance(a.outcome_verification, dict) else None),
+                approval_signature=a.approval_signature,
+                is_simulated_only=a.is_simulated_only,
+                is_investigation_only=a.is_investigation_only,
+                is_simulated=True,
+            )
+        )
+
+    status_breakdown = {}
+    for st in PlanActionStatus:
+        status_breakdown[st.value] = sum(1 for a in plan.actions if a.status == st)
+
+    try:
+        waves = [[act.action_id for act in wave] for wave in plan.resolve_execution_order()]
+    except Exception:
+        waves = [[a.action_id for a in plan.actions]]
+
+    result_obj = service.get_plan_result(plan.plan_id, plan.tenant_id)
+    signed_envelopes = result_obj.signed_audit_envelopes if result_obj else {}
+    audit_envelope_ids = list(signed_envelopes.keys())
+
+    failure_summary = None
+    failed_acts = [a for a in plan.actions if a.status in (PlanActionStatus.FAILED, PlanActionStatus.COMPENSATION_FAILED)]
+    if failed_acts:
+        failure_summary = "; ".join(f"[{a.action_id}] {a.error or 'Action failed'}" for a in failed_acts)
+    elif plan.reasons:
+        failure_summary = "; ".join(plan.reasons)
+
+    return RemediationPlanResponse(
+        plan_id=plan.plan_id,
+        tenant_id=plan.tenant_id,
+        title=plan.title or f"Remediation Plan {plan.plan_id}",
+        description=plan.description or "",
+        status=plan.status.value if hasattr(plan.status, "value") else str(plan.status),
+        created_at=plan.created_at.isoformat(),
+        updated_at=plan.updated_at.isoformat(),
+        task_id=plan.task_id,
+        incident_id=plan.incident_id,
+        proposal_id=plan.proposal_id,
+        analysis_id=plan.analysis_id,
+        hypothesis_id=plan.hypothesis_id,
+        hypothesis_status=plan.hypothesis_status,
+        hypothesis_title=plan.hypothesis_title,
+        is_investigation_plan=plan.is_investigation_plan,
+        verification_status=plan.verification_status,
+        verification_summary=plan.verification_summary,
+        verification_results=[
+            r.model_dump() if hasattr(r, "model_dump") else (r if isinstance(r, dict) else {"message": str(r)})
+            for r in plan.verification_results
+        ],
+        material_content_signature=plan.material_content_signature,
+        actions=actions_resp,
+        waves=waves,
+        action_count=len(plan.actions),
+        status_breakdown=status_breakdown,
+        failure_summary=failure_summary,
+        recovery_required=(plan.status == RemediationPlanStatus.RECOVERY_REQUIRED),
+        signed_audit_count=len(audit_envelope_ids),
+        audit_envelope_ids=audit_envelope_ids,
+        is_simulated=True,
+        metadata=dict(plan.metadata),
+        reasons=list(plan.reasons),
+    )
+
+
+@app.get(
+    "/api/v1/remediations/plans",
+    response_model=RemediationPlanListResponse,
+    tags=["remediation"],
+    summary="List multi-action remediation plans for authenticated tenant",
+)
+def list_remediation_plans(
+    context: AuthenticatedContext = Depends(get_authenticated_context),
+    service=Depends(get_remediation_service),
+) -> RemediationPlanListResponse:
+    """
+    List all active and completed multi-action remediation plans strictly scoped to the caller's tenant.
+    """
+    plans = service.list_plans(context.tenant_id)
+    return RemediationPlanListResponse(
+        items=[_plan_to_response(p, service) for p in plans],
+        total=len(plans),
+        tenant_id=context.tenant_id,
+    )
+
+
+@app.get(
+    "/api/v1/remediations/plans/{plan_id}",
+    response_model=RemediationPlanResponse,
+    tags=["remediation"],
+    summary="Get multi-action remediation plan details",
+)
+def get_remediation_plan(
+    plan_id: str,
+    context: AuthenticatedContext = Depends(get_authenticated_context),
+    service=Depends(get_remediation_service),
+) -> RemediationPlanResponse:
+    """
+    Retrieve full multi-action remediation plan details including action dependency graphs,
+    topological waves, approval requirements, simulation findings, and execution outcomes.
+    Strictly tenant-scoped; returns 404 for missing or cross-tenant plans.
+    """
+    plan = service.get_plan(plan_id, context.tenant_id)
+    if plan is None:
+        raise HTTPException(
+            status_code=status.HTTP_404_NOT_FOUND,
+            detail=f"Remediation plan '{plan_id}' not found.",
+        )
+    return _plan_to_response(plan, service)
+
+
+@app.post(
+    "/api/v1/remediations/plans",
+    response_model=RemediationPlanResponse,
+    status_code=status.HTTP_201_CREATED,
+    tags=["remediation"],
+    summary="Create a multi-action remediation plan",
+)
+def create_remediation_plan(
+    request: RemediationPlanCreateRequest,
+    context: AuthenticatedContext = Depends(get_authenticated_context),
+    service=Depends(get_remediation_service),
+) -> RemediationPlanResponse:
+    """
+    Create and register a multi-action remediation plan with dependency cycle validation
+    and tenant isolation checks.
+    """
+    roles = set(context.roles)
+    if not (roles & {"operator", "admin"}):
+        raise HTTPException(
+            status_code=status.HTTP_403_FORBIDDEN,
+            detail=f"Caller roles {context.roles} are not authorized to create remediation plans.",
+        )
+
+    plan_id = request.plan_id or f"plan-rem-{uuid4().hex[:8]}"
+    actions: list[RemediationPlanAction] = []
+    principal = AuthenticatedPrincipal(
+        user_id=context.user_id,
+        tenant_id=context.tenant_id,
+        roles=list(context.roles),
+    )
+
+    for item in request.actions:
+        act_id = item.action_id or f"act-{uuid4().hex[:6]}"
+        act_type_upper = item.action_type.upper()
+
+        if "HOST" in act_type_upper:
+            target_state_raw = item.target.get("target_state", "ACTIVE")
+            try:
+                t_state = ServiceTargetState(target_state_raw)
+            except ValueError:
+                t_state = ServiceTargetState.ACTIVE
+
+            try:
+                act_type = ActionType(item.action_type)
+            except ValueError:
+                act_type = ActionType.HOST_SERVICE_RESTART
+
+            host_act = HostServiceAction(
+                action_id=act_id,
+                task_id=plan_id,
+                action_type=act_type,
+                tenant_id=context.tenant_id,
+                host_id=item.target.get("host_id", "dev-srv-01"),
+                service_name=item.target.get("service_name", "api-worker"),
+                target_state=t_state,
+                idempotency_key=f"{plan_id}:{act_id}",
+            )
+            inner_action = host_act
+        else:
+            k8s_act = DeploymentAction(
+                action_id=act_id,
+                task_id=plan_id,
+                tenant_id=context.tenant_id,
+                cluster=item.target.get("cluster", "minikube"),
+                namespace=item.target.get("namespace", "development"),
+                workload_name=item.target.get("workload_name", "payment-service"),
+                image_repository=item.target.get("image_repository", "payment-service"),
+                image_tag=item.target.get("image_tag", "v1.0.0"),
+                replicas=item.target.get("replicas", 1),
+                idempotency_key=f"{plan_id}:{act_id}",
+                requested_by=uuid4(),
+            )
+            inner_action = k8s_act
+
+        comp_action = None
+        if item.compensating_action:
+            comp_raw = item.compensating_action
+            if "HOST" in str(comp_raw.get("action_type", "")).upper():
+                comp_action = HostRollbackAction(
+                    action_id=f"comp-{act_id}",
+                    task_id=plan_id,
+                    action_type=ActionType.HOST_SERVICE_ROLLBACK,
+                    tenant_id=context.tenant_id,
+                    host_id=comp_raw.get("host_id", "dev-srv-01"),
+                    service_name=comp_raw.get("service_name", "api-worker"),
+                    original_action_id=act_id,
+                    original_action_type=inner_action.action_type,
+                    prior_state=ServiceTargetState.ACTIVE,
+                    target_state=ServiceTargetState.INACTIVE,
+                    idempotency_key=f"{plan_id}:comp-{act_id}",
+                )
+
+        plan_action = RemediationPlanAction(
+            action_id=act_id,
+            action=inner_action,
+            dependencies=list(item.dependencies),
+            compensating_action=comp_action,
+            requires_approval=item.requires_approval or (item.approval_id is not None),
+            approval_id=item.approval_id,
+            principal=principal,
+            risk_level=item.risk_level,
+            policy_decision=item.policy_decision,
+            simulation_findings=item.simulation_findings,
+        )
+        actions.append(plan_action)
+
+    plan = RemediationPlan(
+        plan_id=plan_id,
+        tenant_id=context.tenant_id,
+        title=request.title,
+        description=request.description,
+        incident_id=request.incident_id,
+        proposal_id=request.proposal_id,
+        actions=actions,
+        metadata=dict(request.metadata),
+    )
+
+    try:
+        service.register_plan(plan)
+    except ValueError as exc:
+        raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail=str(exc)) from exc
+
+    return _plan_to_response(plan, service)
+
+
+@app.post(
+    "/api/v1/remediations/plans/sample",
+    response_model=RemediationPlanResponse,
+    status_code=status.HTTP_201_CREATED,
+    tags=["remediation"],
+    summary="Create a sample multi-action remediation plan for demonstration",
+)
+def create_sample_remediation_plan(
+    context: AuthenticatedContext = Depends(get_authenticated_context),
+    service=Depends(get_remediation_service),
+) -> RemediationPlanResponse:
+    """
+    Create a pre-configured sample multi-action plan combining Kubernetes deployment
+    and simulated host service operations with dependencies and compensation.
+    """
+    roles = set(context.roles)
+    if not (roles & {"operator", "admin"}):
+        raise HTTPException(
+            status_code=status.HTTP_403_FORBIDDEN,
+            detail=f"Caller roles {context.roles} are not authorized to create sample remediation plans.",
+        )
+
+    plan = service.create_sample_plan(
+        tenant_id=context.tenant_id,
+        operator_id=context.user_id,
+    )
+    return _plan_to_response(plan, service)
+
+
+@app.post(
+    "/api/v1/remediations/plans/{plan_id}/execute",
+    response_model=RemediationPlanResponse,
+    tags=["remediation"],
+    summary="Execute a multi-action remediation plan through M1 Orchestration",
+)
+def execute_remediation_plan_endpoint(
+    plan_id: str,
+    request: RemediationPlanExecuteRequest = RemediationPlanExecuteRequest(),
+    context: AuthenticatedContext = Depends(get_authenticated_context),
+    service=Depends(get_remediation_service),
+) -> RemediationPlanResponse:
+    """
+    Execute a multi-action remediation plan through the governed M1 Orchestration pipeline.
+    Dispatches actions through ExecutionController with full risk, policy, approval, and simulation validation.
+    Host operations execute via SimulatedHostTransportAdapter (live actuation default-deny).
+    """
+    roles = set(context.roles)
+    if not (roles & {"operator", "admin"}):
+        raise HTTPException(
+            status_code=status.HTTP_403_FORBIDDEN,
+            detail=f"Caller roles {context.roles} are not authorized to execute remediation plans.",
+        )
+
+    plan = service.get_plan(plan_id, context.tenant_id)
+    if plan is None:
+        raise HTTPException(
+            status_code=status.HTTP_404_NOT_FOUND,
+            detail=f"Remediation plan '{plan_id}' not found.",
+        )
+
+    try:
+        service.execute_multi_action_remediation(
+            plan,
+            auto_compensate_on_failure=request.auto_compensate_on_failure,
+            task_id=plan.task_id or plan.plan_id,
+        )
+    except Exception as exc:
+        logger.exception("Remediation plan execution failed: %s", exc)
+        plan.status = RemediationPlanStatus.FAILED
+        plan.reasons.append(str(exc))
+
+    return _plan_to_response(plan, service)
+
+
+@app.post(
+    "/api/v1/remediations/plans/{plan_id}/actions/{action_id}/approve",
+    response_model=RemediationPlanResponse,
+    tags=["remediation"],
+    summary="Approve a remediation plan action awaiting approval",
+)
+def approve_remediation_plan_action(
+    plan_id: str,
+    action_id: str,
+    body: ApprovalActionRequest,
+    context: AuthenticatedContext = Depends(get_authenticated_context),
+    service=Depends(get_remediation_service),
+    approval_service: ApprovalService = Depends(get_approval_service),
+) -> RemediationPlanResponse:
+    """
+    Approve an individual action in a remediation plan. Validates identity and tenant.
+    Updates the action approval status and permits execution during plan dispatch.
+    """
+    roles = set(context.roles)
+    if not (roles & {"operator", "admin"}):
+        raise HTTPException(
+            status_code=status.HTTP_403_FORBIDDEN,
+            detail=f"Caller roles {context.roles} are not authorized to approve remediation actions.",
+        )
+
+    if body.approver_id and body.approver_id != context.user_id:
+        raise HTTPException(
+            status_code=status.HTTP_403_FORBIDDEN,
+            detail=f"Authenticated identity '{context.user_id}' cannot approve on behalf of '{body.approver_id}'.",
+        )
+
+    plan = service.get_plan(plan_id, context.tenant_id)
+    if plan is None:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail=f"Plan '{plan_id}' not found.")
+
+    target_action = next((a for a in plan.actions if a.action_id == action_id), None)
+    if target_action is None:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail=f"Action '{action_id}' not found in plan '{plan_id}'.")
+
+    # If linked to ApprovalService, approve it there
+    if target_action.approval_id:
+        try:
+            approval_service.approve(
+                approval_id=target_action.approval_id,
+                approver_id=context.user_id,
+                comment=body.comment,
+                tenant_id=context.tenant_id,
+            )
+        except (KeyError, ValueError) as exc:
+            raise HTTPException(status_code=status.HTTP_409_CONFLICT, detail=str(exc)) from exc
+
+    target_action.approval_status = "APPROVED"
+    target_action.approved_by = context.user_id
+    target_action.status = PlanActionStatus.VALIDATED
+    target_action.approval_signature = target_action.calculate_signature()
+    plan.material_content_signature = plan.calculate_content_signature()
+
+    # If all actions now approved/validated, advance plan status from AWAITING_APPROVAL
+    if plan.status == RemediationPlanStatus.AWAITING_APPROVAL:
+        all_actions_ready = all(
+            a.status in (PlanActionStatus.PLANNED, PlanActionStatus.VALIDATED, PlanActionStatus.COMPLETED)
+            and a.approval_status != "PENDING"
+            for a in plan.actions
+        )
+        if all_actions_ready:
+            plan.status = RemediationPlanStatus.VALIDATED
+
+    return _plan_to_response(plan, service)
+
+
+@app.post(
+    "/api/v1/remediations/plans/{plan_id}/actions/{action_id}/reject",
+    response_model=RemediationPlanResponse,
+    tags=["remediation"],
+    summary="Reject a remediation plan action awaiting approval",
+)
+def reject_remediation_plan_action(
+    plan_id: str,
+    action_id: str,
+    body: ApprovalActionRequest,
+    context: AuthenticatedContext = Depends(get_authenticated_context),
+    service=Depends(get_remediation_service),
+    approval_service: ApprovalService = Depends(get_approval_service),
+) -> RemediationPlanResponse:
+    """
+    Reject an individual action in a remediation plan. Validates identity and tenant.
+    Blocks the action and halts plan forward progress.
+    """
+    roles = set(context.roles)
+    if not (roles & {"operator", "admin"}):
+        raise HTTPException(
+            status_code=status.HTTP_403_FORBIDDEN,
+            detail=f"Caller roles {context.roles} are not authorized to reject remediation actions.",
+        )
+
+    if body.approver_id and body.approver_id != context.user_id:
+        raise HTTPException(
+            status_code=status.HTTP_403_FORBIDDEN,
+            detail=f"Authenticated identity '{context.user_id}' cannot reject on behalf of '{body.approver_id}'.",
+        )
+
+    plan = service.get_plan(plan_id, context.tenant_id)
+    if plan is None:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail=f"Plan '{plan_id}' not found.")
+
+    target_action = next((a for a in plan.actions if a.action_id == action_id), None)
+    if target_action is None:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail=f"Action '{action_id}' not found in plan '{plan_id}'.")
+
+    if target_action.approval_id:
+        try:
+            approval_service.reject(
+                approval_id=target_action.approval_id,
+                approver_id=context.user_id,
+                comment=body.comment,
+                tenant_id=context.tenant_id,
+            )
+        except (KeyError, ValueError) as exc:
+            raise HTTPException(status_code=status.HTTP_409_CONFLICT, detail=str(exc)) from exc
+
+    target_action.approval_status = "REJECTED"
+    target_action.rejected_by = context.user_id
+    target_action.status = PlanActionStatus.BLOCKED
+    target_action.error = f"Rejected by approver {context.user_id}: {body.comment}"
+    plan.status = RemediationPlanStatus.BLOCKED
+    plan.reasons.append(f"Action {action_id} rejected by {context.user_id}.")
+
+    return _plan_to_response(plan, service)
+
+
+@app.post(
+    "/api/v1/remediations/plans/{plan_id}/verify-audit",
+    response_model=RemediationPlanAuditVerificationResponse,
+    tags=["remediation"],
+    summary="Cryptographically verify signed host audit envelopes for a remediation plan",
+)
+def verify_remediation_plan_audit(
+    plan_id: str,
+    context: AuthenticatedContext = Depends(get_authenticated_context),
+    service=Depends(get_remediation_service),
+) -> RemediationPlanAuditVerificationResponse:
+    """
+    Verify the cryptographic Ed25519 signatures and identity bindings on all signed audit
+    envelopes generated during plan execution. Strictly tenant-scoped.
+    """
+    try:
+        ver_result = service.verify_plan_audit_lineage(plan_id, context.tenant_id)
+        return RemediationPlanAuditVerificationResponse(**ver_result)
+    except KeyError as exc:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail=str(exc)) from exc
+    except Exception as exc:
+        logger.exception("Failed to verify audit lineage for plan %s: %s", plan_id, exc)
+        raise HTTPException(
+            status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
+            detail=f"Failed to verify audit lineage: {exc}",
+        ) from exc
+
+
+@app.post(
+    "/api/v1/remediations/plans/from-incident",
+    response_model=RemediationPlanResponse,
+    status_code=status.HTTP_201_CREATED,
+    tags=["remediation"],
+    summary="Create a governed remediation plan from a host incident analysis",
+)
+async def create_remediation_plan_from_incident(
+    request: RemediationPlanFromIncidentRequest,
+    context: AuthenticatedContext = Depends(get_authenticated_context),
+    remediation_service=Depends(get_remediation_service),
+    analysis_service: HostIncidentAnalysisService = Depends(get_host_incident_analysis_service),
+) -> RemediationPlanResponse:
+    """
+    Translates a supported incident hypothesis or unverified analysis into a governed
+    remediation or investigation plan. Preserves evidence provenance and enforces safe action eligibility.
+    """
+    roles = set(context.roles)
+    if not (roles & {"operator", "admin"}):
+        raise HTTPException(
+            status_code=status.HTTP_403_FORBIDDEN,
+            detail=f"Caller roles {context.roles} are not authorized to create remediation plans from incident analyses.",
+        )
+
+    analysis = None
+    if request.analysis is not None:
+        from jarvis.domain.host_incident import HostIncidentAnalysis
+        try:
+            analysis = HostIncidentAnalysis.model_validate(request.analysis)
+        except Exception as exc:
+            raise HTTPException(
+                status_code=status.HTTP_422_UNPROCESSABLE_ENTITY,
+                detail=f"Invalid analysis payload: {exc}",
+            ) from exc
+        if analysis.tenant_id != context.tenant_id:
+            raise HTTPException(
+                status_code=status.HTTP_403_FORBIDDEN,
+                detail=f"Analysis tenant '{analysis.tenant_id}' does not match authenticated tenant '{context.tenant_id}'.",
+            )
+    elif request.analysis_id:
+        caller_role = context.roles[0] if context.roles else "operator"
+        analysis = await analysis_service.get_analysis(
+            tenant_id=context.tenant_id,
+            analysis_id=request.analysis_id,
+            caller_role=caller_role,
+        )
+        if analysis is None:
+            raise HTTPException(
+                status_code=status.HTTP_404_NOT_FOUND,
+                detail=f"Incident analysis '{request.analysis_id}' not found for tenant '{context.tenant_id}'.",
+            )
+    else:
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail="Either analysis_id or analysis payload must be provided.",
+        )
+
+    try:
+        plan = remediation_service.create_plan_from_incident_analysis(
+            tenant_id=context.tenant_id,
+            analysis=analysis,
+            hypothesis_id=request.hypothesis_id,
+            operator_id=context.user_id,
+            force_investigation=request.force_investigation,
+            title=request.title,
+            description=request.description,
+        )
+        return _plan_to_response(plan, remediation_service)
+    except TenantMismatchError as exc:
+        raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail=str(exc)) from exc
+    except KeyError as exc:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail=str(exc)) from exc
+    except Exception as exc:
+        logger.exception("Failed to create remediation plan from incident %s: %s", request.analysis_id, exc)
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail=f"Failed to create remediation plan: {exc}",
+        ) from exc
+
+
+@app.post(
+    "/api/v1/remediations/plans/{plan_id}/assess-risk",
+    response_model=RemediationPlanResponse,
+    tags=["remediation"],
+    summary="Assess risk for all actions in a remediation plan using RiskEngine",
+)
+def assess_remediation_plan_risk(
+    plan_id: str,
+    request: RemediationPlanAssessRiskRequest = RemediationPlanAssessRiskRequest(),
+    context: AuthenticatedContext = Depends(get_authenticated_context),
+    remediation_service=Depends(get_remediation_service),
+) -> RemediationPlanResponse:
+    """
+    Evaluates action-level and plan-level risk using the authoritative RiskEngine.
+    Identifies protected-resource restrictions and establishes human approval requirements.
+    """
+    roles = set(context.roles)
+    if not (roles & {"operator", "admin"}):
+        raise HTTPException(
+            status_code=status.HTTP_403_FORBIDDEN,
+            detail=f"Caller roles {context.roles} are not authorized to assess remediation plan risk.",
+        )
+
+    try:
+        plan = remediation_service.assess_plan_risk(
+            plan_id,
+            context.tenant_id,
+            environment=request.environment,
+        )
+        return _plan_to_response(plan, remediation_service)
+    except KeyError as exc:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail=str(exc)) from exc
+
+
+@app.post(
+    "/api/v1/remediations/plans/{plan_id}/simulate",
+    response_model=RemediationPlanResponse,
+    tags=["remediation"],
+    summary="Simulate dry-run validation for all actions in a remediation plan",
+)
+def simulate_remediation_plan(
+    plan_id: str,
+    context: AuthenticatedContext = Depends(get_authenticated_context),
+    remediation_service=Depends(get_remediation_service),
+) -> RemediationPlanResponse:
+    """
+    Performs deterministic dry-run validation without infrastructure mutation.
+    """
+    roles = set(context.roles)
+    if not (roles & {"operator", "admin"}):
+        raise HTTPException(
+            status_code=status.HTTP_403_FORBIDDEN,
+            detail=f"Caller roles {context.roles} are not authorized to simulate remediation plans.",
+        )
+
+    try:
+        plan = remediation_service.simulate_plan(
+            plan_id,
+            context.tenant_id,
+        )
+        return _plan_to_response(plan, remediation_service)
+    except KeyError as exc:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail=str(exc)) from exc
+
+
+@app.post(
+    "/api/v1/remediations/plans/{plan_id}/verify-outcome",
+    response_model=RemediationPlanOutcomeVerificationResponse,
+    tags=["remediation"],
+    summary="Verify remediation plan outcomes against fresh observations",
+)
+def verify_remediation_plan_outcome_endpoint(
+    plan_id: str,
+    request: RemediationPlanOutcomeVerificationRequest = RemediationPlanOutcomeVerificationRequest(),
+    context: AuthenticatedContext = Depends(get_authenticated_context),
+    remediation_service=Depends(get_remediation_service),
+    observation_service: HostObservationService = Depends(get_host_observation_service),
+) -> RemediationPlanOutcomeVerificationResponse:
+    """
+    Deterministically evaluates expected postconditions against fresh observations from HostObservationService.
+    Distinguishes verified success, verified failure, unknown outcome, and stale evidence.
+    """
+    caller_role = context.roles[0] if context.roles else "operator"
+    try:
+        plan = remediation_service.verify_plan_outcome_sync(
+            plan_id,
+            context.tenant_id,
+            observation_service=observation_service,
+            caller_role=caller_role,
+            timeout_seconds=request.timeout_seconds,
+        )
+        all_satisfied = (plan.verification_status == OutcomeVerificationStatus.VERIFIED_SUCCESS.value)
+        return RemediationPlanOutcomeVerificationResponse(
+            plan_id=plan.plan_id,
+            tenant_id=plan.tenant_id,
+            verification_status=plan.verification_status or "UNVERIFIED",
+            verification_summary=plan.verification_summary or "",
+            all_postconditions_satisfied=all_satisfied,
+            results=[
+                r.model_dump() if hasattr(r, "model_dump") else (r if isinstance(r, dict) else {"message": str(r)})
+                for r in plan.verification_results
+            ],
+        )
+    except KeyError as exc:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail=str(exc)) from exc
+    except Exception as exc:
+        logger.exception("Outcome verification failed for plan %s: %s", plan_id, exc)
+        raise HTTPException(
+            status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
+            detail=f"Outcome verification failed: {exc}",
+        ) from exc
+
+
+# ---------------------------------------------------------------------------
+# M10.2: Read-Only Host Telemetry & Observable State Probing Endpoints
+# ---------------------------------------------------------------------------
+
+def _to_service_observation_response(svc: ServiceObservation) -> ServiceObservationResponse:
+    return ServiceObservationResponse(
+        service_name=svc.service_name,
+        state=svc.state.value if hasattr(svc.state, "value") else str(svc.state),
+        sub_state=svc.sub_state,
+        pid=svc.pid,
+        message=svc.message,
+        last_changed_at=svc.last_changed_at.isoformat() if svc.last_changed_at else None,
+        error_details=svc.error_details,
+    )
+
+
+def _to_host_observation_response(obs: HostObservation) -> HostObservationResponse:
+    err_cat = obs.error_category.value if obs.error_category and hasattr(obs.error_category, "value") else (str(obs.error_category) if obs.error_category else None)
+    status_val = obs.overall_status.value if hasattr(obs.overall_status, "value") else str(obs.overall_status)
+    return HostObservationResponse(
+        observation_id=obs.observation_id,
+        tenant_id=obs.tenant_id,
+        host_id=obs.host_id,
+        hostname=obs.hostname,
+        environment=obs.environment,
+        reachability=obs.reachability.value if hasattr(obs.reachability, "value") else str(obs.reachability),
+        overall_status=status_val,
+        status=status_val,
+        health_indicators=HostHealthIndicatorsResponse(
+            cpu_utilization_percent=obs.health_indicators.cpu_utilization_percent,
+            memory_utilization_percent=obs.health_indicators.memory_utilization_percent,
+            disk_utilization_percent=obs.health_indicators.disk_utilization_percent,
+            load_average=obs.health_indicators.load_average,
+            supervisor_responsive=obs.health_indicators.supervisor_responsive,
+            extra_metrics=obs.health_indicators.extra_metrics,
+        ),
+        services={
+            s_name: _to_service_observation_response(s)
+            for s_name, s in obs.services.items()
+        },
+        provenance=HostObservationProvenanceResponse(
+            source=obs.provenance.source,
+            provider=obs.provenance.provider,
+            collector_version=obs.provenance.collector_version,
+            collected_at=obs.provenance.collected_at.isoformat(),
+            recorded_at=obs.provenance.recorded_at.isoformat(),
+            correlation_id=obs.provenance.correlation_id,
+            verified=obs.provenance.verified,
+        ),
+        collected_at=obs.collected_at.isoformat(),
+        collection_duration_ms=obs.collection_duration_ms,
+        is_fresh=obs.is_fresh if not callable(obs.is_fresh) else obs.is_fresh(),
+        stale_threshold_seconds=obs.stale_threshold_seconds,
+        error_category=err_cat,
+        error_message=obs.error_message,
+        diagnostic_details=obs.diagnostic_details if isinstance(obs.diagnostic_details, dict) else ({"message": obs.diagnostic_details} if obs.diagnostic_details else {}),
+        is_simulated=obs.is_simulated,
+    )
+
+
+@app.post(
+    "/api/v1/hosts/{host_id}/observe",
+    response_model=HostObservationResponse,
+    tags=["hosts", "telemetry"],
+    summary="Trigger a read-only host telemetry probe",
+)
+async def observe_host(
+    host_id: str,
+    body: HostObservationRequest = HostObservationRequest(),
+    x_correlation_id: str | None = Header(default=None, alias="X-Correlation-ID"),
+    context: AuthenticatedContext = Depends(get_authenticated_context),
+    service=Depends(get_host_observation_service),
+) -> HostObservationResponse:
+    """
+    Perform a read-only probe of host reachability, health indicators, and services.
+    Enforces tenant boundaries and audit emission. Completely non-mutating.
+    """
+    caller_role = context.roles[0] if context.roles else "viewer"
+    effective_corr_id = body.correlation_id or x_correlation_id
+    try:
+        obs = await service.observe_host(
+            tenant_id=context.tenant_id,
+            host_id=host_id,
+            caller_role=caller_role,
+            caller_id=context.user_id,
+            correlation_id=effective_corr_id,
+            expected_environment=body.expected_environment,
+            timeout_seconds=body.timeout_seconds,
+        )
+        return _to_host_observation_response(obs)
+    except HostNotFoundError as exc:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail=str(exc)) from exc
+    except HostUnauthorizedError as exc:
+        raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail=str(exc)) from exc
+    except HostUnavailableError as exc:
+        raise HTTPException(status_code=status.HTTP_503_SERVICE_UNAVAILABLE, detail=str(exc)) from exc
+    except Exception as exc:
+        logger.exception("Unexpected error observing host %s: %s", host_id, exc)
+        raise HTTPException(
+            status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
+            detail=f"Host observation failed: {exc}",
+        ) from exc
+
+
+@app.get(
+    "/api/v1/hosts/{host_id}/observations/latest",
+    response_model=HostObservationResponse,
+    tags=["hosts", "telemetry"],
+    summary="Get the latest cached observation for a host",
+)
+async def get_latest_host_observation(
+    host_id: str,
+    context: AuthenticatedContext = Depends(get_authenticated_context),
+    service=Depends(get_host_observation_service),
+) -> HostObservationResponse:
+    """
+    Retrieve the latest cached observation for a host within the tenant boundary.
+    """
+    caller_role = context.roles[0] if context.roles else "viewer"
+    try:
+        obs = service.get_latest_observation(
+            tenant_id=context.tenant_id,
+            host_id=host_id,
+            caller_role=caller_role,
+        )
+        if asyncio.iscoroutine(obs):
+            obs = await obs
+        if obs is None:
+            raise HTTPException(
+                status_code=status.HTTP_404_NOT_FOUND,
+                detail=f"No observation found for host '{host_id}'.",
+            )
+        return _to_host_observation_response(obs)
+    except HostNotFoundError as exc:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail=str(exc)) from exc
+    except HostUnauthorizedError as exc:
+        raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail=str(exc)) from exc
+    except HTTPException:
+        raise
+    except Exception as exc:
+        logger.exception("Unexpected error getting latest observation for host %s: %s", host_id, exc)
+        raise HTTPException(
+            status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
+            detail=f"Failed to retrieve host observation: {exc}",
+        ) from exc
+
+
+@app.get(
+    "/api/v1/hosts/{host_id}/services/{service_name}/observation",
+    response_model=ServiceObservationResponse,
+    tags=["hosts", "telemetry"],
+    summary="Probe an individual service state on a host",
+)
+async def observe_host_service(
+    host_id: str,
+    service_name: str,
+    x_correlation_id: str | None = Header(default=None, alias="X-Correlation-ID"),
+    context: AuthenticatedContext = Depends(get_authenticated_context),
+    service=Depends(get_host_observation_service),
+) -> ServiceObservationResponse:
+    """
+    Probe the operational state of a single named service on a host.
+    """
+    caller_role = context.roles[0] if context.roles else "viewer"
+    try:
+        svc_obs = await service.observe_service(
+            tenant_id=context.tenant_id,
+            host_id=host_id,
+            service_name=service_name,
+            caller_role=caller_role,
+            caller_id=context.user_id,
+            correlation_id=x_correlation_id,
+        )
+        return _to_service_observation_response(svc_obs)
+    except HostNotFoundError as exc:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail=str(exc)) from exc
+    except HostUnauthorizedError as exc:
+        raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail=str(exc)) from exc
+    except Exception as exc:
+        logger.exception("Unexpected error probing service %s on host %s: %s", service_name, host_id, exc)
+        raise HTTPException(
+            status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
+            detail=f"Service observation failed: {exc}",
+        ) from exc
+
+
+@app.get(
+    "/api/v1/hosts/observations",
+    response_model=HostObservationListResponse,
+    tags=["hosts", "telemetry"],
+    summary="List all cached host observations for current tenant",
+)
+async def list_host_observations(
+    context: AuthenticatedContext = Depends(get_authenticated_context),
+    service=Depends(get_host_observation_service),
+) -> HostObservationListResponse:
+    """
+    List all cached host telemetry snapshots for the authenticated tenant.
+    """
+    caller_role = context.roles[0] if context.roles else "viewer"
+    try:
+        observations = service.list_observations(
+            tenant_id=context.tenant_id,
+            caller_role=caller_role,
+        )
+        if asyncio.iscoroutine(observations):
+            observations = await observations
+        return HostObservationListResponse(
+            items=[_to_host_observation_response(o) for o in observations],
+            total=len(observations),
+            tenant_id=context.tenant_id,
+        )
+    except HostUnauthorizedError as exc:
+        raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail=str(exc)) from exc
+    except Exception as exc:
+        logger.exception("Unexpected error listing host observations: %s", exc)
+        raise HTTPException(
+            status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
+            detail=f"Failed to list host observations: {exc}",
+        ) from exc
+
+
+# ---------------------------------------------------------------------------
+# M10.3: Persistent, Tenant-Isolated Host Inventory Endpoints
+# ---------------------------------------------------------------------------
+
+from jarvis.api.dependencies import get_host_repository
+from jarvis.api.schemas import (
+    HostListResponse,
+    HostRegistrationRequest,
+    HostResponse,
+    HostStateTransitionResponse,
+    HostStateUpdateRequest,
+    HostUpdateRequest,
+)
+from jarvis.domain.host import (
+    DuplicateHostError,
+    Host,
+    HostAvailabilityStatus,
+    HostConcurrencyConflictError,
+    HostLifecycleStatus,
+)
+
+
+def _to_host_response(h: Host) -> HostResponse:
+    return HostResponse(
+        host_id=h.host_id,
+        tenant_id=h.tenant_id,
+        hostname=h.hostname,
+        fqdn=h.fqdn,
+        ip_addresses=h.ip_addresses,
+        platform=h.platform,
+        environment=h.environment,
+        environment_provenance=h.environment_provenance,
+        lifecycle_status=str(h.lifecycle_status.value if hasattr(h.lifecycle_status, "value") else h.lifecycle_status),
+        availability_status=str(h.availability_status.value if hasattr(h.availability_status, "value") else h.availability_status),
+        capabilities=h.capabilities,
+        enabled=h.enabled,
+        inventory_version=h.inventory_version,
+        stale_threshold_seconds=h.stale_threshold_seconds,
+        registered_at=h.registered_at.isoformat() if hasattr(h.registered_at, "isoformat") else str(h.registered_at),
+        updated_at=h.updated_at.isoformat() if hasattr(h.updated_at, "isoformat") else str(h.updated_at),
+        is_stale=h.is_stale(),
+        is_available_for_governed_operations=h.is_available_for_governed_operations(),
+    )
+
+
+@app.post(
+    "/api/v1/hosts",
+    response_model=HostResponse,
+    status_code=status.HTTP_201_CREATED,
+    tags=["hosts", "inventory"],
+    summary="Register a new host in inventory",
+)
+async def register_host(
+    body: HostRegistrationRequest,
+    context: AuthenticatedContext = Depends(get_authenticated_context),
+    repo=Depends(get_host_repository),
+) -> HostResponse:
+    """
+    Register a new host record in authoritative, tenant-isolated inventory.
+    Only operators and admins are authorized to register hosts.
+    """
+    roles = set(context.roles)
+    if not (roles & {"operator", "admin"}):
+        raise HTTPException(
+            status_code=status.HTTP_403_FORBIDDEN,
+            detail="Forbidden: caller lacks operator or admin role to register hosts.",
+        )
+
+    host = Host(
+        host_id=body.host_id,
+        tenant_id=context.tenant_id,  # Authoritative server-derived tenant
+        hostname=body.hostname,
+        fqdn=body.fqdn,
+        ip_addresses=body.ip_addresses,
+        platform=body.platform,
+        environment=body.environment,
+        environment_provenance=body.environment_provenance,
+        capabilities=body.capabilities,
+        enabled=body.enabled,
+        stale_threshold_seconds=body.stale_threshold_seconds,
+    )
+
+    try:
+        registered = repo.register(host, actor_id=context.user_id)
+        return _to_host_response(registered)
+    except (DuplicateHostError, InvalidHostConfigurationError) as exc:
+        raise HTTPException(status_code=status.HTTP_409_CONFLICT, detail=str(exc)) from exc
+    except HostUnavailableError as exc:
+        raise HTTPException(status_code=status.HTTP_503_SERVICE_UNAVAILABLE, detail=str(exc)) from exc
+    except Exception as exc:
+        logger.exception("Unexpected error registering host %s: %s", body.host_id, exc)
+        raise HTTPException(
+            status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
+            detail=f"Host registration failed: {exc}",
+        ) from exc
+
+
+# ==============================================================================
+# M10.6 — Host Incident Correlation and Root-Cause Intelligence Endpoints
+# ==============================================================================
+
+from jarvis.api.dependencies import get_host_incident_analysis_service
+from jarvis.api.schemas import (
+    HostDependencyImpactResponse,
+    HostHistoricalIncidentRefResponse,
+    HostIncidentAnalysisListResponse,
+    HostIncidentAnalysisRequest,
+    HostIncidentAnalysisResponse,
+    HostIncidentEvidenceRefResponse,
+    HostIncidentHypothesisResponse,
+    HostIncidentInvestigationStepResponse,
+    HostIncidentTimelineEventResponse,
+)
+from jarvis.domain.host_incident import HostIncidentAnalysis
+from jarvis.host.incident_service import HostIncidentAnalysisService
+
+
+def _to_incident_analysis_response(analysis: HostIncidentAnalysis) -> HostIncidentAnalysisResponse:
+    impact_resp = None
+    if analysis.dependency_impact:
+        di = analysis.dependency_impact
+        impact_resp = HostDependencyImpactResponse(
+            target_host_id=di.target_host_id,
+            has_dependencies=di.has_dependencies,
+            topology_complete=di.topology_complete,
+            direct_dependents=di.direct_dependents,
+            transitive_dependents=di.transitive_dependents,
+            dependency_paths=di.dependency_paths,
+            confirmed_impacts=di.confirmed_impacts,
+            inferred_impacts=di.inferred_impacts,
+            notes=di.notes,
+        )
+
+    def _fmt_ts(val: Any) -> str:
+        if hasattr(val, "isoformat"):
+            return val.isoformat()
+        return str(val) if val else ""
+
+    def _hyp_to_resp(h: Any) -> HostIncidentHypothesisResponse:
+        return HostIncidentHypothesisResponse(
+            hypothesis_id=h.hypothesis_id,
+            category=h.category.value if hasattr(h.category, "value") else str(h.category),
+            title=h.title,
+            explanation=h.explanation,
+            status=h.status.value if hasattr(h.status, "value") else str(h.status),
+            confidence=h.confidence,
+            confidence_rationale=h.confidence_rationale,
+            supporting_evidence=[
+                HostIncidentEvidenceRefResponse(
+                    evidence_id=ev.evidence_id,
+                    source=ev.source,
+                    resource_id=ev.resource_id,
+                    summary=ev.summary,
+                    timestamp=_fmt_ts(ev.timestamp),
+                    is_direct=ev.is_direct,
+                )
+                for ev in h.supporting_evidence
+            ],
+            contradicting_evidence=h.contradicting_evidence,
+            missing_evidence=h.missing_evidence,
+            dependency_paths=h.dependency_paths,
+            recommended_verification_steps=h.recommended_verification_steps,
+        )
+
+    return HostIncidentAnalysisResponse(
+        analysis_id=analysis.analysis_id,
+        tenant_id=analysis.tenant_id,
+        host_id=analysis.host_id,
+        incident_id=analysis.incident_id,
+        hostname=analysis.hostname,
+        environment=analysis.environment,
+        status=analysis.status.value if hasattr(analysis.status, "value") else str(analysis.status),
+        primary_category=analysis.primary_category.value if hasattr(analysis.primary_category, "value") else str(analysis.primary_category),
+        confidence=analysis.confidence,
+        severity=analysis.severity,
+        summary=analysis.summary,
+        confidence_rationale=analysis.confidence_rationale,
+        timeline=[
+            HostIncidentTimelineEventResponse(
+                event_id=e.event_id,
+                source_timestamp=_fmt_ts(e.source_timestamp),
+                event_type=e.event_type,
+                resource_id=e.resource_id,
+                description=e.description,
+                severity=e.severity,
+                source=e.source,
+            )
+            for e in analysis.timeline
+        ],
+        hypotheses=[_hyp_to_resp(h) for h in analysis.hypotheses],
+        selected_hypothesis=_hyp_to_resp(analysis.selected_hypothesis) if analysis.selected_hypothesis else None,
+        affected_resources=analysis.affected_resources,
+        dependency_paths=analysis.dependency_paths,
+        dependency_impact=impact_resp,
+        observation_refs=[
+            HostIncidentEvidenceRefResponse(
+                evidence_id=r.evidence_id,
+                source=r.source,
+                resource_id=r.resource_id,
+                summary=r.summary,
+                timestamp=_fmt_ts(r.timestamp),
+                is_direct=r.is_direct,
+            )
+            for r in analysis.observation_refs
+        ],
+        health_assessment_ids=analysis.health_assessment_ids,
+        historical_incidents=[
+            HostHistoricalIncidentRefResponse(
+                incident_id=i.incident_id,
+                title=i.title,
+                similarity_score=i.similarity_score,
+                relevance_rationale=i.relevance_rationale,
+                is_verified_root_cause=i.is_verified_root_cause,
+            )
+            for i in analysis.historical_incidents
+        ],
+        recommended_actions=[
+            HostIncidentInvestigationStepResponse(
+                step_id=rec.step_id,
+                action_type=rec.action_type,
+                title=rec.title,
+                description=rec.description,
+                triggering_evidence=rec.triggering_evidence,
+                uncertainties=rec.uncertainties,
+                affected_resources=rec.affected_resources,
+                required_role=rec.required_role,
+                requires_approval=rec.requires_approval,
+                requires_simulation=rec.requires_simulation,
+                is_governed_action=rec.is_governed_action,
+                governance_note=rec.governance_note,
+            )
+            for rec in analysis.recommended_actions
+        ],
+        is_simulated=analysis.is_simulated,
+        analyzed_at=_fmt_ts(analysis.analyzed_at),
+        created_at=_fmt_ts(analysis.created_at),
+        updated_at=_fmt_ts(analysis.updated_at),
+    )
+
+
+@app.post(
+    "/api/v1/hosts/{host_id}/incident-analyses",
+    response_model=HostIncidentAnalysisResponse,
+    status_code=status.HTTP_201_CREATED,
+    tags=["hosts", "incidents"],
+    summary="Correlate host incident evidence and formulate root-cause hypotheses",
+)
+async def request_host_incident_analysis(
+    host_id: str,
+    request: HostIncidentAnalysisRequest = HostIncidentAnalysisRequest(),
+    context: AuthenticatedContext = Depends(get_authenticated_context),
+    service: HostIncidentAnalysisService = Depends(get_host_incident_analysis_service),
+) -> HostIncidentAnalysisResponse:
+    """
+    Perform deterministic host incident correlation and formulate competing root-cause hypotheses.
+    Requires operator or admin role. Diagnosis is NOT execution authorization.
+    """
+    roles = set(context.roles)
+    if not (roles & {"admin", "operator"}):
+        raise HTTPException(
+            status_code=status.HTTP_403_FORBIDDEN,
+            detail=f"Caller roles {context.roles} are not authorized to trigger host incident analyses.",
+        )
+    caller_role = context.roles[0] if context.roles else "operator"
+    try:
+        analysis = await service.correlate_host_incident(
+            tenant_id=context.tenant_id,
+            host_id=host_id,
+            caller_role=caller_role,
+            caller_id=context.user_id or "system",
+            incident_id=request.incident_id,
+            force_refresh=request.force_refresh,
+            window_seconds=request.window_seconds,
+            correlation_id=request.correlation_id,
+        )
+        return _to_incident_analysis_response(analysis)
+    except HostNotFoundError as exc:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail=str(exc)) from exc
+    except HostUnauthorizedError as exc:
+        raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail=str(exc)) from exc
+    except HostUnavailableError as exc:
+        raise HTTPException(status_code=status.HTTP_503_SERVICE_UNAVAILABLE, detail=str(exc)) from exc
+    except Exception as exc:
+        logger.exception("Host incident correlation failed for %s: %s", host_id, exc)
+        raise HTTPException(
+            status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
+            detail=f"Host incident correlation failed: {exc}",
+        ) from exc
+
+
+@app.get(
+    "/api/v1/hosts/{host_id}/incident-analyses/latest",
+    response_model=HostIncidentAnalysisResponse,
+    tags=["hosts", "incidents"],
+    summary="Get latest incident analysis for a host",
+)
+async def get_latest_host_incident_analysis(
+    host_id: str,
+    context: AuthenticatedContext = Depends(get_authenticated_context),
+    service: HostIncidentAnalysisService = Depends(get_host_incident_analysis_service),
+) -> HostIncidentAnalysisResponse:
+    """
+    Retrieve the most recent incident analysis for a host within caller's tenant.
+    """
+    caller_role = context.roles[0] if context.roles else "viewer"
+    try:
+        analysis = await service.get_latest_analysis_for_host(
+            tenant_id=context.tenant_id,
+            host_id=host_id,
+            caller_role=caller_role,
+        )
+        if analysis is None:
+            raise HTTPException(
+                status_code=status.HTTP_404_NOT_FOUND,
+                detail=f"No incident analysis found for host '{host_id}' in tenant '{context.tenant_id}'.",
+            )
+        return _to_incident_analysis_response(analysis)
+    except HostNotFoundError as exc:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail=str(exc)) from exc
+    except HostUnauthorizedError as exc:
+        raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail=str(exc)) from exc
+    except HTTPException:
+        raise
+    except Exception as exc:
+        logger.exception("Failed to retrieve latest incident analysis for %s: %s", host_id, exc)
+        raise HTTPException(
+            status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
+            detail=f"Failed to retrieve latest incident analysis: {exc}",
+        ) from exc
+
+
+@app.get(
+    "/api/v1/hosts/incident-analyses/{analysis_id}/hypotheses",
+    response_model=list[HostIncidentHypothesisResponse],
+    tags=["hosts", "incidents"],
+    summary="Inspect competing hypotheses and evidence for an incident analysis",
+)
+async def get_host_incident_hypotheses(
+    analysis_id: str,
+    context: AuthenticatedContext = Depends(get_authenticated_context),
+    service: HostIncidentAnalysisService = Depends(get_host_incident_analysis_service),
+) -> list[HostIncidentHypothesisResponse]:
+    """
+    Inspect competing hypotheses, supporting evidence, contradicting evidence, and missing evidence.
+    """
+    caller_role = context.roles[0] if context.roles else "viewer"
+    analysis = await service.get_analysis(
+        tenant_id=context.tenant_id,
+        analysis_id=analysis_id,
+        caller_role=caller_role,
+    )
+    if analysis is None:
+        raise HTTPException(
+            status_code=status.HTTP_404_NOT_FOUND,
+            detail=f"Incident analysis '{analysis_id}' not found for tenant '{context.tenant_id}'.",
+        )
+    resp = _to_incident_analysis_response(analysis)
+    return resp.hypotheses
+
+
+@app.get(
+    "/api/v1/hosts/incident-analyses/{analysis_id}/impact",
+    response_model=dict,
+    tags=["hosts", "incidents"],
+    summary="Retrieve dependency impact and recommendations for an incident analysis",
+)
+async def get_host_incident_impact_and_recommendations(
+    analysis_id: str,
+    context: AuthenticatedContext = Depends(get_authenticated_context),
+    service: HostIncidentAnalysisService = Depends(get_host_incident_analysis_service),
+) -> dict:
+    """
+    Retrieve dependency blast radius and governed advisory recommendations.
+    """
+    caller_role = context.roles[0] if context.roles else "viewer"
+    analysis = await service.get_analysis(
+        tenant_id=context.tenant_id,
+        analysis_id=analysis_id,
+        caller_role=caller_role,
+    )
+    if analysis is None:
+        raise HTTPException(
+            status_code=status.HTTP_404_NOT_FOUND,
+            detail=f"Incident analysis '{analysis_id}' not found for tenant '{context.tenant_id}'.",
+        )
+    resp = _to_incident_analysis_response(analysis)
+    return {
+        "analysis_id": resp.analysis_id,
+        "host_id": resp.host_id,
+        "affected_resources": resp.affected_resources,
+        "dependency_paths": resp.dependency_paths,
+        "dependency_impact": resp.dependency_impact.model_dump() if resp.dependency_impact else None,
+        "recommended_actions": [r.model_dump() for r in resp.recommended_actions],
+    }
+
+
+@app.get(
+    "/api/v1/hosts/incident-analyses/{analysis_id}",
+    response_model=HostIncidentAnalysisResponse,
+    tags=["hosts", "incidents"],
+    summary="Get host incident analysis by ID",
+)
+async def get_host_incident_analysis_by_id(
+    analysis_id: str,
+    context: AuthenticatedContext = Depends(get_authenticated_context),
+    service: HostIncidentAnalysisService = Depends(get_host_incident_analysis_service),
+) -> HostIncidentAnalysisResponse:
+    """
+    Retrieve a specific host incident analysis by ID within caller's tenant.
+    """
+    caller_role = context.roles[0] if context.roles else "viewer"
+    try:
+        analysis = await service.get_analysis(
+            tenant_id=context.tenant_id,
+            analysis_id=analysis_id,
+            caller_role=caller_role,
+        )
+        if analysis is None:
+            raise HTTPException(
+                status_code=status.HTTP_404_NOT_FOUND,
+                detail=f"Incident analysis '{analysis_id}' not found for tenant '{context.tenant_id}'.",
+            )
+        return _to_incident_analysis_response(analysis)
+    except HostNotFoundError as exc:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail=str(exc)) from exc
+    except HostUnauthorizedError as exc:
+        raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail=str(exc)) from exc
+    except HTTPException:
+        raise
+    except Exception as exc:
+        logger.exception("Failed to retrieve incident analysis %s: %s", analysis_id, exc)
+        raise HTTPException(
+            status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
+            detail=f"Failed to retrieve incident analysis: {exc}",
+        ) from exc
+
+
+@app.get(
+    "/api/v1/hosts/incident-analyses",
+    response_model=HostIncidentAnalysisListResponse,
+    tags=["hosts", "incidents"],
+    summary="List host incident analyses for tenant",
+)
+@app.get(
+    "/api/v1/hosts/incidents/analyses",
+    response_model=HostIncidentAnalysisListResponse,
+    include_in_schema=False,
+)
+async def list_host_incident_analyses(
+    host_id: str | None = None,
+    status: str | None = None,
+    limit: int = 50,
+    context: AuthenticatedContext = Depends(get_authenticated_context),
+    service: HostIncidentAnalysisService = Depends(get_host_incident_analysis_service),
+) -> HostIncidentAnalysisListResponse:
+    """
+    List host incident analyses for the caller's tenant in reverse chronological order.
+    """
+    caller_role = context.roles[0] if context.roles else "viewer"
+    try:
+        analyses = await service.list_analyses(
+            tenant_id=context.tenant_id,
+            host_id=host_id,
+            status=status,
+            limit=limit,
+            caller_role=caller_role,
+        )
+        return HostIncidentAnalysisListResponse(
+            items=[_to_incident_analysis_response(a) for a in analyses],
+            total=len(analyses),
+            tenant_id=context.tenant_id,
+        )
+    except HostUnauthorizedError as exc:
+        raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail=str(exc)) from exc
+    except Exception as exc:
+        logger.exception("Failed to list incident analyses for tenant %s: %s", context.tenant_id, exc)
+        raise HTTPException(
+            status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
+            detail=f"Failed to list incident analyses: {exc}",
+        ) from exc
+
+
+@app.get(
+    "/api/v1/hosts/{host_id}",
+    response_model=HostResponse,
+    tags=["hosts", "inventory"],
+    summary="Get host details by ID within tenant",
+)
+async def get_host(
+    host_id: str,
+    context: AuthenticatedContext = Depends(get_authenticated_context),
+    repo=Depends(get_host_repository),
+) -> HostResponse:
+    """
+    Retrieve authoritative host metadata strictly scoped to authenticated tenant.
+    """
+    try:
+        host = repo.get(host_id, tenant_id=context.tenant_id)
+        if host is None:
+            raise HTTPException(
+                status_code=status.HTTP_404_NOT_FOUND,
+                detail=f"Host '{host_id}' not found for tenant '{context.tenant_id}'.",
+            )
+        return _to_host_response(host)
+    except HostUnavailableError as exc:
+        raise HTTPException(status_code=status.HTTP_503_SERVICE_UNAVAILABLE, detail=str(exc)) from exc
+    except HTTPException:
+        raise
+    except Exception as exc:
+        logger.exception("Unexpected error retrieving host %s: %s", host_id, exc)
+        raise HTTPException(
+            status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
+            detail=f"Failed to retrieve host: {exc}",
+        ) from exc
+
+
+@app.get(
+    "/api/v1/hosts",
+    response_model=HostListResponse,
+    tags=["hosts", "inventory"],
+    summary="List hosts for authenticated tenant",
+)
+async def list_hosts(
+    environment: str | None = None,
+    enabled_only: bool = False,
+    lifecycle_status: str | None = None,
+    context: AuthenticatedContext = Depends(get_authenticated_context),
+    repo=Depends(get_host_repository),
+) -> HostListResponse:
+    """
+    List all hosts within the authenticated tenant boundary with optional filters.
+    """
+    try:
+        hosts = repo.list_for_tenant(
+            context.tenant_id,
+            environment=environment,
+            enabled_only=enabled_only,
+            lifecycle_status=lifecycle_status,
+        )
+        return HostListResponse(
+            items=[_to_host_response(h) for h in hosts],
+            total=len(hosts),
+            tenant_id=context.tenant_id,
+        )
+    except HostUnavailableError as exc:
+        raise HTTPException(status_code=status.HTTP_503_SERVICE_UNAVAILABLE, detail=str(exc)) from exc
+    except Exception as exc:
+        logger.exception("Unexpected error listing hosts: %s", exc)
+        raise HTTPException(
+            status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
+            detail=f"Failed to list hosts: {exc}",
+        ) from exc
+
+
+@app.patch(
+    "/api/v1/hosts/{host_id}",
+    response_model=HostResponse,
+    tags=["hosts", "inventory"],
+    summary="Update permitted host metadata",
+)
+async def update_host(
+    host_id: str,
+    body: HostUpdateRequest,
+    context: AuthenticatedContext = Depends(get_authenticated_context),
+    repo=Depends(get_host_repository),
+) -> HostResponse:
+    """
+    Update permitted host inventory metadata with optimistic concurrency check.
+    """
+    roles = set(context.roles)
+    if not (roles & {"operator", "admin"}):
+        raise HTTPException(
+            status_code=status.HTTP_403_FORBIDDEN,
+            detail="Forbidden: caller lacks operator or admin role to update hosts.",
+        )
+
+    try:
+        existing = repo.get(host_id, tenant_id=context.tenant_id)
+        if existing is None:
+            raise HTTPException(
+                status_code=status.HTTP_404_NOT_FOUND,
+                detail=f"Host '{host_id}' not found for tenant '{context.tenant_id}'.",
+            )
+
+        updated_dict = existing.model_dump()
+        if body.hostname is not None:
+            updated_dict["hostname"] = body.hostname
+        if body.fqdn is not None:
+            updated_dict["fqdn"] = body.fqdn
+        if body.ip_addresses is not None:
+            updated_dict["ip_addresses"] = body.ip_addresses
+        if body.platform is not None:
+            updated_dict["platform"] = body.platform
+        if body.environment is not None:
+            updated_dict["environment"] = body.environment
+        if body.capabilities is not None:
+            updated_dict["capabilities"] = body.capabilities
+        if body.stale_threshold_seconds is not None:
+            updated_dict["stale_threshold_seconds"] = body.stale_threshold_seconds
+
+        updated_host = Host.model_validate(updated_dict)
+        res = repo.update(
+            updated_host,
+            expected_version=body.expected_version,
+            actor_id=context.user_id,
+        )
+        return _to_host_response(res)
+    except HostNotFoundError as exc:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail=str(exc)) from exc
+    except HostConcurrencyConflictError as exc:
+        raise HTTPException(status_code=status.HTTP_409_CONFLICT, detail=str(exc)) from exc
+    except (DuplicateHostError, InvalidHostConfigurationError) as exc:
+        raise HTTPException(status_code=status.HTTP_409_CONFLICT, detail=str(exc)) from exc
+    except HostUnavailableError as exc:
+        raise HTTPException(status_code=status.HTTP_503_SERVICE_UNAVAILABLE, detail=str(exc)) from exc
+    except HTTPException:
+        raise
+    except Exception as exc:
+        logger.exception("Unexpected error updating host %s: %s", host_id, exc)
+        raise HTTPException(
+            status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
+            detail=f"Host update failed: {exc}",
+        ) from exc
+
+
+@app.post(
+    "/api/v1/hosts/{host_id}/state",
+    response_model=HostResponse,
+    tags=["hosts", "inventory"],
+    summary="Update administrative state of a host",
+)
+async def update_host_state(
+    host_id: str,
+    body: HostStateUpdateRequest,
+    context: AuthenticatedContext = Depends(get_authenticated_context),
+    repo=Depends(get_host_repository),
+) -> HostResponse:
+    """
+    Update administrative enabled, lifecycle, or availability status of a host.
+    """
+    roles = set(context.roles)
+    if not (roles & {"operator", "admin"}):
+        raise HTTPException(
+            status_code=status.HTTP_403_FORBIDDEN,
+            detail="Forbidden: caller lacks operator or admin role.",
+        )
+
+    try:
+        host = repo.get(host_id, tenant_id=context.tenant_id)
+        if host is None:
+            raise HTTPException(
+                status_code=status.HTTP_404_NOT_FOUND,
+                detail=f"Host '{host_id}' not found for tenant '{context.tenant_id}'.",
+            )
+
+        if body.enabled is not None:
+            host = repo.set_enabled(host_id, body.enabled, tenant_id=context.tenant_id, actor_id=context.user_id)
+        if body.lifecycle_status is not None:
+            host = repo.set_lifecycle_status(host_id, body.lifecycle_status, tenant_id=context.tenant_id, actor_id=context.user_id)
+        if body.availability_status is not None:
+            host = repo.set_availability_status(host_id, body.availability_status, tenant_id=context.tenant_id, actor_id=context.user_id)
+
+        return _to_host_response(host)
+    except HostNotFoundError as exc:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail=str(exc)) from exc
+    except HostUnavailableError as exc:
+        raise HTTPException(status_code=status.HTTP_503_SERVICE_UNAVAILABLE, detail=str(exc)) from exc
+    except HTTPException:
+        raise
+    except Exception as exc:
+        logger.exception("Unexpected error updating state for host %s: %s", host_id, exc)
+        raise HTTPException(
+            status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
+            detail=f"Host state update failed: {exc}",
+        ) from exc
+
+
+@app.post(
+    "/api/v1/hosts/{host_id}/decommission",
+    response_model=HostResponse,
+    tags=["hosts", "inventory"],
+    summary="Decommission a host without deleting record",
+)
+async def decommission_host(
+    host_id: str,
+    context: AuthenticatedContext = Depends(get_authenticated_context),
+    repo=Depends(get_host_repository),
+) -> HostResponse:
+    """
+    Decommission a host: transitions lifecycle_status to DECOMMISSIONED and sets enabled=False.
+    """
+    roles = set(context.roles)
+    if not (roles & {"operator", "admin"}):
+        raise HTTPException(
+            status_code=status.HTTP_403_FORBIDDEN,
+            detail="Forbidden: caller lacks operator or admin role.",
+        )
+
+    try:
+        host = repo.decommission(host_id, tenant_id=context.tenant_id, actor_id=context.user_id)
+        return _to_host_response(host)
+    except HostNotFoundError as exc:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail=str(exc)) from exc
+    except HostUnavailableError as exc:
+        raise HTTPException(status_code=status.HTTP_503_SERVICE_UNAVAILABLE, detail=str(exc)) from exc
+    except HTTPException:
+        raise
+    except Exception as exc:
+        logger.exception("Unexpected error decommissioning host %s: %s", host_id, exc)
+        raise HTTPException(
+            status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
+            detail=f"Host decommission failed: {exc}",
+        ) from exc
+
+
+@app.get(
+    "/api/v1/hosts/{host_id}/transitions",
+    response_model=list[HostStateTransitionResponse],
+    tags=["hosts", "inventory"],
+    summary="Get state transition audit history for a host",
+)
+async def get_host_transitions(
+    host_id: str,
+    context: AuthenticatedContext = Depends(get_authenticated_context),
+    repo=Depends(get_host_repository),
+) -> list[HostStateTransitionResponse]:
+    """
+    Retrieve audit log of state and lifecycle transitions for a host.
+    """
+    try:
+        # Verify host exists in tenant
+        host = repo.get(host_id, tenant_id=context.tenant_id)
+        if host is None:
+            raise HTTPException(
+                status_code=status.HTTP_404_NOT_FOUND,
+                detail=f"Host '{host_id}' not found for tenant '{context.tenant_id}'.",
+            )
+        transitions = repo.get_state_transitions(host_id, tenant_id=context.tenant_id)
+        return [
+            HostStateTransitionResponse(
+                transition_id=t["transition_id"],
+                tenant_id=t["tenant_id"],
+                host_id=t["host_id"],
+                transition_type=t["transition_type"],
+                from_state=t.get("from_state"),
+                to_state=t.get("to_state"),
+                actor_id=t.get("actor_id"),
+                details=t.get("details", {}),
+                created_at=t["created_at"],
+            )
+            for t in transitions
+        ]
+    except HostNotFoundError as exc:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail=str(exc)) from exc
+    except HostUnavailableError as exc:
+        raise HTTPException(status_code=status.HTTP_503_SERVICE_UNAVAILABLE, detail=str(exc)) from exc
+    except HTTPException:
+        raise
+    except Exception as exc:
+        logger.exception("Unexpected error getting transitions for host %s: %s", host_id, exc)
+        raise HTTPException(
+            status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
+            detail=f"Failed to get host transitions: {exc}",
+        ) from exc
+
+
+# ---------------------------------------------------------------------------
+# M10.4: Governed Host Discovery and Reconciliation Endpoints
+# ---------------------------------------------------------------------------
+
+from jarvis.api.dependencies import get_host_discovery_service
+from jarvis.api.schemas import (
+    HostDiscoveryRunListResponse,
+    HostDiscoveryRunResponse,
+    HostDiscoveryScanRequest,
+    HostReconciliationActionResponse,
+    HostReconciliationApplyRequest,
+    HostReconciliationPlanGenerateRequest,
+    HostReconciliationPlanListResponse,
+    HostReconciliationPlanResponse,
+)
+from jarvis.host.discovery import DiscoveryRun, HostDiscoveryOptions
+from jarvis.host.discovery_service import HostDiscoveryService
+from jarvis.host.reconciliation import HostReconciliationPlan
+
+
+def _to_discovery_run_response(run: DiscoveryRun) -> HostDiscoveryRunResponse:
+    return HostDiscoveryRunResponse(
+        run_id=run.run_id,
+        tenant_id=run.tenant_id,
+        provider_type=run.provider_type,
+        status=run.status.value if hasattr(run.status, "value") else str(run.status),
+        started_at=run.started_at.isoformat() if hasattr(run.started_at, "isoformat") else str(run.started_at),
+        completed_at=(
+            run.completed_at.isoformat()
+            if run.completed_at and hasattr(run.completed_at, "isoformat")
+            else (str(run.completed_at) if run.completed_at else None)
+        ),
+        total_discovered=run.total_discovered,
+        discovered_hosts=[
+            h.model_dump(mode="json")
+            if hasattr(h, "model_dump")
+            else (h.to_dict() if hasattr(h, "to_dict") else dict(h))
+            for h in run.discovered_hosts
+        ],
+        diagnostics=run.diagnostics,
+        is_truncated=run.is_truncated,
+        pagination_token=run.pagination_token,
+        options=run.options,
+        error_message=run.error_message,
+    )
+
+
+def _to_reconciliation_plan_response(plan: HostReconciliationPlan) -> HostReconciliationPlanResponse:
+    return HostReconciliationPlanResponse(
+        plan_id=plan.plan_id,
+        tenant_id=plan.tenant_id,
+        run_id=plan.run_id,
+        status=plan.status.value if hasattr(plan.status, "value") else str(plan.status),
+        created_at=plan.created_at.isoformat() if hasattr(plan.created_at, "isoformat") else str(plan.created_at),
+        applied_at=(
+            plan.applied_at.isoformat()
+            if plan.applied_at and hasattr(plan.applied_at, "isoformat")
+            else (str(plan.applied_at) if plan.applied_at else None)
+        ),
+        applied_by=plan.applied_by,
+        summary=plan.summary,
+        proposed_actions=[
+            HostReconciliationActionResponse(
+                item_id=a.item_id,
+                action_type=a.action_type.value if hasattr(a.action_type, "value") else str(a.action_type),
+                host_id=a.host_id,
+                hostname=a.hostname,
+                existing_version=a.existing_version,
+                field_diffs=a.field_diffs,
+                description=a.description,
+                discovered_host=(
+                    a.discovered_host.model_dump(mode="json")
+                    if a.discovered_host and hasattr(a.discovered_host, "model_dump")
+                    else (a.discovered_host.to_dict() if a.discovered_host and hasattr(a.discovered_host, "to_dict") else a.discovered_host)
+                ),
+                existing_host=(
+                    a.existing_host.model_dump(mode="json")
+                    if a.existing_host and hasattr(a.existing_host, "model_dump")
+                    else (a.existing_host.to_dict() if a.existing_host and hasattr(a.existing_host, "to_dict") else a.existing_host)
+                ),
+            )
+            for a in plan.proposed_actions
+        ],
+        execution_results=plan.execution_results,
+    )
+
+
+@app.post(
+    "/api/v1/hosts/discovery/scan",
+    response_model=HostDiscoveryRunResponse,
+    status_code=status.HTTP_201_CREATED,
+    tags=["hosts", "discovery"],
+    summary="Trigger a governed, read-only host discovery scan",
+)
+async def trigger_host_discovery_scan(
+    request: HostDiscoveryScanRequest,
+    context: AuthenticatedContext = Depends(get_authenticated_context),
+    service: HostDiscoveryService = Depends(get_host_discovery_service),
+) -> HostDiscoveryRunResponse:
+    """
+    Trigger a governed, read-only discovery sweep for hosts in the caller's tenant.
+    Restricted to operator or admin roles.
+    """
+    roles = set(context.roles)
+    if not (roles & {"admin", "operator"}):
+        raise HTTPException(
+            status_code=status.HTTP_403_FORBIDDEN,
+            detail=f"Caller roles {context.roles} are not authorized to trigger host discovery scans.",
+        )
+    options = HostDiscoveryOptions(
+        provider_type=request.provider_type,
+        environment=request.environment,
+        tags_filter=request.tags_filter,
+        limit=request.limit,
+        pagination_token=request.pagination_token,
+        timeout_seconds=request.timeout_seconds,
+    )
+    try:
+        run = await service.run_discovery(context.tenant_id, options=options)
+        return _to_discovery_run_response(run)
+    except Exception as exc:
+        logger.exception("Host discovery scan failed: %s", exc)
+        raise HTTPException(
+            status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
+            detail=f"Host discovery scan failed: {exc}",
+        ) from exc
+
+
+@app.get(
+    "/api/v1/hosts/discovery/runs/{run_id}",
+    response_model=HostDiscoveryRunResponse,
+    tags=["hosts", "discovery"],
+    summary="Get a host discovery run by ID",
+)
+async def get_host_discovery_run(
+    run_id: str,
+    context: AuthenticatedContext = Depends(get_authenticated_context),
+    service: HostDiscoveryService = Depends(get_host_discovery_service),
+) -> HostDiscoveryRunResponse:
+    """
+    Retrieve details and findings of a specific discovery run for the caller's tenant.
+    """
+    run = await service.get_discovery_run(context.tenant_id, run_id)
+    if run is None:
+        raise HTTPException(
+            status_code=status.HTTP_404_NOT_FOUND,
+            detail=f"Discovery run '{run_id}' not found for tenant '{context.tenant_id}'.",
+        )
+    return _to_discovery_run_response(run)
+
+
+@app.get(
+    "/api/v1/hosts/discovery/runs",
+    response_model=HostDiscoveryRunListResponse,
+    tags=["hosts", "discovery"],
+    summary="List host discovery runs for tenant",
+)
+async def list_host_discovery_runs(
+    limit: int = 50,
+    context: AuthenticatedContext = Depends(get_authenticated_context),
+    service: HostDiscoveryService = Depends(get_host_discovery_service),
+) -> HostDiscoveryRunListResponse:
+    """
+    List host discovery sweep runs for the caller's tenant.
+    """
+    runs = await service.list_discovery_runs(context.tenant_id, limit=limit)
+    return HostDiscoveryRunListResponse(
+        items=[_to_discovery_run_response(r) for r in runs],
+        total=len(runs),
+        tenant_id=context.tenant_id,
+    )
+
+
+@app.post(
+    "/api/v1/hosts/reconciliation/plans",
+    response_model=HostReconciliationPlanResponse,
+    status_code=status.HTTP_201_CREATED,
+    tags=["hosts", "reconciliation"],
+    summary="Generate an advisory reconciliation plan from a discovery run",
+)
+async def generate_reconciliation_plan(
+    request: HostReconciliationPlanGenerateRequest,
+    context: AuthenticatedContext = Depends(get_authenticated_context),
+    service: HostDiscoveryService = Depends(get_host_discovery_service),
+) -> HostReconciliationPlanResponse:
+    """
+    Generate an advisory reconciliation plan comparing discovered hosts to authoritative inventory.
+    Restricted to operator or admin roles.
+    """
+    roles = set(context.roles)
+    if not (roles & {"admin", "operator"}):
+        raise HTTPException(
+            status_code=status.HTTP_403_FORBIDDEN,
+            detail=f"Caller roles {context.roles} are not authorized to generate reconciliation plans.",
+        )
+    try:
+        plan = await service.generate_reconciliation_plan(
+            tenant_id=context.tenant_id,
+            run_id=request.run_id,
+            ignore_missing_when_filtered=request.ignore_missing_when_filtered,
+        )
+        return _to_reconciliation_plan_response(plan)
+    except ValueError as exc:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail=str(exc)) from exc
+    except Exception as exc:
+        logger.exception("Failed to generate reconciliation plan: %s", exc)
+        raise HTTPException(
+            status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
+            detail=f"Failed to generate reconciliation plan: {exc}",
+        ) from exc
+
+
+@app.get(
+    "/api/v1/hosts/reconciliation/plans/{plan_id}",
+    response_model=HostReconciliationPlanResponse,
+    tags=["hosts", "reconciliation"],
+    summary="Get a reconciliation plan by ID",
+)
+async def get_reconciliation_plan(
+    plan_id: str,
+    context: AuthenticatedContext = Depends(get_authenticated_context),
+    service: HostDiscoveryService = Depends(get_host_discovery_service),
+) -> HostReconciliationPlanResponse:
+    """
+    Retrieve details and proposed actions of a reconciliation plan for the caller's tenant.
+    """
+    plan = await service.get_reconciliation_plan(context.tenant_id, plan_id)
+    if plan is None:
+        raise HTTPException(
+            status_code=status.HTTP_404_NOT_FOUND,
+            detail=f"Reconciliation plan '{plan_id}' not found for tenant '{context.tenant_id}'.",
+        )
+    return _to_reconciliation_plan_response(plan)
+
+
+@app.get(
+    "/api/v1/hosts/reconciliation/plans",
+    response_model=HostReconciliationPlanListResponse,
+    tags=["hosts", "reconciliation"],
+    summary="List reconciliation plans for tenant",
+)
+async def list_reconciliation_plans(
+    limit: int = 50,
+    context: AuthenticatedContext = Depends(get_authenticated_context),
+    service: HostDiscoveryService = Depends(get_host_discovery_service),
+) -> HostReconciliationPlanListResponse:
+    """
+    List advisory reconciliation plans for the caller's tenant.
+    """
+    plans = await service.list_reconciliation_plans(context.tenant_id, limit=limit)
+    return HostReconciliationPlanListResponse(
+        items=[_to_reconciliation_plan_response(p) for p in plans],
+        total=len(plans),
+        tenant_id=context.tenant_id,
+    )
+
+
+@app.post(
+    "/api/v1/hosts/reconciliation/plans/{plan_id}/apply",
+    response_model=HostReconciliationPlanResponse,
+    tags=["hosts", "reconciliation"],
+    summary="Apply approved reconciliation actions to inventory",
+)
+async def apply_reconciliation_plan(
+    plan_id: str,
+    request: HostReconciliationApplyRequest,
+    context: AuthenticatedContext = Depends(get_authenticated_context),
+    service: HostDiscoveryService = Depends(get_host_discovery_service),
+) -> HostReconciliationPlanResponse:
+    """
+    Apply approved reconciliation actions to authoritative host inventory.
+    Restricted to operator or admin roles.
+    """
+    roles = set(context.roles)
+    if not (roles & {"admin", "operator"}):
+        raise HTTPException(
+            status_code=status.HTTP_403_FORBIDDEN,
+            detail=f"Caller roles {context.roles} are not authorized to apply reconciliation plans.",
+        )
+    try:
+        plan = await service.apply_reconciliation_plan(
+            tenant_id=context.tenant_id,
+            plan_id=plan_id,
+            actor_id=context.user_id or "system",
+            selective_item_ids=request.selective_item_ids,
+        )
+        return _to_reconciliation_plan_response(plan)
+    except ValueError as exc:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail=str(exc)) from exc
+    except Exception as exc:
+        logger.exception("Failed to apply reconciliation plan %s: %s", plan_id, exc)
+        raise HTTPException(
+            status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
+            detail=f"Failed to apply reconciliation plan: {exc}",
+        ) from exc
+
+
+# ---------------------------------------------------------------------------
+# M10.5: Host Health Intelligence and Dependency-Aware Assessment Endpoints
+# ---------------------------------------------------------------------------
+
+from jarvis.api.dependencies import get_host_health_assessment_service
+from jarvis.api.schemas import (
+    HostDependencyImpactResponse,
+    HostHealthAssessmentListResponse,
+    HostHealthAssessmentRequest,
+    HostHealthAssessmentResponse,
+    HostHealthRecommendationResponse,
+    HostHealthSignalResponse,
+    HostHistoricalIncidentRefResponse,
+)
+from jarvis.domain.host_health import HostHealthAssessment
+from jarvis.host.health_service import HostHealthAssessmentService
+
+
+def _to_health_assessment_response(assessment: HostHealthAssessment) -> HostHealthAssessmentResponse:
+    impact_resp = None
+    if assessment.dependency_impact:
+        di = assessment.dependency_impact
+        impact_resp = HostDependencyImpactResponse(
+            target_host_id=di.target_host_id,
+            has_dependencies=di.has_dependencies,
+            topology_complete=di.topology_complete,
+            direct_dependents=di.direct_dependents,
+            transitive_dependents=di.transitive_dependents,
+            dependency_paths=di.dependency_paths,
+            confirmed_impacts=di.confirmed_impacts,
+            inferred_impacts=di.inferred_impacts,
+            notes=di.notes,
+        )
+
+    signals_resp = [
+        HostHealthSignalResponse(
+            signal_name=s.signal_name,
+            status=s.status.value if hasattr(s.status, "value") else str(s.status),
+            observed_value=s.observed_value,
+            threshold=s.threshold,
+            unit=s.unit,
+            details=s.details,
+        )
+        for s in assessment.health_signals
+    ]
+
+    incidents_resp = [
+        HostHistoricalIncidentRefResponse(
+            incident_id=i.incident_id,
+            title=i.title,
+            severity=i.severity,
+            status=i.status,
+            correlation_type=i.correlation_type,
+            is_verified_root_cause=i.is_verified_root_cause,
+            explanation=i.explanation,
+            started_at=i.started_at.isoformat() if i.started_at and hasattr(i.started_at, "isoformat") else (str(i.started_at) if i.started_at else None),
+            resolved_at=i.resolved_at.isoformat() if i.resolved_at and hasattr(i.resolved_at, "isoformat") else (str(i.resolved_at) if i.resolved_at else None),
+        )
+        for i in assessment.historical_incidents
+    ]
+
+    recs_resp = [
+        HostHealthRecommendationResponse(
+            recommendation_id=r.recommendation_id,
+            action_type=r.action_type,
+            proposed_action=r.proposed_action,
+            triggering_evidence=r.triggering_evidence,
+            affected_host=r.affected_host,
+            affected_dependencies=r.affected_dependencies,
+            severity=r.severity,
+            rationale=r.rationale,
+            confidence=r.confidence,
+            limitations=r.limitations,
+            required_role=r.required_role,
+            requires_approval=r.requires_approval,
+            requires_simulation=r.requires_simulation,
+            requires_further_observation=r.requires_further_observation,
+        )
+        for r in assessment.recommendations
+    ]
+
+    return HostHealthAssessmentResponse(
+        assessment_id=assessment.assessment_id,
+        tenant_id=assessment.tenant_id,
+        host_id=assessment.host_id,
+        hostname=assessment.hostname,
+        environment=assessment.environment,
+        assessed_at=assessment.assessed_at.isoformat() if hasattr(assessment.assessed_at, "isoformat") else str(assessment.assessed_at),
+        classification=assessment.classification.value if hasattr(assessment.classification, "value") else str(assessment.classification),
+        inventory_version=assessment.inventory_version,
+        is_simulated=assessment.is_simulated,
+        freshness_status=assessment.freshness_status,
+        confidence=assessment.confidence,
+        observation_provenance=assessment.observation_provenance or {},
+        health_signals=signals_resp,
+        evidence=assessment.evidence or [],
+        limitations=assessment.limitations or [],
+        dependency_impact=impact_resp,
+        historical_incidents=incidents_resp,
+        recommendations=recs_resp,
+        raw_metrics=assessment.raw_metrics or {},
+    )
+
+
+@app.post(
+    "/api/v1/hosts/{host_id}/health/assessments",
+    response_model=HostHealthAssessmentResponse,
+    status_code=status.HTTP_201_CREATED,
+    tags=["hosts", "health"],
+    summary="Request a tenant-scoped host health assessment",
+)
+async def request_host_health_assessment(
+    host_id: str,
+    request: HostHealthAssessmentRequest = HostHealthAssessmentRequest(),
+    context: AuthenticatedContext = Depends(get_authenticated_context),
+    service: HostHealthAssessmentService = Depends(get_host_health_assessment_service),
+) -> HostHealthAssessmentResponse:
+    """
+    Perform a comprehensive, read-only host health assessment integrating telemetry,
+    inventory versioning, context graph dependency impact, and historical incident memory.
+    Restricted to operator or admin roles.
+    """
+    roles = set(context.roles)
+    if not (roles & {"admin", "operator"}):
+        raise HTTPException(
+            status_code=status.HTTP_403_FORBIDDEN,
+            detail=f"Caller roles {context.roles} are not authorized to request host health assessments.",
+        )
+    caller_role = context.roles[0] if context.roles else "operator"
+    try:
+        assessment = await service.assess_host_health(
+            tenant_id=context.tenant_id,
+            host_id=host_id,
+            caller_role=caller_role,
+            caller_id=context.user_id or "system",
+            force_refresh=request.force_refresh,
+            max_age_seconds=request.max_age_seconds,
+        )
+        return _to_health_assessment_response(assessment)
+    except HostNotFoundError as exc:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail=str(exc)) from exc
+    except HostUnauthorizedError as exc:
+        raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail=str(exc)) from exc
+    except HostUnavailableError as exc:
+        raise HTTPException(status_code=status.HTTP_503_SERVICE_UNAVAILABLE, detail=str(exc)) from exc
+    except Exception as exc:
+        logger.exception("Host health assessment failed for %s: %s", host_id, exc)
+        raise HTTPException(
+            status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
+            detail=f"Host health assessment failed: {exc}",
+        ) from exc
+
+
+@app.get(
+    "/api/v1/hosts/{host_id}/health/assessments/latest",
+    response_model=HostHealthAssessmentResponse,
+    tags=["hosts", "health"],
+    summary="Get latest health assessment for a host",
+)
+async def get_latest_host_health_assessment(
+    host_id: str,
+    context: AuthenticatedContext = Depends(get_authenticated_context),
+    service: HostHealthAssessmentService = Depends(get_host_health_assessment_service),
+) -> HostHealthAssessmentResponse:
+    """
+    Retrieve the most recent health assessment for the given host within the caller's tenant.
+    """
+    caller_role = context.roles[0] if context.roles else "viewer"
+    try:
+        assessment = await service.get_latest_assessment(
+            tenant_id=context.tenant_id,
+            host_id=host_id,
+            caller_role=caller_role,
+        )
+        if assessment is None:
+            raise HTTPException(
+                status_code=status.HTTP_404_NOT_FOUND,
+                detail=f"No health assessment found for host '{host_id}' in tenant '{context.tenant_id}'.",
+            )
+        return _to_health_assessment_response(assessment)
+    except HostNotFoundError as exc:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail=str(exc)) from exc
+    except HostUnauthorizedError as exc:
+        raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail=str(exc)) from exc
+    except HTTPException:
+        raise
+    except Exception as exc:
+        logger.exception("Failed to retrieve latest assessment for %s: %s", host_id, exc)
+        raise HTTPException(
+            status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
+            detail=f"Failed to retrieve latest assessment: {exc}",
+        ) from exc
+
+
+@app.get(
+    "/api/v1/hosts/health/assessments/{assessment_id}",
+    response_model=HostHealthAssessmentResponse,
+    tags=["hosts", "health"],
+    summary="Get host health assessment by ID",
+)
+async def get_host_health_assessment_by_id(
+    assessment_id: str,
+    context: AuthenticatedContext = Depends(get_authenticated_context),
+    service: HostHealthAssessmentService = Depends(get_host_health_assessment_service),
+) -> HostHealthAssessmentResponse:
+    """
+    Retrieve a specific host health assessment by assessment ID within caller's tenant.
+    """
+    caller_role = context.roles[0] if context.roles else "viewer"
+    assessment = await service.get_assessment(
+        tenant_id=context.tenant_id,
+        assessment_id=assessment_id,
+        caller_role=caller_role,
+    )
+    if assessment is None:
+        raise HTTPException(
+            status_code=status.HTTP_404_NOT_FOUND,
+            detail=f"Assessment '{assessment_id}' not found for tenant '{context.tenant_id}'.",
+        )
+    return _to_health_assessment_response(assessment)
+
+
+@app.get(
+    "/api/v1/hosts/health/assessments",
+    response_model=HostHealthAssessmentListResponse,
+    tags=["hosts", "health"],
+    summary="List host health assessments for tenant",
+)
+async def list_host_health_assessments(
+    host_id: str | None = None,
+    classification: str | None = None,
+    limit: int = 50,
+    context: AuthenticatedContext = Depends(get_authenticated_context),
+    service: HostHealthAssessmentService = Depends(get_host_health_assessment_service),
+) -> HostHealthAssessmentListResponse:
+    """
+    List host health assessments for the caller's tenant in reverse chronological order.
+    """
+    caller_role = context.roles[0] if context.roles else "viewer"
+    assessments = await service.list_assessments(
+        tenant_id=context.tenant_id,
+        host_id=host_id,
+        classification=classification,
+        limit=limit,
+        caller_role=caller_role,
+    )
+    return HostHealthAssessmentListResponse(
+        items=[_to_health_assessment_response(a) for a in assessments],
+        total=len(assessments),
+        tenant_id=context.tenant_id,
+    )
+
+
+@app.get(
+    "/api/v1/hosts/{host_id}/health/impact",
+    response_model=HostDependencyImpactResponse,
+    tags=["hosts", "health"],
+    summary="Inspect dependency blast radius for a host",
+)
+def get_host_dependency_impact(
+    host_id: str,
+    context: AuthenticatedContext = Depends(get_authenticated_context),
+    service: HostHealthAssessmentService = Depends(get_host_health_assessment_service),
+) -> HostDependencyImpactResponse:
+    """
+    Inspect dependency blast-radius analysis for a host based on the engineering context graph.
+    """
+    caller_role = context.roles[0] if context.roles else "viewer"
+    impact = service.get_dependency_impact(
+        tenant_id=context.tenant_id,
+        host_id=host_id,
+        caller_role=caller_role,
+    )
+    return HostDependencyImpactResponse(
+        target_host_id=impact.target_host_id,
+        has_dependencies=impact.has_dependencies,
+        topology_complete=impact.topology_complete,
+        direct_dependents=impact.direct_dependents,
+        transitive_dependents=impact.transitive_dependents,
+        dependency_paths=impact.dependency_paths,
+        confirmed_impacts=impact.confirmed_impacts,
+        inferred_impacts=impact.inferred_impacts,
+        notes=impact.notes,
+    )
+
+
+# ===========================================================================
+# M10.8: End-to-End Incident Lifecycle and Governed SRE Decisioning Routes
+# ===========================================================================
+
+def _lifecycle_decision_to_response(dec: IncidentDecision | None) -> IncidentDecisionResponse | None:
+    if dec is None:
+        return None
+    return IncidentDecisionResponse(
+        decision_id=dec.decision_id,
+        incident_id=dec.incident_id,
+        tenant_id=dec.tenant_id,
+        selected_action=dec.selected_action.value,
+        current_state=dec.current_state.value,
+        target_state=dec.target_state.value if dec.target_state else None,
+        operational_phase=dec.operational_phase,
+        object_versions=dec.object_versions,
+        evidence=dec.evidence,
+        blocking_conditions=dec.blocking_conditions,
+        required_role=dec.required_role,
+        reason=dec.reason,
+        decided_at=dec.decided_at.isoformat(),
+    )
+
+
+def _lifecycle_to_response(rec: IncidentLifecycleRecord) -> IncidentLifecycleResponse:
+    closure_summary = None
+    if rec.closure_summary is not None:
+        closure_summary = IncidentClosureSummaryResponse(
+            closed_by=rec.closure_summary.closed_by,
+            closed_at=rec.closure_summary.closed_at.isoformat(),
+            reason=rec.closure_summary.reason,
+            verified_postconditions=rec.closure_summary.verified_postconditions,
+            remediation_plan_id=rec.closure_summary.remediation_plan_id,
+            analysis_id=rec.closure_summary.analysis_id,
+            lessons_learned=rec.closure_summary.lessons_learned,
+            evidence_summary=rec.closure_summary.evidence_summary,
+        )
+    transitions = [
+        IncidentLifecycleTransitionResponse(
+            transition_id=t.transition_id,
+            from_state=t.from_state.value,
+            to_state=t.to_state.value,
+            actor=t.actor,
+            reason=t.reason,
+            trigger=t.trigger,
+            details=t.details,
+            timestamp=t.timestamp.isoformat(),
+        )
+        for t in rec.transition_history
+    ]
+    return IncidentLifecycleResponse(
+        incident_id=rec.incident_id,
+        tenant_id=rec.tenant_id,
+        host_id=rec.host_id,
+        environment=rec.environment,
+        state=rec.state.value,
+        operational_phase=rec.latest_decision.operational_phase if rec.latest_decision else None,
+        version=rec.version,
+        analysis_id=rec.analysis_id,
+        plan_id=rec.plan_id,
+        approval_id=rec.approval_id,
+        task_id=rec.task_id,
+        latest_decision=_lifecycle_decision_to_response(rec.latest_decision),
+        transition_history=transitions,
+        blocking_conditions=rec.blocking_conditions,
+        closure_summary=closure_summary,
+        metadata=rec.metadata,
+        created_at=rec.created_at.isoformat(),
+        updated_at=rec.updated_at.isoformat(),
+    )
+
+
+@app.post(
+    "/api/v1/incidents/{incident_id}/lifecycle/start",
+    response_model=IncidentLifecycleResponse,
+    tags=["incident-lifecycle"],
+    summary="Start or resume an incident lifecycle workflow",
+)
+async def start_incident_lifecycle(
+    incident_id: str,
+    req: IncidentLifecycleStartRequest = IncidentLifecycleStartRequest(),
+    context: AuthenticatedContext = Depends(get_authenticated_context),
+    coordinator: IncidentLifecycleCoordinator = Depends(get_incident_lifecycle_coordinator),
+) -> IncidentLifecycleResponse:
+    caller_role = context.roles[0] if context.roles else "operator"
+    actor = context.user_id or "system"
+    try:
+        rec = await coordinator.start_or_resume_lifecycle(
+            tenant_id=context.tenant_id,
+            incident_id=incident_id,
+            host_id=req.host_id,
+            environment=req.environment,
+            actor=actor,
+            caller_role=caller_role,
+            metadata=req.metadata,
+        )
+        return _lifecycle_to_response(rec)
+    except IncidentLifecycleConcurrencyError as e:
+        raise HTTPException(status_code=status.HTTP_409_CONFLICT, detail=str(e))
+    except (InvalidIncidentLifecycleTransitionError, ValueError) as e:
+        raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail=str(e))
+    except UnauthorizedWorkflowActionError as e:
+        raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail=str(e))
+
+
+@app.get(
+    "/api/v1/incidents/{incident_id}/lifecycle",
+    response_model=IncidentLifecycleResponse,
+    tags=["incident-lifecycle"],
+    summary="Get current incident lifecycle record",
+)
+def get_incident_lifecycle(
+    incident_id: str,
+    context: AuthenticatedContext = Depends(get_authenticated_context),
+    coordinator: IncidentLifecycleCoordinator = Depends(get_incident_lifecycle_coordinator),
+) -> IncidentLifecycleResponse:
+    caller_role = context.roles[0] if context.roles else "viewer"
+    try:
+        rec = coordinator.get_lifecycle(
+            tenant_id=context.tenant_id,
+            incident_id=incident_id,
+            caller_role=caller_role,
+        )
+    except UnauthorizedWorkflowActionError as e:
+        raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail=str(e))
+
+    if rec is None:
+        raise HTTPException(
+            status_code=status.HTTP_404_NOT_FOUND,
+            detail=f"Lifecycle record for incident '{incident_id}' not found",
+        )
+    return _lifecycle_to_response(rec)
+
+
+@app.get(
+    "/api/v1/incidents/{incident_id}/lifecycle/decision",
+    response_model=IncidentDecisionResponse,
+    tags=["incident-lifecycle"],
+    summary="Evaluate deterministic SRE next-action decision for incident lifecycle",
+)
+async def get_incident_lifecycle_decision(
+    incident_id: str,
+    context: AuthenticatedContext = Depends(get_authenticated_context),
+    coordinator: IncidentLifecycleCoordinator = Depends(get_incident_lifecycle_coordinator),
+) -> IncidentDecisionResponse:
+    caller_role = context.roles[0] if context.roles else "viewer"
+    rec = coordinator.get_lifecycle(
+        tenant_id=context.tenant_id,
+        incident_id=incident_id,
+        caller_role=caller_role,
+    )
+    if rec is None:
+        raise HTTPException(
+            status_code=status.HTTP_404_NOT_FOUND,
+            detail=f"Lifecycle record for incident '{incident_id}' not found",
+        )
+    decision = await coordinator.evaluate_decision(
+        tenant_id=context.tenant_id,
+        incident_id=incident_id,
+    )
+    res = _lifecycle_decision_to_response(decision)
+    if res is None:
+        raise HTTPException(
+            status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
+            detail="Failed to evaluate lifecycle decision",
+        )
+    return res
+
+
+@app.post(
+    "/api/v1/incidents/{incident_id}/lifecycle/step",
+    response_model=IncidentLifecycleResponse,
+    tags=["incident-lifecycle"],
+    summary="Step incident lifecycle forward based on deterministic decision",
+)
+async def step_incident_lifecycle(
+    incident_id: str,
+    req: IncidentLifecycleStepRequest = IncidentLifecycleStepRequest(),
+    context: AuthenticatedContext = Depends(get_authenticated_context),
+    coordinator: IncidentLifecycleCoordinator = Depends(get_incident_lifecycle_coordinator),
+) -> IncidentLifecycleResponse:
+    caller_role = context.roles[0] if context.roles else "operator"
+    actor = context.user_id or "system"
+    try:
+        rec = await coordinator.step_lifecycle(
+            tenant_id=context.tenant_id,
+            incident_id=incident_id,
+            actor=actor,
+            caller_role=caller_role,
+            force_investigation=req.force_investigation,
+        )
+        return _lifecycle_to_response(rec)
+    except IncidentLifecycleConcurrencyError as e:
+        raise HTTPException(status_code=status.HTTP_409_CONFLICT, detail=str(e))
+    except (InvalidIncidentLifecycleTransitionError, ValueError) as e:
+        raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail=str(e))
+    except UnauthorizedWorkflowActionError as e:
+        raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail=str(e))
+    except KeyError as e:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail=str(e))
+
+
+@app.post(
+    "/api/v1/incidents/{incident_id}/lifecycle/approve",
+    response_model=IncidentLifecycleResponse,
+    tags=["incident-lifecycle"],
+    summary="Approve remediation plan action within incident lifecycle",
+)
+def approve_incident_lifecycle_action(
+    incident_id: str,
+    req: IncidentLifecycleApproveRequest,
+    context: AuthenticatedContext = Depends(get_authenticated_context),
+    coordinator: IncidentLifecycleCoordinator = Depends(get_incident_lifecycle_coordinator),
+) -> IncidentLifecycleResponse:
+    caller_role = context.roles[0] if context.roles else "operator"
+    actor = context.user_id or "system"
+    try:
+        rec = coordinator.approve_plan_action(
+            tenant_id=context.tenant_id,
+            incident_id=incident_id,
+            action_id=req.action_id,
+            actor=actor,
+            caller_role=caller_role,
+        )
+        return _lifecycle_to_response(rec)
+    except IncidentLifecycleConcurrencyError as e:
+        raise HTTPException(status_code=status.HTTP_409_CONFLICT, detail=str(e))
+    except (InvalidIncidentLifecycleTransitionError, ValueError) as e:
+        raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail=str(e))
+    except UnauthorizedWorkflowActionError as e:
+        raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail=str(e))
+    except KeyError as e:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail=str(e))
+
+
+@app.post(
+    "/api/v1/incidents/{incident_id}/lifecycle/close",
+    response_model=IncidentLifecycleResponse,
+    tags=["incident-lifecycle"],
+    summary="Close an incident after validating closure eligibility and finalizing organizational memory",
+)
+async def close_incident_lifecycle(
+    incident_id: str,
+    req: IncidentLifecycleCloseRequest = IncidentLifecycleCloseRequest(),
+    context: AuthenticatedContext = Depends(get_authenticated_context),
+    coordinator: IncidentLifecycleCoordinator = Depends(get_incident_lifecycle_coordinator),
+) -> IncidentLifecycleResponse:
+    caller_role = context.roles[0] if context.roles else "operator"
+    actor = context.user_id or "system"
+    try:
+        rec = await coordinator.close_incident(
+            tenant_id=context.tenant_id,
+            incident_id=incident_id,
+            actor=actor,
+            caller_role=caller_role,
+            reason=req.reason,
+            lessons_learned=req.lessons_learned,
+        )
+        return _lifecycle_to_response(rec)
+    except IncidentLifecycleConcurrencyError as e:
+        raise HTTPException(status_code=status.HTTP_409_CONFLICT, detail=str(e))
+    except (IncidentClosureIneligibleError, InvalidIncidentLifecycleTransitionError, ValueError) as e:
+        raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail=str(e))
+    except UnauthorizedWorkflowActionError as e:
+        raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail=str(e))
+    except KeyError as e:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail=str(e))
+
+
+@app.post(
+    "/api/v1/incidents/{incident_id}/lifecycle/reconcile",
+    response_model=IncidentLifecycleResponse,
+    tags=["incident-lifecycle"],
+    summary="Reconcile interrupted or uncertain execution state for incident lifecycle",
+)
+async def reconcile_incident_lifecycle(
+    incident_id: str,
+    context: AuthenticatedContext = Depends(get_authenticated_context),
+    coordinator: IncidentLifecycleCoordinator = Depends(get_incident_lifecycle_coordinator),
+) -> IncidentLifecycleResponse:
+    caller_role = context.roles[0] if context.roles else "operator"
+    actor = context.user_id or "system"
+    try:
+        rec = await coordinator.reconcile_incident_execution(
+            tenant_id=context.tenant_id,
+            incident_id=incident_id,
+            actor=actor,
+            caller_role=caller_role,
+        )
+        return _lifecycle_to_response(rec)
+    except IncidentLifecycleConcurrencyError as e:
+        raise HTTPException(status_code=status.HTTP_409_CONFLICT, detail=str(e))
+    except (InvalidIncidentLifecycleTransitionError, ValueError) as e:
+        raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail=str(e))
+    except UnauthorizedWorkflowActionError as e:
+        raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail=str(e))
+    except KeyError as e:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail=str(e))
+
+
+@app.get(
+    "/api/v1/incidents/lifecycle/active",
+    response_model=IncidentLifecycleListResponse,
+    tags=["incident-lifecycle"],
+    summary="List active incident lifecycles for tenant",
+)
+def list_active_incident_lifecycles(
+    limit: int = Query(50, ge=1, le=200),
+    offset: int = Query(0, ge=0),
+    context: AuthenticatedContext = Depends(get_authenticated_context),
+    coordinator: IncidentLifecycleCoordinator = Depends(get_incident_lifecycle_coordinator),
+) -> IncidentLifecycleListResponse:
+    caller_role = context.roles[0] if context.roles else "viewer"
+    try:
+        items = coordinator.list_active(
+            tenant_id=context.tenant_id,
+            limit=limit,
+            offset=offset,
+            caller_role=caller_role,
+        )
+        return IncidentLifecycleListResponse(
+            items=[_lifecycle_to_response(r) for r in items],
+            total=len(items),
+            tenant_id=context.tenant_id,
+        )
+    except UnauthorizedWorkflowActionError as e:
+        raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail=str(e))

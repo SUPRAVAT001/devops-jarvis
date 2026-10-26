@@ -19,10 +19,17 @@ from jarvis.domain.actions import (
     ConfigureTrafficRoutingAction,
     DeployCanaryAction,
     DeploymentAction,
+    HostRollbackAction,
+    HostServiceAction,
     PromoteCanaryAction,
     RollbackAction,
+    ServiceTargetState,
+    _HOST_ACTION_TYPES,
+    _HOST_ID_RE,
+    _SERVICE_NAME_RE,
 )
 from jarvis.domain.approval import ApprovalRequest, ApprovalStatus
+from jarvis.domain.auth import AuthenticatedPrincipal
 from jarvis.domain.cluster import Cluster, ClusterHealthStatus
 from jarvis.domain.execution import (
     ConcurrentExecutionConflictError,
@@ -38,6 +45,9 @@ from jarvis.domain.execution import (
 from jarvis.domain.policy import PolicyDecisionType
 from jarvis.domain.task import TaskState
 from jarvis.execution.idempotency import IdempotencyStore
+from jarvis.host.dispatcher import GovernedHostDispatcher, GovernedHostExecutionResult
+from jarvis.host.pre_dispatch import PreDispatchContractRequest
+from jarvis.host.transport import HostTransportStatus
 from jarvis.tasks.repository import TaskRepository
 
 logger = logging.getLogger("jarvis.execution.controller")
@@ -55,11 +65,13 @@ class ActionExecutor(Protocol):
             | ConfigureTrafficRoutingAction
             | PromoteCanaryAction
             | AbortCanaryAction
+            | HostServiceAction
+            | HostRollbackAction
         ),
         *,
         cluster: Cluster | None = None,
     ) -> ExecutionResult:
-        """Execute a validated progressive delivery or rollback action."""
+        """Execute a validated progressive delivery, host service, or rollback action."""
         ...
 
 
@@ -78,6 +90,11 @@ class ExecutionController:
         ActionType.CONFIGURE_TRAFFIC_ROUTING,
         ActionType.PROMOTE_CANARY_WORKLOAD,
         ActionType.ABORT_CANARY_WORKLOAD,
+        ActionType.HOST_SERVICE_START,
+        ActionType.HOST_SERVICE_STOP,
+        ActionType.HOST_SERVICE_RESTART,
+        ActionType.HOST_SERVICE_STATUS,
+        ActionType.HOST_SERVICE_ROLLBACK,
     }
 
     ALLOWED_CLUSTERS = {
@@ -114,12 +131,17 @@ class ExecutionController:
         task_repository: TaskRepository,
         cluster_repository: ClusterRepository | None = None,
         client_factory: Any | None = None,
+        host_dispatcher: GovernedHostDispatcher | None = None,
+        allow_simulated_host_execution: bool = True,
     ) -> None:
         self._executor = executor
         self._idempotency_store = idempotency_store
         self._task_repository = task_repository
         self._cluster_repository = cluster_repository
         self._client_factory = client_factory
+        self._host_dispatcher = host_dispatcher
+        self._allow_simulated_host_execution = allow_simulated_host_execution
+        self.last_host_execution_result: GovernedHostExecutionResult | None = None
 
     def execute(
         self,
@@ -127,6 +149,7 @@ class ExecutionController:
         *,
         approval: ApprovalRequest | None = None,
         cluster: Cluster | None = None,
+        principal: AuthenticatedPrincipal | None = None,
     ) -> ExecutionResult:
         self._validate_action_type(request)
         self._validate_tenant(request)
@@ -240,6 +263,8 @@ class ExecutionController:
                         result = self._executor.execute(request.action, cluster=resolved_cluster)
                     except TypeError:
                         result = self._executor.execute(request.action)
+                elif self._host_dispatcher is not None and isinstance(request.action, (HostServiceAction, HostRollbackAction)):
+                    result = self._execute_host_action(request, approval=approval, principal=principal)
                 else:
                     result = self._executor.execute(request.action)
 
@@ -292,6 +317,95 @@ class ExecutionController:
                     pass
             raise
 
+    def _execute_host_action(
+        self,
+        request: ExecutionRequest,
+        *,
+        approval: ApprovalRequest | None = None,
+        principal: AuthenticatedPrincipal | None = None,
+    ) -> ExecutionResult:
+        if principal is None:
+            principal = getattr(request, "principal", None)
+        if principal is None:
+            task = self._task_repository.get(request.task_id, tenant_id=request.tenant_id)
+            user_id = getattr(task, "user_id", "operator")
+            principal = AuthenticatedPrincipal(
+                user_id=user_id,
+                tenant_id=request.tenant_id,
+                roles=["operator"],
+            )
+
+        pre_dispatch_req = PreDispatchContractRequest(
+            task_id=request.task_id,
+            action=request.action,
+            principal=principal,
+            approval_id=approval.approval_id if approval else getattr(request, "approval_id", None),
+            allow_live_host_actuation=False,  # STRICT DEFAULT-DENY
+            allow_simulation=self._allow_simulated_host_execution,
+        )
+
+        disp_result = self._host_dispatcher.dispatch(
+            pre_dispatch_req,
+            allow_simulation=self._allow_simulated_host_execution,
+        )
+        self.last_host_execution_result = disp_result
+
+        # If not dispatched, governance failed or actuation gate blocked
+        if not disp_result.dispatched:
+            reasons = "; ".join(disp_result.pre_dispatch_result.reasons) if disp_result.pre_dispatch_result else ""
+            err_msg = disp_result.error or "Pre-dispatch governance failed."
+            if reasons:
+                err_msg = f"{err_msg} ({reasons})"
+
+            # If actuation gate is closed and simulation is disabled:
+            if not disp_result.pre_dispatch_result.actuation_gate_open and not self._allow_simulated_host_execution:
+                raise PermissionError(err_msg)
+
+            # If tenant mismatch:
+            if any("Tenant ownership mismatch" in r for r in (disp_result.pre_dispatch_result.reasons if disp_result.pre_dispatch_result else [])):
+                raise ValueError(err_msg)
+
+            # Default to PermissionError for pre-dispatch rejection (authz, approval, risk, policy, etc.)
+            raise PermissionError(err_msg)
+
+        # Transport was executed
+        tr = disp_result.transport_result
+        if tr is None:
+            return ExecutionResult(
+                task_id=request.task_id,
+                action_id=request.action.action_id,
+                status=ExecutionStatus.FAILED,
+                message="Transport produced no result.",
+                retryable=False,
+                is_simulated=True,
+                signed_audit_envelope=disp_result.signed_audit_envelope,
+            )
+
+        if tr.status == HostTransportStatus.COMPLETED and tr.state_verified:
+            return ExecutionResult(
+                task_id=request.task_id,
+                action_id=request.action.action_id,
+                status=ExecutionStatus.SUCCEEDED,
+                message=f"[SIMULATED] {tr.message}",
+                observed_state=tr.observed_state.value,
+                is_simulated=True,
+                retryable=False,
+                signed_audit_envelope=disp_result.signed_audit_envelope,
+            )
+
+        timed_out = (tr.status == HostTransportStatus.TIMEOUT)
+        return ExecutionResult(
+            task_id=request.task_id,
+            action_id=request.action.action_id,
+            status=ExecutionStatus.FAILED,
+            message=f"[SIMULATED] {tr.message}" + (f" Details: {tr.error_details}" if tr.error_details else ""),
+            observed_state=tr.observed_state.value,
+            is_simulated=True,
+            retryable=False,
+            timed_out=timed_out,
+            signed_audit_envelope=disp_result.signed_audit_envelope,
+        )
+
     @staticmethod
     def _compute_payload_hash(action: Any) -> str:
         """Compute a deterministic SHA-256 hash of normalized semantic action payload."""
@@ -316,23 +430,124 @@ class ExecutionController:
         """Inspect authoritative cluster / workload records before retrying an expired lease."""
         if hasattr(self._executor, "inspect_action_state"):
             try:
-                return self._executor.inspect_action_state(request.action, cluster=resolved_cluster)
+                res = self._executor.inspect_action_state(request.action, cluster=resolved_cluster)
+                if isinstance(res, ExecutionResult):
+                    return res
             except Exception as exc:
                 logger.warning("Uncertain execution inspection failed: %s", exc)
+
+        # Reconcile host action state from transport adapter or observation
+        if self._host_dispatcher is not None and isinstance(request.action, (HostServiceAction, HostRollbackAction)):
+            try:
+                adapter = getattr(self._host_dispatcher, "_transport_adapter", None)
+                if adapter is not None and hasattr(adapter, "_service_states"):
+                    is_simulated = getattr(adapter, "is_simulated", True)
+                    # Evidence from a simulated adapter must not be represented as proof of actual external infrastructure state
+                    if not self._allow_simulated_host_execution and is_simulated:
+                        logger.warning("Simulated adapter evidence cannot establish real host execution state.")
+                        return None
+
+                    key = (request.action.host_id, request.action.service_name)
+                    observed = adapter._service_states.get(key)
+                    if observed is None and isinstance(adapter._service_states, dict):
+                        # Support nested dict {host_id: {svc_name: ...}}
+                        observed = adapter._service_states.get(request.action.host_id, {}).get(request.action.service_name)
+
+                    if observed is not None:
+                        act_type = getattr(request.action, "action_type", None)
+                        if hasattr(observed, "active_state") and isinstance(observed.active_state, str):
+                            obs_str = observed.active_state.lower()
+                        elif hasattr(observed, "value") and isinstance(observed.value, str):
+                            obs_str = observed.value.lower()
+                        else:
+                            obs_str = str(getattr(observed, "value", observed)).lower()
+
+                        # 1. HOST_SERVICE_START
+                        if act_type == ActionType.HOST_SERVICE_START:
+                            if obs_str in ("active", "running"):
+                                return ExecutionResult(
+                                    task_id=request.task_id,
+                                    action_id=request.action.action_id,
+                                    status=ExecutionStatus.SUCCEEDED,
+                                    message=f"[RECONCILED] Host service '{request.action.service_name}' verified active.",
+                                    observed_state=obs_str,
+                                    is_simulated=is_simulated,
+                                    retryable=False,
+                                )
+
+                        # 2. HOST_SERVICE_STOP
+                        elif act_type == ActionType.HOST_SERVICE_STOP:
+                            if obs_str in ("inactive", "stopped"):
+                                return ExecutionResult(
+                                    task_id=request.task_id,
+                                    action_id=request.action.action_id,
+                                    status=ExecutionStatus.SUCCEEDED,
+                                    message=f"[RECONCILED] Host service '{request.action.service_name}' verified inactive.",
+                                    observed_state=obs_str,
+                                    is_simulated=is_simulated,
+                                    retryable=False,
+                                )
+                            # If service remains active, must not mark the action completed
+                            logger.info("Host service '%s' remains active; STOP action not reconciled.", request.action.service_name)
+                            return None
+
+                        # 3. HOST_SERVICE_RESTART
+                        elif act_type == ActionType.HOST_SERVICE_RESTART:
+                            # An active service alone must not prove that a restart occurred.
+                            # Require evidence sufficient under the contract to establish restart happened.
+                            restart_ts = getattr(observed, "last_changed_at", None) or getattr(observed, "restart_timestamp", None)
+                            action_start = getattr(request.action, "created_at", None)
+                            if restart_ts is not None and (action_start is None or restart_ts >= action_start) and obs_str in ("active", "running"):
+                                return ExecutionResult(
+                                    task_id=request.task_id,
+                                    action_id=request.action.action_id,
+                                    status=ExecutionStatus.SUCCEEDED,
+                                    message=f"[RECONCILED] Host service '{request.action.service_name}' restart verified at {restart_ts}.",
+                                    observed_state=obs_str,
+                                    is_simulated=is_simulated,
+                                    retryable=False,
+                                )
+                            # Active service alone without restart evidence cannot establish restart
+                            logger.info("Host service '%s' is active, but no restart evidence exists; preserving uncertain outcome.", request.action.service_name)
+                            return None
+
+                        # 4. HOST_SERVICE_ROLLBACK
+                        elif act_type == ActionType.HOST_SERVICE_ROLLBACK:
+                            target = getattr(request.action, "target_state", None)
+                            target_str = target.value if hasattr(target, "value") else str(target).lower() if target else "active"
+                            matched = (target_str == "active" and obs_str in ("active", "running")) or (target_str == "inactive" and obs_str in ("inactive", "stopped"))
+                            if matched:
+                                return ExecutionResult(
+                                    task_id=request.task_id,
+                                    action_id=request.action.action_id,
+                                    status=ExecutionStatus.SUCCEEDED,
+                                    message=f"[RECONCILED] Host service '{request.action.service_name}' rollback matches target '{target_str}'.",
+                                    observed_state=obs_str,
+                                    is_simulated=is_simulated,
+                                    retryable=False,
+                                )
+            except Exception as exc:
+                logger.warning("Host action reconciliation failed: %s", exc)
+
         return None
 
     @staticmethod
     def _build_idempotency_key(request: ExecutionRequest) -> str:
-        """Strengthen idempotency key to include target cluster identity."""
+        """Strengthen idempotency key to include target cluster or host identity."""
         raw_key = request.action.idempotency_key
-        cluster = request.action.cluster
-        if not cluster:
-            return raw_key
+        cluster = getattr(request.action, "cluster", None)
+        if cluster:
+            if f":{cluster}:" in raw_key or raw_key.startswith(f"{cluster}:"):
+                return raw_key
+            return f"{cluster}:{raw_key}"
 
-        if f":{cluster}:" in raw_key or raw_key.startswith(f"{cluster}:"):
-            return raw_key
+        host_id = getattr(request.action, "host_id", None)
+        if host_id:
+            if f":{host_id}:" in raw_key or raw_key.startswith(f"{host_id}:"):
+                return raw_key
+            return f"{host_id}:{raw_key}"
 
-        return f"{cluster}:{raw_key}"
+        return raw_key
 
     @classmethod
     def _validate_action_type(cls, request: ExecutionRequest) -> None:
@@ -367,7 +582,7 @@ class ExecutionController:
             tenant_id=request.tenant_id,
         )
 
-        if isinstance(request.action, (RollbackAction, AbortCanaryAction)):
+        if isinstance(request.action, (RollbackAction, AbortCanaryAction, HostRollbackAction)):
             allowed_states = {TaskState.ROLLING_BACK, TaskState.EXECUTING}
         else:
             allowed_states = {TaskState.EXECUTING}
@@ -383,6 +598,12 @@ class ExecutionController:
         cluster: Cluster | None = None,
     ) -> Cluster | None:
         action = request.action
+
+        # Branch to host target validation for host-scoped actions (no Kubernetes cluster/namespace validation)
+        if isinstance(action, (HostServiceAction, HostRollbackAction)) or action.action_type in _HOST_ACTION_TYPES:
+            self._validate_host_target(request)
+            return None
+
         target_cluster = cluster
 
         if target_cluster is None and self._cluster_repository is not None:
@@ -445,6 +666,14 @@ class ExecutionController:
             )
 
         return None
+
+    @staticmethod
+    def _validate_host_target(request: ExecutionRequest) -> None:
+        """Validate host target syntax without routing through Kubernetes cluster checks."""
+        action = request.action
+        host_id = getattr(action, "host_id", None)
+        if not host_id or not _HOST_ID_RE.fullmatch(host_id):
+            raise ValueError(f"Invalid host_id '{host_id}' in execution request.")
 
     def _validate_cluster_capabilities(
         self,
@@ -544,6 +773,59 @@ class ExecutionController:
                     f"Requested replicas '{action.replicas}' exceed "
                     f"the maximum allowed value of {cls.MAX_REPLICAS}."
                 )
+            return
+
+        if isinstance(action, HostServiceAction):
+            if not action.host_id or not _HOST_ID_RE.fullmatch(action.host_id):
+                raise ValueError(f"Invalid host_id '{action.host_id}'.")
+            if not action.service_name or not _SERVICE_NAME_RE.fullmatch(action.service_name):
+                raise ValueError(f"Invalid service_name '{action.service_name}'.")
+            if not (1 <= action.timeout_seconds <= 300):
+                raise ValueError(f"timeout_seconds '{action.timeout_seconds}' must be between 1 and 300.")
+            if not action.tenant_id:
+                raise ValueError("tenant_id is required.")
+
+            if action.action_type == ActionType.HOST_SERVICE_START:
+                if action.target_state is None:
+                    raise ValueError("target_state is required for HOST_SERVICE_START.")
+                if action.target_state != ServiceTargetState.ACTIVE:
+                    raise ValueError(
+                        f"HOST_SERVICE_START requires target_state 'active', got '{action.target_state}'."
+                    )
+            elif action.action_type == ActionType.HOST_SERVICE_STOP:
+                if action.target_state is None:
+                    raise ValueError("target_state is required for HOST_SERVICE_STOP.")
+                if action.target_state != ServiceTargetState.INACTIVE:
+                    raise ValueError(
+                        f"HOST_SERVICE_STOP requires target_state 'inactive', got '{action.target_state}'."
+                    )
+            elif action.action_type == ActionType.HOST_SERVICE_RESTART:
+                if action.target_state is None:
+                    raise ValueError("target_state is required for HOST_SERVICE_RESTART.")
+                if action.target_state != ServiceTargetState.ACTIVE:
+                    raise ValueError(
+                        f"HOST_SERVICE_RESTART requires target_state 'active', got '{action.target_state}'."
+                    )
+            return
+
+        if isinstance(action, HostRollbackAction):
+            if not action.original_action_id:
+                raise ValueError("original_action_id is required for HostRollbackAction.")
+            if not action.host_id or not _HOST_ID_RE.fullmatch(action.host_id):
+                raise ValueError(f"Invalid host_id '{action.host_id}'.")
+            if not action.service_name or not _SERVICE_NAME_RE.fullmatch(action.service_name):
+                raise ValueError(f"Invalid service_name '{action.service_name}'.")
+            if not (1 <= action.timeout_seconds <= 300):
+                raise ValueError(f"timeout_seconds '{action.timeout_seconds}' must be between 1 and 300.")
+            if not action.tenant_id:
+                raise ValueError("tenant_id is required.")
+            if action.prior_state == action.target_state:
+                raise ValueError("prior_state and target_state must differ.")
+
+            if action.original_action_type == ActionType.HOST_SERVICE_START and action.target_state != ServiceTargetState.INACTIVE:
+                raise ValueError("Rolling back a START action requires target_state 'inactive'.")
+            if action.original_action_type == ActionType.HOST_SERVICE_STOP and action.target_state != ServiceTargetState.ACTIVE:
+                raise ValueError("Rolling back a STOP action requires target_state 'active'.")
             return
 
         if not isinstance(action, DeploymentAction):

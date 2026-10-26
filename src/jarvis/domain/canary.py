@@ -65,9 +65,15 @@ FORBIDDEN_KEY_FRAGMENTS = (
 # ---------------------------------------------------------------------------
 
 
-def ensure_utc(dt: datetime | None) -> datetime | None:
+def ensure_utc(dt: datetime | str | None) -> datetime | None:
     if dt is None:
         return None
+    if isinstance(dt, str):
+        try:
+            iso_str = dt.replace("Z", "+00:00")
+            dt = datetime.fromisoformat(iso_str)
+        except Exception:
+            return None
     if dt.tzinfo is None:
         return dt.replace(tzinfo=timezone.utc)
     return dt.astimezone(timezone.utc)
@@ -215,6 +221,34 @@ class StageDecision(StrEnum):
     INCONCLUSIVE = "inconclusive"
 
 
+class SLIMetricStatus(StrEnum):
+    """Evaluation status for a single Service Level Indicator."""
+
+    HEALTHY = "healthy"
+    VIOLATION = "violation"
+    MISSING = "missing"
+    STALE = "stale"
+    INVALID = "invalid"
+    QUERY_FAILURE = "query_failure"
+    INSUFFICIENT_SAMPLES = "insufficient_samples"
+    INSUFFICIENT_DURATION = "insufficient_duration"
+
+
+class SLIEvaluation(BaseModel):
+    """Detailed evaluation result for a single SLI."""
+
+    model_config = ConfigDict(frozen=True)
+
+    metric_name: str = Field(..., description="SLI name: error_rate, p95_latency, p99_latency, cpu_saturation, memory_saturation, error_budget")
+    status: SLIMetricStatus = Field(..., description="Evaluation outcome for this metric")
+    baseline_value: float | None = Field(default=None)
+    canary_value: float | None = Field(default=None)
+    delta_or_ratio: float | None = Field(default=None, description="Difference or relative ratio")
+    threshold: float | None = Field(default=None, description="Configured policy threshold")
+    unit: str = Field(default="", description="Unit of measurement (e.g. pp, %, ms, ratio)")
+    message: str = Field(default="", description="Human-readable assessment detail")
+
+
 # ---------------------------------------------------------------------------
 # Exceptions
 # ---------------------------------------------------------------------------
@@ -308,7 +342,7 @@ class CanaryMetricDifferential(BaseModel):
     Mathematical comparison between baseline stable and canary telemetry.
 
     Explicitly differentiates percentage points (error rate) from
-    relative percentage change (latency).
+    relative percentage change (latency) and resource saturation.
     """
 
     model_config = ConfigDict(frozen=True)
@@ -321,10 +355,22 @@ class CanaryMetricDifferential(BaseModel):
         None,
         description="Relative latency change: (p95_canary - p95_baseline) / p95_baseline (ratio, e.g. 0.25 = 25%)",
     )
+    latency_p99_relative_increase: float | None = Field(
+        None,
+        description="Relative p99 latency change: (p99_canary - p99_baseline) / p99_baseline (ratio, e.g. 0.35 = 35%)",
+    )
     baseline_error_rate: float | None = Field(None, ge=0.0, le=100.0)
     canary_error_rate: float | None = Field(None, ge=0.0, le=100.0)
     baseline_p95_latency: float | None = Field(None, ge=0.0)
     canary_p95_latency: float | None = Field(None, ge=0.0)
+    baseline_p99_latency: float | None = Field(None, ge=0.0)
+    canary_p99_latency: float | None = Field(None, ge=0.0)
+    baseline_cpu_utilisation_pct: float | None = Field(None, ge=0.0, le=100.0)
+    canary_cpu_utilisation_pct: float | None = Field(None, ge=0.0, le=100.0)
+    baseline_memory_utilisation_pct: float | None = Field(None, ge=0.0, le=100.0)
+    canary_memory_utilisation_pct: float | None = Field(None, ge=0.0, le=100.0)
+    error_budget_consumed_pct: float | None = Field(None, ge=0.0)
+    sli_evaluations: dict[str, SLIEvaluation] = Field(default_factory=dict)
     canary_crashloops: int = Field(default=0, ge=0)
     canary_restarts: int = Field(default=0, ge=0)
     sample_count: int = Field(default=0, ge=0)
@@ -345,6 +391,14 @@ class CanaryMetricDifferential(BaseModel):
         canary_err: float | None,
         baseline_p95: float | None,
         canary_p95: float | None,
+        baseline_p99: float | None = None,
+        canary_p99: float | None = None,
+        baseline_cpu: float | None = None,
+        canary_cpu: float | None = None,
+        baseline_mem: float | None = None,
+        canary_mem: float | None = None,
+        error_budget_consumed: float | None = None,
+        sli_evaluations: dict[str, SLIEvaluation] | None = None,
         canary_crashloops: int = 0,
         canary_restarts: int = 0,
         sample_count: int = 0,
@@ -355,17 +409,26 @@ class CanaryMetricDifferential(BaseModel):
         is_stale: bool = False,
         collected_at: datetime | None = None,
     ) -> CanaryMetricDifferential:
-        """Deterministic calculation of error rate delta in pp and p95 latency relative increase."""
+        """Deterministic calculation of error rate delta in pp and p95/p99 latency relative increase."""
         dt = ensure_utc(collected_at) or datetime.now(timezone.utc)
 
         if is_unknown or baseline_err is None or canary_err is None or baseline_p95 is None or canary_p95 is None:
             return cls(
                 error_rate_delta_pp=None,
                 latency_p95_relative_increase=None,
+                latency_p99_relative_increase=None,
                 baseline_error_rate=baseline_err,
                 canary_error_rate=canary_err,
                 baseline_p95_latency=baseline_p95,
                 canary_p95_latency=canary_p95,
+                baseline_p99_latency=baseline_p99,
+                canary_p99_latency=canary_p99,
+                baseline_cpu_utilisation_pct=baseline_cpu,
+                canary_cpu_utilisation_pct=canary_cpu,
+                baseline_memory_utilisation_pct=baseline_mem,
+                canary_memory_utilisation_pct=canary_mem,
+                error_budget_consumed_pct=error_budget_consumed,
+                sli_evaluations=sli_evaluations or {},
                 canary_crashloops=canary_crashloops,
                 canary_restarts=canary_restarts,
                 sample_count=sample_count,
@@ -382,28 +445,56 @@ class CanaryMetricDifferential(BaseModel):
         # 1. Error rate delta in percentage points
         delta_err = canary_err - baseline_err
 
-        # 2. Latency relative increase
+        # 2. Latency relative increase (p95)
         if baseline_p95 > 0.0:
             rel_latency = (canary_p95 - baseline_p95) / baseline_p95
         else:
             rel_latency = 0.0
 
+        # 3. Latency relative increase (p99)
+        rel_p99: float | None = None
+        if canary_p99 is not None and baseline_p99 is not None:
+            if baseline_p99 > 0.0:
+                rel_p99 = (canary_p99 - baseline_p99) / baseline_p99
+            else:
+                rel_p99 = 0.0
+
         is_sufficient = (sample_count >= min_samples)
 
         summary_parts = [
             f"Δerr={delta_err:+.2f}pp",
-            f"Δlat={rel_latency*100:+.1f}%",
+            f"Δlat_p95={rel_latency*100:+.1f}%",
+        ]
+        if rel_p99 is not None:
+            summary_parts.append(f"Δlat_p99={rel_p99*100:+.1f}%")
+        if canary_cpu is not None:
+            summary_parts.append(f"cpu={canary_cpu:.1f}%")
+        if canary_mem is not None:
+            summary_parts.append(f"mem={canary_mem:.1f}%")
+        if error_budget_consumed is not None:
+            summary_parts.append(f"budget_consumed={error_budget_consumed:.1f}%")
+
+        summary_parts.extend([
             f"crashloops={canary_crashloops}",
             f"samples={sample_count}/{min_samples}",
-        ]
+        ])
 
         return cls(
             error_rate_delta_pp=round(delta_err, 4),
             latency_p95_relative_increase=round(rel_latency, 4),
+            latency_p99_relative_increase=round(rel_p99, 4) if rel_p99 is not None else None,
             baseline_error_rate=baseline_err,
             canary_error_rate=canary_err,
             baseline_p95_latency=baseline_p95,
             canary_p95_latency=canary_p95,
+            baseline_p99_latency=baseline_p99,
+            canary_p99_latency=canary_p99,
+            baseline_cpu_utilisation_pct=baseline_cpu,
+            canary_cpu_utilisation_pct=canary_cpu,
+            baseline_memory_utilisation_pct=baseline_mem,
+            canary_memory_utilisation_pct=canary_mem,
+            error_budget_consumed_pct=error_budget_consumed,
+            sli_evaluations=sli_evaluations or {},
             canary_crashloops=canary_crashloops,
             canary_restarts=canary_restarts,
             sample_count=sample_count,
@@ -548,3 +639,134 @@ class CanaryRollout(BaseModel):
         """Serialize rollout to dictionary with credentials and secrets recursively scrubbed."""
         data = self.model_dump(mode="json")
         return scrub_credentials(data)
+
+
+# ---------------------------------------------------------------------------
+# Multi-Cluster Canary Progression Models
+# ---------------------------------------------------------------------------
+
+
+class MultiClusterProgressionStrategy(StrEnum):
+    """
+    Progression strategy across multiple target clusters.
+
+    - SEQUENTIAL: Canary wave rollout. First cluster is promoted through all stages
+      to completion before next cluster begins, maximizing blast-radius containment.
+    - COORDINATED: Phased lockstep rollout. All clusters advance stage-by-stage
+      together, requiring all clusters to satisfy SLIs before advancing to the next weight.
+    """
+
+    SEQUENTIAL = "SEQUENTIAL"
+    COORDINATED = "COORDINATED"
+
+
+class MultiClusterRolloutState(StrEnum):
+    """
+    Aggregate lifecycle state across multiple cluster rollouts.
+    """
+
+    PENDING = "PENDING"
+    AWAITING_APPROVAL = "AWAITING_APPROVAL"
+    PROGRESSING = "PROGRESSING"
+    COMPLETED = "COMPLETED"
+    ABORTED = "ABORTED"
+    PARTIAL_FAILURE_ABORTED = "PARTIAL_FAILURE_ABORTED"
+    FAILED = "FAILED"
+
+
+class ClusterCanaryStatus(BaseModel):
+    """Status of canary rollout in a specific cluster."""
+
+    cluster: str = Field(...)
+    rollout_id: str | None = Field(default=None)
+    state: RolloutState = Field(default=RolloutState.CREATED)
+    current_stage: RolloutStage = Field(default=RolloutStage.STAGE_1_CANARY_10)
+    verified_weight: float | None = Field(default=None)
+    latest_decision: StageDecision | None = Field(default=None)
+    telemetry_status: str | None = Field(default=None, description="Observation / telemetry status: healthy, missing, stale, query_failure, invalid, collecting, unknown")
+    sli_evaluations: dict[str, str] = Field(default_factory=dict, description="Status per SLI metric name, e.g. {'error_rate': 'healthy'}")
+    progression_status: str | None = Field(default=None, description="Progression state: waiting, eligible, aborted, recovering, promoting, completed")
+    is_stale: bool = Field(default=False, description="True if telemetry is stale")
+    query_failure: bool = Field(default=False, description="True if telemetry query failed")
+    error: str | None = Field(default=None)
+    updated_at: datetime = Field(default_factory=lambda: datetime.now(timezone.utc))
+
+    @field_validator("updated_at", mode="before")
+    @classmethod
+    def _validate_timestamps(cls, v: datetime | None) -> datetime | None:
+        return ensure_utc(v)
+
+
+class MultiClusterCanaryPlan(BaseModel):
+    """Configuration plan for multi-cluster canary delivery."""
+
+    plan_id: str = Field(default_factory=lambda: f"mcplan-{uuid4().hex[:12]}")
+    tenant_id: str = Field(..., min_length=1)
+    workload_name: str = Field(..., min_length=1)
+    target_image: str = Field(..., min_length=1)
+    stable_image: str = Field(..., min_length=1)
+    clusters: list[str] = Field(..., min_length=1)
+    namespace: str = Field(default="development")
+    environment: str = Field(default="development")
+    strategy: MultiClusterProgressionStrategy = Field(
+        default=MultiClusterProgressionStrategy.SEQUENTIAL
+    )
+    observation_config: ObservationWindowConfig | None = Field(default=None)
+    operator_id: str | None = Field(default=None)
+    metadata: dict[str, Any] = Field(default_factory=dict)
+    plan_fingerprint: str | None = Field(default=None)
+    created_at: datetime = Field(default_factory=lambda: datetime.now(timezone.utc))
+
+    @field_validator("created_at", mode="before")
+    @classmethod
+    def _validate_timestamps(cls, v: datetime | None) -> datetime | None:
+        return ensure_utc(v)
+
+    def compute_fingerprint(self) -> str:
+        """Deterministic cryptographic SHA-256 fingerprint of the governed plan specification."""
+        import hashlib
+        import json
+        spec = {
+            "tenant_id": self.tenant_id,
+            "workload_name": self.workload_name,
+            "target_image": self.target_image,
+            "stable_image": self.stable_image,
+            "clusters": sorted(self.clusters),
+            "namespace": self.namespace,
+            "environment": self.environment,
+            "strategy": self.strategy.value if hasattr(self.strategy, "value") else str(self.strategy),
+        }
+        encoded = json.dumps(spec, sort_keys=True).encode("utf-8")
+        return hashlib.sha256(encoded).hexdigest()
+
+    def model_post_init(self, __context: Any) -> None:
+        if self.plan_fingerprint is None:
+            self.plan_fingerprint = self.compute_fingerprint()
+
+
+class MultiClusterCanaryAggregate(BaseModel):
+    """Aggregate root tracking multi-cluster canary execution state."""
+
+    plan_id: str = Field(...)
+    tenant_id: str = Field(...)
+    workload_name: str = Field(...)
+    strategy: MultiClusterProgressionStrategy = Field(...)
+    state: MultiClusterRolloutState = Field(default=MultiClusterRolloutState.PENDING)
+    target_clusters: list[str] = Field(default_factory=list)
+    active_cluster_index: int = Field(default=0)
+    cluster_statuses: dict[str, ClusterCanaryStatus] = Field(default_factory=dict)
+    failure_reason: str | None = Field(default=None)
+    plan_fingerprint: str | None = Field(default=None)
+    approval_id: str | None = Field(default=None)
+    approval_status: str | None = Field(default=None)
+    requires_approval: bool = Field(default=False)
+    risk_level: str | None = Field(default=None)
+    governance_reasons: list[str] = Field(default_factory=list)
+    simulation_passed: bool | None = Field(default=None)
+    created_at: datetime = Field(default_factory=lambda: datetime.now(timezone.utc))
+    updated_at: datetime = Field(default_factory=lambda: datetime.now(timezone.utc))
+
+    @field_validator("created_at", "updated_at", mode="before")
+    @classmethod
+    def _validate_timestamps(cls, v: datetime | None) -> datetime | None:
+        return ensure_utc(v)

@@ -1,6 +1,13 @@
 from __future__ import annotations
 
-from jarvis.domain.actions import DeploymentAction, RollbackAction
+from jarvis.domain.actions import (
+    ActionType,
+    CANONICAL_PROTECTED_SERVICES,
+    DeploymentAction,
+    HostRollbackAction,
+    HostServiceAction,
+    RollbackAction,
+)
 from jarvis.domain.dependency_safety import (
     CriticalityClassification,
     DependencyHealthStatus,
@@ -67,6 +74,225 @@ class RiskEngine:
             requires_approval=False,
             block=False,
             autonomous_execution_allowed=True,
+        )
+
+    def assess_host_action(
+        self,
+        action: HostServiceAction | HostRollbackAction,
+        *,
+        environment: str | None = None,
+        prior_state_recorded: bool = False,
+        resolved_host: Any | None = None,
+        host_resolver: Any | None = None,
+    ) -> RiskAssessment:
+        """
+        Deterministic operational risk assessment for host service management (M10.1B, M10.1C).
+
+        Policy:
+        - STATUS: LOW risk, read-only, no rollback required.
+        - Protected services:
+          - Mutation (START/STOP/RESTART/ROLLBACK) is CRITICAL risk and BLOCKED immediately.
+          - STATUS inspection is LOW risk and permitted.
+        - Environment baseline:
+          - Authoritative host inventory resolution via resolved_host or host_resolver
+            takes strict precedence over caller-supplied environment claims.
+          - production: HIGH baseline, requires approval.
+          - staging: MEDIUM baseline.
+          - development: LOW baseline.
+          - unknown / None: HIGH baseline, requires approval (conservative, never defaults to dev).
+        - STOP: One risk level above applicable baseline, capped at CRITICAL.
+        - START / RESTART: Uses applicable environment baseline.
+        - Rollback feasibility:
+          - STOP: feasible if prior state evidence is recorded.
+          - START: feasible if prior state evidence is recorded.
+          - RESTART: not automatically reversible.
+          - STATUS: no rollback required.
+        """
+        reasons: list[str] = []
+
+        # 1. Canonical Protected Services check
+        if action.service_name in CANONICAL_PROTECTED_SERVICES:
+            if action.action_type == ActionType.HOST_SERVICE_STATUS:
+                reasons.append(
+                    f"Read-only status inspection of protected service '{action.service_name}' is permitted."
+                )
+                return RiskAssessment(
+                    level=RiskLevel.LOW,
+                    reasons=reasons,
+                    requires_approval=False,
+                    block=False,
+                    autonomous_execution_allowed=True,
+                    rollback_feasible=False,
+                )
+            else:
+                reasons.append(
+                    f"Target service '{action.service_name}' is a protected system service; "
+                    "mutation is blocked to prevent host failure or lockout."
+                )
+                return RiskAssessment(
+                    level=RiskLevel.CRITICAL,
+                    reasons=reasons,
+                    requires_approval=True,
+                    block=True,
+                    autonomous_execution_allowed=False,
+                    rollback_feasible=False,
+                )
+
+        # 2. Authoritative Environment Resolution (M10.1C)
+        effective_env: str | None = None
+        if resolved_host is not None:
+            # Check stale inventory
+            if hasattr(resolved_host, "is_stale") and resolved_host.is_stale():
+                effective_env = None
+                reasons.append(
+                    f"Host inventory record for '{getattr(resolved_host, 'host_id', 'unknown')}' is stale; "
+                    "environment treated as unverified."
+                )
+            else:
+                auth_env = getattr(resolved_host, "environment", None)
+                if auth_env:
+                    effective_env = auth_env
+                    reasons.append(
+                        f"Resolved authoritative environment '{auth_env}' from host inventory."
+                    )
+                    # Check caller mismatch
+                    if environment and environment.strip().lower() != auth_env.strip().lower():
+                        reasons.append(
+                            f"Caller-asserted environment '{environment}' contradicts authoritative "
+                            f"inventory environment '{auth_env}'; authoritative environment enforced."
+                        )
+        elif host_resolver is not None:
+            try:
+                from jarvis.host.resolver import HostResolutionRequest
+                res = host_resolver.resolve(
+                    HostResolutionRequest(
+                        tenant_id=action.tenant_id,
+                        host_id=action.host_id,
+                        expected_environment=environment,
+                    )
+                )
+                effective_env = res.authoritative_environment
+                reasons.append(
+                    f"Resolved authoritative environment '{effective_env}' via host resolver ({res.matched_rule})."
+                )
+            except Exception as exc:
+                effective_env = None
+                reasons.append(
+                    f"Authoritative host resolution failed ({type(exc).__name__}: {str(exc)}); "
+                    "falling back to conservative unknown environment policy."
+                )
+        else:
+            effective_env = environment
+
+        # 3. STATUS query (non-protected service)
+        if action.action_type == ActionType.HOST_SERVICE_STATUS:
+            reasons.append(
+                "Host service status query is read-only with no infrastructure mutation."
+            )
+            if effective_env is None or effective_env.lower() not in {"production", "staging", "development"}:
+                reasons.append("Target environment is unverified or unknown.")
+            return RiskAssessment(
+                level=RiskLevel.LOW,
+                reasons=reasons,
+                requires_approval=False,
+                block=False,
+                autonomous_execution_allowed=True,
+                rollback_feasible=False,
+            )
+
+        # 4. Environment baseline for mutating actions
+        env_norm = effective_env.strip().lower() if effective_env else None
+        if env_norm == "production":
+            baseline_level = RiskLevel.HIGH
+            requires_approval = True
+            reasons.append("Production host service mutation is a high-impact operation.")
+        elif env_norm == "staging":
+            baseline_level = RiskLevel.MEDIUM
+            requires_approval = False
+            reasons.append("Staging host service mutation can affect shared services.")
+        elif env_norm == "development":
+            baseline_level = RiskLevel.LOW
+            requires_approval = False
+            reasons.append("Development host service mutation has limited operational impact.")
+        else:
+            # Missing authoritative environment: conservative deterministic policy
+            baseline_level = RiskLevel.HIGH
+            requires_approval = True
+            reasons.append(
+                "Host environment is unknown or unverified; authoritative host inventory is required. "
+                "Treating as high-impact environment for safety."
+            )
+
+        # 4. Action-specific escalation
+        if action.action_type == ActionType.HOST_SERVICE_STOP:
+            # STOP is one risk level above baseline, capped at CRITICAL
+            if baseline_level == RiskLevel.LOW:
+                final_level = RiskLevel.MEDIUM
+            elif baseline_level == RiskLevel.MEDIUM:
+                final_level = RiskLevel.HIGH
+                requires_approval = True
+            else:
+                final_level = RiskLevel.CRITICAL
+                requires_approval = True
+            reasons.append(
+                "Service STOP carries elevated service disruption risk "
+                "(one risk level above environment baseline)."
+            )
+        elif action.action_type in {ActionType.HOST_SERVICE_START, ActionType.HOST_SERVICE_RESTART}:
+            final_level = baseline_level
+            reasons.append(
+                f"Host service {action.action_type.split('.')[-1].upper()} evaluated at "
+                f"{env_norm or 'unknown'} environment baseline."
+            )
+        elif action.action_type == ActionType.HOST_SERVICE_ROLLBACK:
+            final_level = baseline_level
+            reasons.append(
+                f"Host service rollback evaluated at {env_norm or 'unknown'} environment baseline."
+            )
+        else:
+            final_level = baseline_level
+
+        # 5. Rollback feasibility evaluation
+        if action.action_type == ActionType.HOST_SERVICE_STOP:
+            if prior_state_recorded:
+                rollback_feasible = True
+                reasons.append(
+                    "STOP is compensatable by START because prior service active state is recorded."
+                )
+            else:
+                rollback_feasible = False
+                reasons.append(
+                    "STOP rollback feasibility is conditional on prior-state evidence; prior state is unrecorded."
+                )
+        elif action.action_type == ActionType.HOST_SERVICE_START:
+            if prior_state_recorded:
+                rollback_feasible = True
+                reasons.append(
+                    "START is compensatable by STOP because service was previously verified inactive."
+                )
+            else:
+                rollback_feasible = False
+                reasons.append(
+                    "START rollback feasibility is conditional on prior-state evidence; prior state is unrecorded."
+                )
+        elif action.action_type == ActionType.HOST_SERVICE_RESTART:
+            rollback_feasible = False
+            reasons.append(
+                "RESTART operation is not automatically reversible (restarting drops transient state and cannot be undone by simple restart)."
+            )
+        else:
+            rollback_feasible = False
+            reasons.append("No automated rollback available for this action type.")
+
+        autonomous_allowed = (not requires_approval) and (final_level in {RiskLevel.LOW, RiskLevel.MEDIUM})
+
+        return RiskAssessment(
+            level=final_level,
+            reasons=reasons,
+            requires_approval=requires_approval,
+            block=False,
+            autonomous_execution_allowed=autonomous_allowed,
+            rollback_feasible=rollback_feasible,
         )
 
     @staticmethod

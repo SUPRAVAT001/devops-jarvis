@@ -7,6 +7,8 @@ from jarvis.domain.actions import (
     ConfigureTrafficRoutingAction,
     DeployCanaryAction,
     DeploymentAction,
+    HostRollbackAction,
+    HostServiceAction,
     PromoteCanaryAction,
     RollbackAction,
     action_from_dict,
@@ -47,6 +49,8 @@ class TaskState(StrEnum):
     PARTIALLY_EXECUTED = "partially_executed"
     FAILED = "failed"
     CANCELLED = "cancelled"
+    BLOCKED = "blocked"
+    RECOVERY_REQUIRED = "recovery_required"
 
 
 class InvalidTaskTransition(ValueError):
@@ -59,6 +63,8 @@ GovernedAction = (
     | ConfigureTrafficRoutingAction
     | PromoteCanaryAction
     | AbortCanaryAction
+    | HostServiceAction
+    | HostRollbackAction
 )
 
 class ExecutionContext(BaseModel):
@@ -74,6 +80,7 @@ class ExecutionContext(BaseModel):
     risk_assessment: dict | None = None
     cluster_id: str | None = None
     cluster_name: str | None = None
+    requires_observation: bool = False
 
     @model_validator(mode="before")
     @classmethod
@@ -221,6 +228,8 @@ TASK_TRANSITIONS: dict[TaskState, set[TaskState]] = {
         TaskState.ROLLING_BACK,
         TaskState.EXECUTION_TIMED_OUT,
         TaskState.FAILED,
+        TaskState.BLOCKED,
+        TaskState.RECOVERY_REQUIRED,
     },
     TaskState.EXECUTION_TIMED_OUT: {
         TaskState.ROLLING_BACK,
@@ -235,6 +244,7 @@ TASK_TRANSITIONS: dict[TaskState, set[TaskState]] = {
         TaskState.ROLLBACK_TIMED_OUT,
         TaskState.ROLLBACK_FAILED,
         TaskState.PARTIALLY_EXECUTED,
+        TaskState.RECOVERY_REQUIRED,
     },
 }
 
@@ -252,6 +262,8 @@ TERMINAL_TASK_STATES: frozenset[TaskState] = frozenset(
         TaskState.PARTIALLY_EXECUTED,
         TaskState.FAILED,
         TaskState.CANCELLED,
+        TaskState.BLOCKED,
+        TaskState.RECOVERY_REQUIRED,
     }
 )
 

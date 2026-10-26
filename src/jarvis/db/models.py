@@ -3038,3 +3038,724 @@ class CanaryStageEvaluationModel(Base):
         Index("ix_canary_evaluations_tenant_rollout", "tenant_id", "rollout_id"),
         Index("ix_canary_evaluations_stage", "rollout_id", "stage_number"),
     )
+
+
+class HostModel(Base):
+    """
+    Persistent tenant-isolated inventory record for a governed host.
+    Enforces composite primary key (tenant_id, host_id) and unique (tenant_id, hostname).
+    """
+
+    __tablename__ = "hosts"
+
+    tenant_id: Mapped[str] = mapped_column(
+        String(64),
+        primary_key=True,
+    )
+
+    host_id: Mapped[str] = mapped_column(
+        String(128),
+        primary_key=True,
+    )
+
+    hostname: Mapped[str] = mapped_column(
+        String(255),
+        nullable=False,
+    )
+
+    fqdn: Mapped[str | None] = mapped_column(
+        String(255),
+        nullable=True,
+    )
+
+    ip_addresses: Mapped[list[str]] = mapped_column(
+        JSON,
+        nullable=False,
+        default=list,
+    )
+
+    platform: Mapped[dict] = mapped_column(
+        JSON,
+        nullable=False,
+    )
+
+    environment: Mapped[str] = mapped_column(
+        String(64),
+        nullable=False,
+        index=True,
+    )
+
+    environment_provenance: Mapped[dict] = mapped_column(
+        JSON,
+        nullable=False,
+    )
+
+    lifecycle_status: Mapped[str] = mapped_column(
+        String(32),
+        nullable=False,
+        default="ACTIVE",
+    )
+
+    availability_status: Mapped[str] = mapped_column(
+        String(32),
+        nullable=False,
+        default="ONLINE",
+    )
+
+    capabilities: Mapped[dict] = mapped_column(
+        JSON,
+        nullable=False,
+    )
+
+    enabled: Mapped[bool] = mapped_column(
+        Boolean,
+        nullable=False,
+        default=True,
+    )
+
+    inventory_version: Mapped[int] = mapped_column(
+        Integer,
+        nullable=False,
+        default=1,
+    )
+
+    stale_threshold_seconds: Mapped[int] = mapped_column(
+        Integer,
+        nullable=False,
+        default=86400,
+    )
+
+    registered_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True),
+        nullable=False,
+        default=lambda: datetime.now(timezone.utc),
+    )
+
+    updated_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True),
+        nullable=False,
+        default=lambda: datetime.now(timezone.utc),
+    )
+
+    __table_args__ = (
+        UniqueConstraint("tenant_id", "hostname", name="uq_hosts_tenant_hostname"),
+        Index("ix_hosts_tenant_env", "tenant_id", "environment"),
+        Index("ix_hosts_tenant_enabled", "tenant_id", "enabled"),
+        Index("ix_hosts_tenant_hostname", "tenant_id", "hostname"),
+    )
+
+
+class HostStateTransitionModel(Base):
+    """Audit log of host state and lifecycle transitions for traceability."""
+
+    __tablename__ = "host_state_transitions"
+
+    transition_id: Mapped[str] = mapped_column(
+        String(36),
+        primary_key=True,
+        default=lambda: str(uuid4()),
+    )
+
+    tenant_id: Mapped[str] = mapped_column(
+        String(64),
+        nullable=False,
+        index=True,
+    )
+
+    host_id: Mapped[str] = mapped_column(
+        String(128),
+        nullable=False,
+        index=True,
+    )
+
+    transition_type: Mapped[str] = mapped_column(
+        String(50),
+        nullable=False,
+    )
+
+    from_state: Mapped[str | None] = mapped_column(
+        String(50),
+        nullable=True,
+    )
+
+    to_state: Mapped[str | None] = mapped_column(
+        String(50),
+        nullable=True,
+    )
+
+    actor_id: Mapped[str | None] = mapped_column(
+        String(64),
+        nullable=True,
+    )
+
+    details: Mapped[dict | None] = mapped_column(
+        JSON,
+        nullable=True,
+    )
+
+    created_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True),
+        nullable=False,
+        default=lambda: datetime.now(timezone.utc),
+    )
+
+    __table_args__ = (
+        Index("ix_host_state_transitions_tenant_host", "tenant_id", "host_id"),
+    )
+
+
+class HostDiscoveryRunModel(Base):
+    """
+    Persistent record of a discrete host discovery run.
+    Enforces tenant isolation via tenant_id column and tenant-scoped indexing.
+    """
+
+    __tablename__ = "host_discovery_runs"
+
+    run_id: Mapped[str] = mapped_column(
+        String(64),
+        primary_key=True,
+    )
+
+    tenant_id: Mapped[str] = mapped_column(
+        String(64),
+        nullable=False,
+        index=True,
+    )
+
+    provider_type: Mapped[str] = mapped_column(
+        String(64),
+        nullable=False,
+    )
+
+    status: Mapped[str] = mapped_column(
+        String(32),
+        nullable=False,
+        default="COMPLETED",
+    )
+
+    total_discovered: Mapped[int] = mapped_column(
+        Integer,
+        nullable=False,
+        default=0,
+    )
+
+    discovered_hosts: Mapped[list] = mapped_column(
+        JSON,
+        nullable=False,
+        default=list,
+    )
+
+    diagnostics: Mapped[list] = mapped_column(
+        JSON,
+        nullable=False,
+        default=list,
+    )
+
+    is_truncated: Mapped[bool] = mapped_column(
+        Boolean,
+        nullable=False,
+        default=False,
+    )
+
+    pagination_token: Mapped[str | None] = mapped_column(
+        String(255),
+        nullable=True,
+    )
+
+    options: Mapped[dict] = mapped_column(
+        JSON,
+        nullable=False,
+        default=dict,
+    )
+
+    error_message: Mapped[str | None] = mapped_column(
+        Text,
+        nullable=True,
+    )
+
+    started_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True),
+        nullable=False,
+    )
+
+    completed_at: Mapped[datetime | None] = mapped_column(
+        DateTime(timezone=True),
+        nullable=True,
+    )
+
+    created_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True),
+        nullable=False,
+        default=lambda: datetime.now(timezone.utc),
+    )
+
+    __table_args__ = (
+        Index("ix_host_discovery_runs_tenant_created", "tenant_id", "created_at"),
+    )
+
+
+class HostReconciliationPlanModel(Base):
+    """
+    Persistent record of an advisory reconciliation plan.
+    Enforces tenant isolation via tenant_id column and tenant-scoped indexing.
+    """
+
+    __tablename__ = "host_reconciliation_plans"
+
+    plan_id: Mapped[str] = mapped_column(
+        String(64),
+        primary_key=True,
+    )
+
+    tenant_id: Mapped[str] = mapped_column(
+        String(64),
+        nullable=False,
+        index=True,
+    )
+
+    run_id: Mapped[str] = mapped_column(
+        String(64),
+        nullable=False,
+        index=True,
+    )
+
+    status: Mapped[str] = mapped_column(
+        String(32),
+        nullable=False,
+        default="PROPOSED",
+    )
+
+    summary: Mapped[dict] = mapped_column(
+        JSON,
+        nullable=False,
+        default=dict,
+    )
+
+    proposed_actions: Mapped[list] = mapped_column(
+        JSON,
+        nullable=False,
+        default=list,
+    )
+
+    execution_results: Mapped[list] = mapped_column(
+        JSON,
+        nullable=False,
+        default=list,
+    )
+
+    applied_by: Mapped[str | None] = mapped_column(
+        String(64),
+        nullable=True,
+    )
+
+    applied_at: Mapped[datetime | None] = mapped_column(
+        DateTime(timezone=True),
+        nullable=True,
+    )
+
+    created_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True),
+        nullable=False,
+        default=lambda: datetime.now(timezone.utc),
+    )
+
+    __table_args__ = (
+        Index("ix_host_reconciliation_plans_tenant_created", "tenant_id", "created_at"),
+    )
+
+
+class HostHealthAssessmentModel(Base):
+    """Persistent storage for host health assessments, signals, impact, and recommendations."""
+
+    __tablename__ = "host_health_assessments"
+
+    assessment_id: Mapped[str] = mapped_column(
+        String(64),
+        primary_key=True,
+    )
+
+    tenant_id: Mapped[str] = mapped_column(
+        String(64),
+        nullable=False,
+        index=True,
+    )
+
+    host_id: Mapped[str] = mapped_column(
+        String(128),
+        nullable=False,
+        index=True,
+    )
+
+    hostname: Mapped[str] = mapped_column(
+        String(255),
+        nullable=False,
+    )
+
+    environment: Mapped[str] = mapped_column(
+        String(50),
+        nullable=False,
+        default="PRODUCTION",
+    )
+
+    classification: Mapped[str] = mapped_column(
+        String(50),
+        nullable=False,
+        index=True,
+    )
+
+    inventory_version: Mapped[int] = mapped_column(
+        Integer,
+        nullable=False,
+        default=1,
+    )
+
+    is_simulated: Mapped[bool] = mapped_column(
+        Boolean,
+        nullable=False,
+        default=True,
+    )
+
+    freshness_status: Mapped[str] = mapped_column(
+        String(50),
+        nullable=False,
+        default="FRESH",
+    )
+
+    confidence: Mapped[float] = mapped_column(
+        Float,
+        nullable=False,
+        default=1.0,
+    )
+
+    health_signals: Mapped[list] = mapped_column(
+        JSON,
+        nullable=False,
+        default=list,
+    )
+
+    evidence: Mapped[list] = mapped_column(
+        JSON,
+        nullable=False,
+        default=list,
+    )
+
+    limitations: Mapped[list] = mapped_column(
+        JSON,
+        nullable=False,
+        default=list,
+    )
+
+    observation_provenance: Mapped[dict] = mapped_column(
+        JSON,
+        nullable=False,
+        default=dict,
+    )
+
+    dependency_impact: Mapped[dict | None] = mapped_column(
+        JSON,
+        nullable=True,
+    )
+
+    historical_incidents: Mapped[list] = mapped_column(
+        JSON,
+        nullable=False,
+        default=list,
+    )
+
+    recommendations: Mapped[list] = mapped_column(
+        JSON,
+        nullable=False,
+        default=list,
+    )
+
+    raw_metrics: Mapped[dict] = mapped_column(
+        JSON,
+        nullable=False,
+        default=dict,
+    )
+
+    assessed_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True),
+        nullable=False,
+        index=True,
+    )
+
+    created_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True),
+        nullable=False,
+        default=lambda: datetime.now(timezone.utc),
+    )
+
+    __table_args__ = (
+        Index("ix_host_health_assessments_tenant_host_created", "tenant_id", "host_id", "assessed_at"),
+        Index("ix_host_health_assessments_tenant_created", "tenant_id", "assessed_at"),
+    )
+
+
+class HostIncidentAnalysisModel(Base):
+    """Persistent representation of a host incident correlation and root-cause analysis."""
+
+    __tablename__ = "host_incident_analyses"
+
+    analysis_id: Mapped[str] = mapped_column(
+        String(64),
+        primary_key=True,
+    )
+
+    tenant_id: Mapped[str] = mapped_column(
+        String(64),
+        nullable=False,
+        index=True,
+    )
+
+    host_id: Mapped[str] = mapped_column(
+        String(128),
+        nullable=False,
+        index=True,
+    )
+
+    incident_id: Mapped[str | None] = mapped_column(
+        String(64),
+        nullable=True,
+        index=True,
+    )
+
+    hostname: Mapped[str] = mapped_column(
+        String(255),
+        nullable=False,
+    )
+
+    environment: Mapped[str] = mapped_column(
+        String(50),
+        nullable=False,
+        default="PRODUCTION",
+    )
+
+    status: Mapped[str] = mapped_column(
+        String(50),
+        nullable=False,
+        index=True,
+    )
+
+    primary_category: Mapped[str] = mapped_column(
+        String(50),
+        nullable=False,
+        index=True,
+    )
+
+    confidence: Mapped[float] = mapped_column(
+        nullable=False,
+        default=0.0,
+    )
+
+    severity: Mapped[str] = mapped_column(
+        String(20),
+        nullable=False,
+        default="medium",
+    )
+
+    summary: Mapped[str] = mapped_column(
+        Text,
+        nullable=False,
+    )
+
+    confidence_rationale: Mapped[str] = mapped_column(
+        Text,
+        nullable=False,
+        default="",
+    )
+
+    timeline: Mapped[list] = mapped_column(
+        JSON,
+        nullable=False,
+        default=list,
+    )
+
+    hypotheses: Mapped[list] = mapped_column(
+        JSON,
+        nullable=False,
+        default=list,
+    )
+
+    selected_hypothesis: Mapped[dict | None] = mapped_column(
+        JSON,
+        nullable=True,
+    )
+
+    affected_resources: Mapped[list] = mapped_column(
+        JSON,
+        nullable=False,
+        default=list,
+    )
+
+    dependency_paths: Mapped[list] = mapped_column(
+        JSON,
+        nullable=False,
+        default=list,
+    )
+
+    dependency_impact: Mapped[dict | None] = mapped_column(
+        JSON,
+        nullable=True,
+    )
+
+    observation_refs: Mapped[list] = mapped_column(
+        JSON,
+        nullable=False,
+        default=list,
+    )
+
+    health_assessment_ids: Mapped[list] = mapped_column(
+        JSON,
+        nullable=False,
+        default=list,
+    )
+
+    historical_incidents: Mapped[list] = mapped_column(
+        JSON,
+        nullable=False,
+        default=list,
+    )
+
+    recommended_actions: Mapped[list] = mapped_column(
+        JSON,
+        nullable=False,
+        default=list,
+    )
+
+    is_simulated: Mapped[bool] = mapped_column(
+        Boolean,
+        nullable=False,
+        default=False,
+    )
+
+    analyzed_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True),
+        nullable=False,
+        index=True,
+    )
+
+    created_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True),
+        nullable=False,
+        default=lambda: datetime.now(timezone.utc),
+    )
+
+    updated_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True),
+        nullable=False,
+        default=lambda: datetime.now(timezone.utc),
+    )
+
+    __table_args__ = (
+        Index("ix_host_incident_analyses_tenant_host", "tenant_id", "host_id", "analyzed_at"),
+        Index("ix_host_incident_analyses_tenant_incident", "tenant_id", "incident_id"),
+        Index("ix_host_incident_analyses_tenant_created", "tenant_id", "analyzed_at"),
+    )
+
+
+class IncidentLifecycleRecordModel(Base):
+    """Persistent representation of an incident lifecycle record (M10.8)."""
+
+    __tablename__ = "incident_lifecycle_records"
+
+    incident_id: Mapped[str] = mapped_column(
+        String(64),
+        primary_key=True,
+    )
+
+    tenant_id: Mapped[str] = mapped_column(
+        String(64),
+        nullable=False,
+        index=True,
+    )
+
+    host_id: Mapped[str | None] = mapped_column(
+        String(128),
+        nullable=True,
+        index=True,
+    )
+
+    environment: Mapped[str] = mapped_column(
+        String(50),
+        nullable=False,
+        default="production",
+    )
+
+    state: Mapped[str] = mapped_column(
+        String(64),
+        nullable=False,
+        index=True,
+    )
+
+    version: Mapped[int] = mapped_column(
+        Integer,
+        nullable=False,
+        default=1,
+    )
+
+    analysis_id: Mapped[str | None] = mapped_column(
+        String(64),
+        nullable=True,
+    )
+
+    plan_id: Mapped[str | None] = mapped_column(
+        String(64),
+        nullable=True,
+    )
+
+    approval_id: Mapped[str | None] = mapped_column(
+        String(64),
+        nullable=True,
+    )
+
+    task_id: Mapped[str | None] = mapped_column(
+        String(64),
+        nullable=True,
+    )
+
+    latest_decision: Mapped[dict | None] = mapped_column(
+        JSON,
+        nullable=True,
+    )
+
+    transition_history: Mapped[list] = mapped_column(
+        JSON,
+        nullable=False,
+        default=list,
+    )
+
+    blocking_conditions: Mapped[list] = mapped_column(
+        JSON,
+        nullable=False,
+        default=list,
+    )
+
+    closure_summary: Mapped[dict | None] = mapped_column(
+        JSON,
+        nullable=True,
+    )
+
+    metadata_json: Mapped[dict] = mapped_column(
+        JSON,
+        nullable=False,
+        default=dict,
+    )
+
+    created_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True),
+        nullable=False,
+        default=lambda: datetime.now(timezone.utc),
+    )
+
+    updated_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True),
+        nullable=False,
+        default=lambda: datetime.now(timezone.utc),
+    )
+
+    __table_args__ = (
+        Index("ix_incident_lifecycles_tenant_state", "tenant_id", "state"),
+        Index("ix_incident_lifecycles_tenant_host", "tenant_id", "host_id"),
+    )

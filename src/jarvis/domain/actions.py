@@ -1,5 +1,6 @@
+import re
 from enum import StrEnum
-from typing import Literal
+from typing import Any, Literal
 
 from pydantic import BaseModel, Field, field_validator
 from uuid import UUID
@@ -17,6 +18,56 @@ class ActionType(StrEnum):
     CONFIGURE_TRAFFIC_ROUTING = "kubernetes.configure_traffic_routing"
     PROMOTE_CANARY_WORKLOAD = "kubernetes.promote_canary_workload"
     ABORT_CANARY_WORKLOAD = "kubernetes.abort_canary_workload"
+
+    # M10.1A — Provider-neutral host service management (no execution in M10.1A)
+    HOST_SERVICE_START = "host.service_start"
+    HOST_SERVICE_STOP = "host.service_stop"
+    HOST_SERVICE_RESTART = "host.service_restart"
+    HOST_SERVICE_STATUS = "host.service_status"
+    HOST_SERVICE_ROLLBACK = "host.service_rollback"
+
+
+# ---------------------------------------------------------------------------
+# Host service target state — constrained enum prevents injection and enables
+# deterministic risk-policy matching in M10.1B.
+# ---------------------------------------------------------------------------
+
+_HOST_ID_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9\-]{0,127}$")
+_SERVICE_NAME_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9_\-]{0,127}$")
+
+_HOST_ACTION_TYPES = frozenset({
+    ActionType.HOST_SERVICE_START,
+    ActionType.HOST_SERVICE_STOP,
+    ActionType.HOST_SERVICE_RESTART,
+    ActionType.HOST_SERVICE_STATUS,
+    ActionType.HOST_SERVICE_ROLLBACK,
+})
+
+CANONICAL_PROTECTED_SERVICES = frozenset({
+    "sshd",
+    "systemd-journald",
+    "dockerd",
+    "docker",
+    "init",
+    "kernel",
+    "NetworkManager",
+    "systemd-resolved",
+    "auditd",
+    "containerd",
+    "journald",
+    "systemd",
+})
+
+
+class ServiceTargetState(StrEnum):
+    """
+    Explicit target state for a host service operation.
+
+    Constrained enum values prevent injection and enable deterministic
+    risk-policy matching in M10.1B.
+    """
+    ACTIVE = "active"
+    INACTIVE = "inactive"
 
 
 class ActionSchema(BaseModel):
@@ -114,6 +165,12 @@ def action_from_dict(data: dict) -> ActionSchema:
 
     if action_type == ActionType.ABORT_CANARY_WORKLOAD:
         return AbortCanaryAction.model_validate(data)
+
+    if action_type == ActionType.HOST_SERVICE_ROLLBACK:
+        return HostRollbackAction.model_validate(data)
+
+    if action_type in _HOST_ACTION_TYPES:
+        return HostServiceAction.model_validate(data)
 
     return ActionSchema.model_validate(data)
 
@@ -375,3 +432,257 @@ class AbortCanaryAction(ActionSchema):
         description="Whether to scale canary replicas to 0 and remove canary resources.",
     )
     requested_by: UUID
+
+
+# ---------------------------------------------------------------------------
+# M10.1A — Host Service Action contract
+# ---------------------------------------------------------------------------
+
+class HostServiceAction(ActionSchema):
+    """
+    Typed host/server service management action (M10.1A).
+
+    Represents WHAT Jarvis may request to a future HostServiceExecutor.
+    This schema deliberately excludes:
+    - SSH credentials, host addresses, or connection parameters.
+    - Shell command strings or executable paths.
+    - Rollback specifications (deferred to M10.1B).
+    - Protocol transport parameters (deferred to M10.1C).
+
+    Security note:
+        host_id is validated as a non-empty formatted string.  It is NOT
+        validated against a host registry in this increment.  Host ownership
+        and tenant authorization are deferred to M10.1B.
+    """
+
+    action_type: ActionType = Field(
+        ...,
+        description="Must be one of the four HOST_SERVICE_* action types.",
+    )
+
+    host_id: str = Field(
+        ...,
+        description=(
+            "Opaque host identifier (alphanumeric + hyphens, max 128 chars). "
+            "Not validated against a host registry in M10.1A."
+        ),
+    )
+
+    service_name: str = Field(
+        ...,
+        description=(
+            "Target system service name (alphanumeric + hyphens + underscores, "
+            "max 128 chars).  e.g. 'nginx', 'my_app', 'payment-worker'."
+        ),
+    )
+
+    target_state: ServiceTargetState | None = Field(
+        default=None,
+        description=(
+            "Desired target state.  Required for mutating actions "
+            "(START/STOP/RESTART); optional for HOST_SERVICE_STATUS reads."
+        ),
+    )
+
+    timeout_seconds: int = Field(
+        default=60,
+        ge=1,
+        le=300,
+        description="Maximum wall-clock seconds to wait for the operation (1–300).",
+    )
+
+    @field_validator("action_type")
+    @classmethod
+    def _validate_host_action_type(cls, v: ActionType) -> ActionType:
+        if v not in _HOST_ACTION_TYPES:
+            raise ValueError(
+                f"action_type '{v}' is not a valid HOST_SERVICE_* action type. "
+                f"Allowed values: {sorted(str(t) for t in _HOST_ACTION_TYPES)}"
+            )
+        return v
+
+    @field_validator("host_id")
+    @classmethod
+    def _validate_host_id(cls, v: str) -> str:
+        if not v:
+            raise ValueError("host_id must not be empty.")
+        if len(v) > 128:
+            raise ValueError("host_id must not exceed 128 characters.")
+        if not _HOST_ID_RE.fullmatch(v):
+            raise ValueError(
+                "host_id must start with an alphanumeric character and contain "
+                "only alphanumeric characters and hyphens."
+            )
+        return v
+
+    @field_validator("service_name")
+    @classmethod
+    def _validate_service_name(cls, v: str) -> str:
+        if not v:
+            raise ValueError("service_name must not be empty.")
+        if len(v) > 128:
+            raise ValueError("service_name must not exceed 128 characters.")
+        if not _SERVICE_NAME_RE.fullmatch(v):
+            raise ValueError(
+                "service_name must start with an alphanumeric character and contain "
+                "only alphanumeric characters, hyphens, and underscores."
+            )
+        return v
+
+    @field_validator("target_state")
+    @classmethod
+    def _validate_target_state_for_mutating(
+        cls,
+        v: ServiceTargetState | None,
+        info: Any,  # pydantic v2 FieldValidationInfo
+    ) -> ServiceTargetState | None:
+        # Pydantic v2 passes already-validated field values in info.data
+        action_type = (info.data or {}).get("action_type")
+        mutating = {
+            ActionType.HOST_SERVICE_START,
+            ActionType.HOST_SERVICE_STOP,
+            ActionType.HOST_SERVICE_RESTART,
+        }
+        if action_type in mutating and v is None:
+            raise ValueError(
+                f"target_state is required for mutating action '{action_type}'."
+            )
+        return v
+
+
+# ---------------------------------------------------------------------------
+# M10.1B — Host Service Rollback Action contract
+# ---------------------------------------------------------------------------
+
+class HostRollbackAction(ActionSchema):
+    """
+    Typed host/server service rollback action (M10.1B).
+
+    Compensates for a prior mutating host service action (START or STOP).
+    RESTART is not automatically reversible and is rejected.
+    """
+
+    action_type: ActionType = Field(
+        default=ActionType.HOST_SERVICE_ROLLBACK,
+        description="Host service rollback action type.",
+    )
+
+    original_action_id: str = Field(
+        ...,
+        description="Unique identifier of the forward action being rolled back.",
+    )
+
+    original_action_type: ActionType | None = Field(
+        default=None,
+        description="Optional action type of the forward action being rolled back.",
+    )
+
+    host_id: str = Field(
+        ...,
+        description=(
+            "Opaque host identifier (alphanumeric + hyphens, max 128 chars)."
+        ),
+    )
+
+    service_name: str = Field(
+        ...,
+        description=(
+            "Target system service name (alphanumeric + hyphens + underscores, "
+            "max 128 chars)."
+        ),
+    )
+
+    prior_state: ServiceTargetState = Field(
+        ...,
+        description="State of the service prior to the forward action.",
+    )
+
+    target_state: ServiceTargetState = Field(
+        ...,
+        description="Desired restored steady state.",
+    )
+
+    timeout_seconds: int = Field(
+        default=60,
+        ge=1,
+        le=300,
+        description="Maximum wall-clock seconds to wait for rollback (1–300).",
+    )
+
+    @field_validator("action_type")
+    @classmethod
+    def _validate_action_type(cls, v: ActionType) -> ActionType:
+        if v != ActionType.HOST_SERVICE_ROLLBACK:
+            raise ValueError(
+                f"action_type for HostRollbackAction must be '{ActionType.HOST_SERVICE_ROLLBACK}', got '{v}'."
+            )
+        return v
+
+    @field_validator("host_id")
+    @classmethod
+    def _validate_host_id(cls, v: str) -> str:
+        if not v:
+            raise ValueError("host_id must not be empty.")
+        if len(v) > 128:
+            raise ValueError("host_id must not exceed 128 characters.")
+        if not _HOST_ID_RE.fullmatch(v):
+            raise ValueError(
+                "host_id must start with an alphanumeric character and contain "
+                "only alphanumeric characters and hyphens."
+            )
+        return v
+
+    @field_validator("service_name")
+    @classmethod
+    def _validate_service_name(cls, v: str) -> str:
+        if not v:
+            raise ValueError("service_name must not be empty.")
+        if len(v) > 128:
+            raise ValueError("service_name must not exceed 128 characters.")
+        if not _SERVICE_NAME_RE.fullmatch(v):
+            raise ValueError(
+                "service_name must start with an alphanumeric character and contain "
+                "only alphanumeric characters, hyphens, and underscores."
+            )
+        return v
+
+    @field_validator("original_action_type")
+    @classmethod
+    def _validate_original_action_type(cls, v: ActionType | None) -> ActionType | None:
+        if v is not None:
+            if v == ActionType.HOST_SERVICE_RESTART:
+                raise ValueError(
+                    "HOST_SERVICE_RESTART is not automatically reversible."
+                )
+            if v == ActionType.HOST_SERVICE_STATUS:
+                raise ValueError(
+                    "HOST_SERVICE_STATUS is read-only and does not support rollback."
+                )
+            if v not in {ActionType.HOST_SERVICE_START, ActionType.HOST_SERVICE_STOP}:
+                raise ValueError(
+                    f"Invalid original_action_type '{v}' for HostRollbackAction."
+                )
+        return v
+
+    @field_validator("target_state")
+    @classmethod
+    def _validate_states(
+        cls,
+        v: ServiceTargetState,
+        info: Any,
+    ) -> ServiceTargetState:
+        prior_state = (info.data or {}).get("prior_state")
+        if prior_state is not None and prior_state == v:
+            raise ValueError("prior_state and target_state must differ.")
+
+        orig_type = (info.data or {}).get("original_action_type")
+        if orig_type == ActionType.HOST_SERVICE_START and v != ServiceTargetState.INACTIVE:
+            raise ValueError(
+                "Contradictory action type and target state: rolling back a START action requires target_state 'inactive'."
+            )
+        if orig_type == ActionType.HOST_SERVICE_STOP and v != ServiceTargetState.ACTIVE:
+            raise ValueError(
+                "Contradictory action type and target state: rolling back a STOP action requires target_state 'active'."
+            )
+
+        return v

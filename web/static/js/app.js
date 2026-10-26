@@ -156,6 +156,9 @@ const Nav = {
 
     // Close any open overlays or drawers when switching pages
     Pages.deployments?.closeDetail();
+    if (prev && prev !== pageId && typeof Pages[prev]?.unmount === 'function') {
+      Pages[prev].unmount();
+    }
 
     // Mount page
     Pages[pageId]?.mount();
@@ -269,12 +272,20 @@ Pages.dashboard = {
     const el = document.getElementById('dash-activity');
     if (!el) return;
     try {
-      const events = await JarvisService.listActivity({ limit: 5 });
-      if (!events.length) { el.innerHTML = '<div class="tl-item"><span class="audit-empty">No recent activity.</span></div>'; return; }
+      let events = [];
+      if (window.api && typeof window.api.listControlLoopEvents === 'function') {
+        events = await window.api.listControlLoopEvents({ limit: 5 });
+      } else {
+        events = await JarvisService.listActivity({ limit: 5 });
+      }
+      if (!events || !events.length) {
+        el.innerHTML = '<div class="tl-item"><span class="audit-empty">No recent control-loop activity.</span></div>';
+        return;
+      }
       el.innerHTML = events.map(e => `
         <div class="tl-item ${Util.eventCls(e.status)}">
-          <div class="tl-title">${Util.escHtml(e.summary || e.event_type)}</div>
-          <div class="tl-time">${e.environment} · ${Util.relTime(e.timestamp)}</div>
+          <div class="tl-title">${Util.escHtml(e.event_type || e.summary)}</div>
+          <div class="tl-time">${Util.escHtml(e.aggregate_id || e.environment || 'system')} · ${Util.relTime(e.timestamp || e.created_at)}</div>
         </div>`).join('');
     } catch (_) {
       el.innerHTML = '<div class="tl-item"><span class="audit-empty">Failed to load activity.</span></div>';
@@ -771,6 +782,74 @@ Pages.incidents = { mount() {} };
 Pages.automation = { mount() {} };
 Pages.security = { mount() {} };
 Pages.integrations = { mount() {} };
+
+/* ── ACTIVITY ───────────────────────────────────────────────────────────── */
+Pages.activity = {
+  _pollTimer: null,
+  _inFlight: false,
+  _reqSeq: 0,
+  _events: [],
+
+  async mount() {
+    await this.refresh();
+    if (!this._pollTimer) {
+      this._pollTimer = setInterval(() => {
+        if (App.state.page === 'activity' && document.visibilityState !== 'hidden') {
+          this.refresh(true).catch(() => {});
+        }
+      }, 10000);
+    }
+  },
+
+  unmount() {
+    if (this._pollTimer) {
+      clearInterval(this._pollTimer);
+      this._pollTimer = null;
+    }
+    this._inFlight = false;
+  },
+
+  async refresh(silent = false) {
+    if (this._inFlight) return;
+    this._inFlight = true;
+    const seq = ++this._reqSeq;
+    const container = document.getElementById('activity-list') || document.getElementById('ar');
+    if (!silent && container) {
+      container.innerHTML = '<div class="loading-spinner">Loading control-loop events…</div>';
+    }
+    try {
+      const data = window.api && typeof window.api.listControlLoopEvents === 'function'
+        ? await window.api.listControlLoopEvents({ limit: 50, offset: 0 })
+        : await JarvisService.listActivity({ limit: 50 });
+      if (seq === this._reqSeq) {
+        this._events = Array.isArray(data) ? data : (data?.events || []);
+        this.render();
+      }
+    } catch (err) {
+      if (seq === this._reqSeq && container) {
+        container.innerHTML = `<div class="error-banner">Failed to load control-loop events: ${Util.escHtml(err.message)} <button class="btn btn-sm btn-primary" onclick="Pages.activity.refresh()">Retry</button></div>`;
+      }
+    } finally {
+      this._inFlight = false;
+    }
+  },
+
+  render() {
+    const container = document.getElementById('activity-list') || document.getElementById('ar');
+    if (!container) return;
+    if (!this._events.length) {
+      container.innerHTML = '<div class="empty-state">No control-loop events recorded.</div>';
+      return;
+    }
+    container.innerHTML = this._events.map(e => `
+      <div class="activity-row">
+        <span class="activity-time">${Util.relTime(e.timestamp || e.created_at)}</span>
+        <span class="activity-type"><b>${Util.escHtml(e.event_type || e.summary)}</b></span>
+        <span class="activity-target"><code>${Util.escHtml(e.aggregate_id || e.environment || '—')}</code></span>
+        <span class="badge ${Util.eventCls(e.status)}">${Util.escHtml(e.status)}</span>
+      </div>`).join('');
+  }
+};
 
 /* ── SETTINGS ───────────────────────────────────────────────────────────── */
 Pages.settings = {

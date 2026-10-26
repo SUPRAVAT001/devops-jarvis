@@ -54,6 +54,8 @@ class ReconciliationCandidateType(StrEnum):
     CANARY_ROLLOUT = "canary_rollout"
     CONTROL_LOOP_EVENT = "control_loop_event"
     TASK = "task"
+    RECOVERY_OBSERVATION = "recovery_observation"
+    MULTI_CLUSTER_ROLLOUT = "multi_cluster_rollout"
 
 
 class ReconciliationRecord(BaseModel):

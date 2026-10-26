@@ -24,7 +24,7 @@ from jarvis.canary.telemetry import (
     CanaryTelemetryCollector,
     PrometheusTelemetrySourceAdapter,
 )
-from jarvis.domain.canary import RolloutStage, StageDecision
+from jarvis.domain.canary import RolloutStage, SLIMetricStatus, StageDecision
 
 PROMETHEUS_URL = "http://192.168.49.2:30090"
 NAMESPACE = "jarvis-test"
@@ -208,6 +208,7 @@ def test_live_prometheus_telemetry_flow():
                 "request_count": 'sum(http_requests_total{{app="{workload_name}", namespace="{namespace}"}})',
                 "error_count_5xx": 'sum(http_requests_total{{app="{workload_name}", namespace="{namespace}", status=~"5.."}})',
                 "p95_latency_ms": 'histogram_quantile(0.95, sum(http_request_duration_seconds_bucket{{app="{workload_name}", namespace="{namespace}"}}) by (le)) * 1000',
+                "p99_latency_ms": 'histogram_quantile(0.99, sum(http_request_duration_seconds_bucket{{app="{workload_name}", namespace="{namespace}"}}) by (le)) * 1000',
             },
         )
         collector = CanaryTelemetryCollector(source_adapter=adapter)
@@ -238,6 +239,9 @@ def test_live_prometheus_telemetry_flow():
             policy=policy,
         )
         assert eval_res.decision == StageDecision.SAFE_TO_PROGRESS
+        assert eval_res.differential.sli_evaluations["error_rate"].status == SLIMetricStatus.HEALTHY
+        assert eval_res.differential.sli_evaluations["p95_latency"].status == SLIMetricStatus.HEALTHY
+        assert eval_res.differential.sli_evaluations["p99_latency"].status == SLIMetricStatus.HEALTHY
 
         # Inject error surge on canary
         send_http(f"http://{MINIKUBE_IP}:{CANARY_PORT}/error", 15)
@@ -261,6 +265,7 @@ def test_live_prometheus_telemetry_flow():
             policy=policy,
         )
         assert err_eval.decision == StageDecision.ABORT_AND_RECOVER
+        assert err_eval.differential.sli_evaluations["error_rate"].status == SLIMetricStatus.VIOLATION
 
     finally:
         for n in [WORKLOAD_NAME, CANARY_NAME]:

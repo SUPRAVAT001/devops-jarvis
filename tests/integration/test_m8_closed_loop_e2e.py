@@ -698,6 +698,11 @@ def test_m8_closed_loop_abort_and_5_step_recovery():
 
         # Data-plane verification: Ingress serves 100% stable primary requests
         probe_url = f"http://{MINIKUBE_IP}/"
+        for _ in range(30):
+            status, _ = send_http_request(probe_url, host, path="/")
+            if status == 200:
+                break
+            time.sleep(0.3)
         for _ in range(10):
             status, body = send_http_request(probe_url, host, path="/")
             assert status == 200

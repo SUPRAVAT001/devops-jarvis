@@ -19,21 +19,65 @@ from __future__ import annotations
 
 from abc import ABC, abstractmethod
 from datetime import datetime, timezone
+from enum import StrEnum
 import json
 import logging
 import math
 import os
+import re
 from typing import Any, Callable
 import urllib.error
 import urllib.parse
 import urllib.request
 from uuid import uuid4
 
-from pydantic import BaseModel, ConfigDict, Field
+from pydantic import BaseModel, ConfigDict, Field, field_validator
 
 from jarvis.domain.canary import ensure_utc
 
 logger = logging.getLogger("jarvis.canary.telemetry")
+
+
+class TelemetryProviderType(StrEnum):
+    """Supported telemetry source providers."""
+
+    PROMETHEUS = "prometheus"
+    VICTORIAMETRICS = "victoriametrics"
+
+
+class ClusterTelemetryEndpointConfig(BaseModel):
+    """
+    Configuration for a cluster-specific telemetry endpoint.
+
+    Tenant-scoped, cluster-scoped, validated, and scrubbed.
+    """
+
+    model_config = ConfigDict(frozen=True)
+
+    tenant_id: str = Field(..., min_length=1, max_length=64)
+    cluster: str = Field(..., min_length=1, max_length=64)
+    endpoint_url: str = Field(..., min_length=1, max_length=255)
+    provider: TelemetryProviderType = Field(default=TelemetryProviderType.PROMETHEUS)
+    timeout_seconds: float = Field(default=5.0, ge=0.5, le=30.0)
+    auth_token: str | None = Field(default=None, repr=False)
+    custom_headers: dict[str, str] = Field(default_factory=dict, repr=False)
+    query_templates: dict[str, str] = Field(default_factory=dict)
+
+    @field_validator("endpoint_url")
+    @classmethod
+    def validate_endpoint_url(cls, v: str) -> str:
+        url = v.strip()
+        if not url:
+            raise ValueError("Endpoint URL cannot be empty.")
+        if any(char in url for char in (";", "&", "|", "`", "$", "\n", "\r", " ")):
+            raise ValueError("Endpoint URL contains prohibited characters.")
+        parsed = urllib.parse.urlparse(url)
+        if parsed.scheme not in ("http", "https"):
+            raise ValueError(f"Endpoint URL scheme must be http or https, got '{parsed.scheme}'.")
+        if not parsed.netloc:
+            raise ValueError("Endpoint URL missing host/network location.")
+        return url.rstrip("/")
+
 
 
 class WorkloadMetricPoint(BaseModel):
@@ -47,6 +91,10 @@ class WorkloadMetricPoint(BaseModel):
     error_count_5xx: int = Field(default=0, ge=0)
     error_rate_5xx_percent: float = Field(default=0.0, ge=0.0, le=100.0)
     p95_latency_ms: float = Field(default=0.0, ge=0.0)
+    p99_latency_ms: float = Field(default=0.0, ge=0.0)
+    cpu_utilisation_pct: float | None = Field(default=None, ge=0.0, le=100.0)
+    memory_utilisation_pct: float | None = Field(default=None, ge=0.0, le=100.0)
+    error_budget_consumed_pct: float | None = Field(default=None, ge=0.0)
     crashloop_count: int = Field(default=0, ge=0)
     restart_count: int = Field(default=0, ge=0)
     source_timestamp: datetime = Field(...)
@@ -168,6 +216,7 @@ class PrometheusTelemetrySourceAdapter(TelemetrySourceAdapter):
         http_requester: Callable[[str, float | None, float], dict[str, Any] | None] | None = None,
         core_k8s_api: Any | None = None,
         query_templates: dict[str, str] | None = None,
+        provider: str = "prometheus",
     ) -> None:
         raw_url = prometheus_url or os.environ.get("JARVIS_PROMETHEUS_URL", "http://localhost:9090")
         self._prometheus_url = raw_url.rstrip("/")
@@ -177,10 +226,12 @@ class PrometheusTelemetrySourceAdapter(TelemetrySourceAdapter):
         self._http_requester = http_requester
         self._core_k8s_api = core_k8s_api
         self._query_templates = query_templates or {}
+        self._provider = provider
+        self._last_error: str | None = None
 
     @property
     def source_name(self) -> str:
-        return "prometheus"
+        return self._provider
 
     @property
     def prometheus_url(self) -> str:
@@ -196,6 +247,7 @@ class PrometheusTelemetrySourceAdapter(TelemetrySourceAdapter):
 
         Returns (value, timestamp) or (None, None) if missing or failed.
         """
+        self._last_error = None
         # Injectable requester for zero-overhead unit testing
         if self._http_requester is not None:
             try:
@@ -203,6 +255,7 @@ class PrometheusTelemetrySourceAdapter(TelemetrySourceAdapter):
                 return self._parse_prometheus_response(data)
             except Exception as exc:
                 logger.warning("Custom requester error for PromQL '%s': %s", promql, exc)
+                self._last_error = f"Requester error: {exc}"
                 return None, None
 
         params = {"query": promql}
@@ -219,15 +272,18 @@ class PrometheusTelemetrySourceAdapter(TelemetrySourceAdapter):
             with urllib.request.urlopen(req, timeout=self._timeout_seconds) as resp:
                 if resp.status != 200:
                     logger.warning("Prometheus returned HTTP %d for query '%s'", resp.status, promql)
+                    self._last_error = f"HTTP {resp.status}"
                     return None, None
                 body = resp.read().decode("utf-8")
                 data = json.loads(body)
                 return self._parse_prometheus_response(data)
         except (urllib.error.URLError, urllib.error.HTTPError, TimeoutError, json.JSONDecodeError, OSError) as exc:
             logger.warning("Prometheus query failed for '%s': %s", promql, type(exc).__name__)
+            self._last_error = f"{type(exc).__name__}: {exc}"
             return None, None
         except Exception as exc:
             logger.warning("Unexpected error querying Prometheus for '%s': %s", promql, exc)
+            self._last_error = f"Unexpected query error: {exc}"
             return None, None
 
     def _parse_prometheus_response(
@@ -376,7 +432,85 @@ class PrometheusTelemetrySourceAdapter(TelemetrySourceAdapter):
                 if avg_val is not None and not math.isnan(avg_val) and not math.isinf(avg_val):
                     p95_latency_ms = max(0.0, float(avg_val))
 
-        # 4. Restarts and CrashLoops
+        # 3b. P99 Latency (ms)
+        p99_latency_ms = 0.0
+        if request_count > 0:
+            default_p99_template = (
+                'histogram_quantile(0.99, sum(rate(http_request_duration_seconds_bucket{{app="{workload_name}", namespace="{namespace}"}}[{window_seconds}s])) by (le)) * 1000'
+            )
+            p99_template = self._query_templates.get("p99_latency_ms", default_p99_template)
+            p99_promql = p99_template.format(
+                workload_name=workload_name,
+                namespace=namespace,
+                window_seconds=window_seconds,
+            )
+            p99_val, _ = self._execute_query(p99_promql, query_time)
+            if p99_val is None:
+                fb_p99_promql = f'histogram_quantile(0.99, sum(rate(http_request_duration_seconds_bucket{{app="{workload_name}"}}[{window_seconds}s])) by (le)) * 1000'
+                p99_val, _ = self._execute_query(fb_p99_promql, query_time)
+            if p99_val is None:
+                fb_pod_p99 = f'histogram_quantile(0.99, sum(rate(http_request_duration_seconds_bucket{{pod=~"{workload_name}.*", namespace="{namespace}"}}[{window_seconds}s])) by (le)) * 1000'
+                p99_val, _ = self._execute_query(fb_pod_p99, query_time)
+
+            if p99_val is not None and not math.isnan(p99_val) and not math.isinf(p99_val):
+                p99_latency_ms = max(0.0, float(p99_val))
+            elif p95_latency_ms > 0.0:
+                p99_latency_ms = p95_latency_ms
+
+        # 4. Resource Saturation & Error Budget SLIs
+        cpu_utilisation_pct: float | None = None
+        if "cpu_utilisation_pct" in self._query_templates:
+            cpu_template = self._query_templates["cpu_utilisation_pct"]
+            cpu_promql = cpu_template.format(
+                workload_name=workload_name,
+                namespace=namespace,
+                window_seconds=window_seconds,
+            )
+            cpu_val, _ = self._execute_query(cpu_promql, query_time)
+            if cpu_val is not None and not math.isnan(cpu_val) and not math.isinf(cpu_val):
+                cpu_utilisation_pct = max(0.0, min(100.0, float(cpu_val)))
+        elif self._http_requester is None:
+            # Default PromQL query in live cluster environments
+            cpu_promql = (
+                f'sum(rate(container_cpu_usage_seconds_total{{pod=~"{workload_name}.*", namespace="{namespace}", container!=""}}[{window_seconds}s])) * 100'
+            )
+            cpu_val, _ = self._execute_query(cpu_promql, query_time)
+            if cpu_val is not None and not math.isnan(cpu_val) and not math.isinf(cpu_val):
+                cpu_utilisation_pct = max(0.0, min(100.0, float(cpu_val)))
+
+        memory_utilisation_pct: float | None = None
+        if "memory_utilisation_pct" in self._query_templates:
+            mem_template = self._query_templates["memory_utilisation_pct"]
+            mem_promql = mem_template.format(
+                workload_name=workload_name,
+                namespace=namespace,
+                window_seconds=window_seconds,
+            )
+            mem_val, _ = self._execute_query(mem_promql, query_time)
+            if mem_val is not None and not math.isnan(mem_val) and not math.isinf(mem_val):
+                memory_utilisation_pct = max(0.0, min(100.0, float(mem_val)))
+        elif self._http_requester is None:
+            # Default PromQL query in live cluster environments
+            mem_promql = (
+                f'sum(container_memory_working_set_bytes{{pod=~"{workload_name}.*", namespace="{namespace}", container!=""}}) / sum(kube_node_status_allocatable{{resource="memory"}}) * 100'
+            )
+            mem_val, _ = self._execute_query(mem_promql, query_time)
+            if mem_val is not None and not math.isnan(mem_val) and not math.isinf(mem_val):
+                memory_utilisation_pct = max(0.0, min(100.0, float(mem_val)))
+
+        error_budget_consumed_pct: float | None = None
+        if "error_budget_consumed_pct" in self._query_templates:
+            eb_template = self._query_templates["error_budget_consumed_pct"]
+            eb_promql = eb_template.format(
+                workload_name=workload_name,
+                namespace=namespace,
+                window_seconds=window_seconds,
+            )
+            eb_val, _ = self._execute_query(eb_promql, query_time)
+            if eb_val is not None and not math.isnan(eb_val) and not math.isinf(eb_val):
+                error_budget_consumed_pct = max(0.0, float(eb_val))
+
+        # 5. Restarts and CrashLoops
         restart_count = 0
         crashloop_count = 0
         if self._core_k8s_api is not None:
@@ -413,10 +547,14 @@ class PrometheusTelemetrySourceAdapter(TelemetrySourceAdapter):
             error_count_5xx=error_count_5xx,
             error_rate_5xx_percent=error_rate_5xx_percent,
             p95_latency_ms=p95_latency_ms,
+            p99_latency_ms=p99_latency_ms,
+            cpu_utilisation_pct=cpu_utilisation_pct,
+            memory_utilisation_pct=memory_utilisation_pct,
+            error_budget_consumed_pct=error_budget_consumed_pct,
             crashloop_count=crashloop_count,
             restart_count=restart_count,
             source_timestamp=source_ts,
-            source_provider="prometheus",
+            source_provider=self.source_name,
             namespace=namespace,
             cluster=cluster,
             window_start=window_start,
@@ -426,15 +564,173 @@ class PrometheusTelemetrySourceAdapter(TelemetrySourceAdapter):
         )
 
 
+class VictoriaMetricsTelemetrySourceAdapter(PrometheusTelemetrySourceAdapter):
+    """
+    VictoriaMetrics telemetry adapter querying Prometheus-compatible /api/v1/query API.
+    """
+
+    def __init__(self, *args: Any, **kwargs: Any) -> None:
+        kwargs.setdefault("provider", "victoriametrics")
+        super().__init__(*args, **kwargs)
+
+    @property
+    def source_name(self) -> str:
+        return "victoriametrics"
+
+
+class ClusterTelemetryResolver:
+    """
+    Tenant-scoped and cluster-scoped telemetry endpoint resolver.
+
+    Resolves telemetry adapters per cluster deterministically:
+    1. Explicit registry: (tenant_id, cluster_name) -> ClusterTelemetryEndpointConfig
+    2. Cluster domain registry: queries ClusterRepository for cluster's telemetry_endpoint_ref
+    3. Environment variables: JARVIS_TELEMETRY_URL_<CLUSTER> or JARVIS_PROMETHEUS_URL_<CLUSTER>
+    4. Global fallback: JARVIS_PROMETHEUS_URL (strictly for minikube/local/default)
+    """
+
+    def __init__(
+        self,
+        cluster_repo: Any | None = None,
+        default_adapter: TelemetrySourceAdapter | None = None,
+    ) -> None:
+        self._cluster_repo = cluster_repo
+        self._default_adapter = default_adapter
+        self._configs: dict[tuple[str, str], ClusterTelemetryEndpointConfig] = {}
+        self._cached_adapters: dict[tuple[str, str], TelemetrySourceAdapter] = {}
+
+    def register_endpoint(self, config: ClusterTelemetryEndpointConfig) -> None:
+        """Register a cluster-specific telemetry configuration scoped to tenant."""
+        key = (config.tenant_id, config.cluster)
+        self._configs[key] = config
+        self._cached_adapters.pop(key, None)
+
+    def unregister_endpoint(self, tenant_id: str, cluster: str) -> bool:
+        """Remove a registered cluster telemetry configuration."""
+        key = (tenant_id, cluster)
+        had_config = self._configs.pop(key, None) is not None
+        self._cached_adapters.pop(key, None)
+        return had_config
+
+    def resolve_config(self, tenant_id: str, cluster: str) -> ClusterTelemetryEndpointConfig | None:
+        """Resolve endpoint configuration ensuring strict tenant and cluster isolation."""
+        # 1. Explicit registration
+        key = (tenant_id, cluster)
+        if key in self._configs:
+            return self._configs[key]
+
+        # 2. ClusterRepository lookup
+        if self._cluster_repo is not None:
+            c_obj = None
+            if hasattr(self._cluster_repo, "get_by_name"):
+                c_obj = self._cluster_repo.get_by_name(cluster, tenant_id=tenant_id)
+            if c_obj is None and hasattr(self._cluster_repo, "get"):
+                c_obj = self._cluster_repo.get(cluster, tenant_id=tenant_id)
+            if c_obj is not None:
+                telemetry_ref = getattr(c_obj, "telemetry_endpoint_ref", None)
+                if telemetry_ref:
+                    provider = TelemetryProviderType.PROMETHEUS
+                    endpoint_url = telemetry_ref
+                    if telemetry_ref.startswith("victoriametrics://"):
+                        provider = TelemetryProviderType.VICTORIAMETRICS
+                        endpoint_url = "http://" + telemetry_ref.removeprefix("victoriametrics://")
+                    elif telemetry_ref.startswith("prometheus://"):
+                        provider = TelemetryProviderType.PROMETHEUS
+                        endpoint_url = "http://" + telemetry_ref.removeprefix("prometheus://")
+                    return ClusterTelemetryEndpointConfig(
+                        tenant_id=tenant_id,
+                        cluster=cluster,
+                        endpoint_url=endpoint_url,
+                        provider=provider,
+                    )
+
+        # 3. Cluster-specific environment variable (JARVIS_TELEMETRY_URL_<CLUSTER> or JARVIS_PROMETHEUS_URL_<CLUSTER>)
+        norm_name = re.sub(r"[^A-Za-z0-9]", "_", cluster).upper()
+        cluster_env_url = (
+            os.environ.get(f"JARVIS_TELEMETRY_URL_{norm_name}")
+            or os.environ.get(f"JARVIS_PROMETHEUS_URL_{norm_name}")
+        )
+        if cluster_env_url:
+            provider = TelemetryProviderType.PROMETHEUS
+            prov_env = os.environ.get(f"JARVIS_TELEMETRY_PROVIDER_{norm_name}", "")
+            if "victoria" in cluster_env_url.lower() or prov_env.lower() == "victoriametrics":
+                provider = TelemetryProviderType.VICTORIAMETRICS
+            return ClusterTelemetryEndpointConfig(
+                tenant_id=tenant_id,
+                cluster=cluster,
+                endpoint_url=cluster_env_url,
+                provider=provider,
+            )
+
+        # 4. Global fallback ONLY for local / minikube / default clusters
+        if cluster in ("minikube", "local", "default"):
+            global_prom = os.environ.get("JARVIS_PROMETHEUS_URL")
+            if global_prom:
+                return ClusterTelemetryEndpointConfig(
+                    tenant_id=tenant_id,
+                    cluster=cluster,
+                    endpoint_url=global_prom,
+                    provider=TelemetryProviderType.PROMETHEUS,
+                )
+
+        return None
+
+    def get_adapter(self, tenant_id: str, cluster: str) -> TelemetrySourceAdapter | None:
+        """Resolve and instantiate or retrieve cached telemetry adapter for tenant and cluster."""
+        key = (tenant_id, cluster)
+        if key in self._cached_adapters:
+            return self._cached_adapters[key]
+
+        cfg = self.resolve_config(tenant_id, cluster)
+        if cfg is None:
+            if self._default_adapter is not None and cluster in ("minikube", "local", "default"):
+                return self._default_adapter
+            return None
+
+        if cfg.provider == TelemetryProviderType.VICTORIAMETRICS:
+            adapter: TelemetrySourceAdapter = VictoriaMetricsTelemetrySourceAdapter(
+                cfg.endpoint_url,
+                timeout_seconds=cfg.timeout_seconds,
+                auth_token=cfg.auth_token,
+                custom_headers=cfg.custom_headers,
+                query_templates=cfg.query_templates,
+            )
+        else:
+            adapter = PrometheusTelemetrySourceAdapter(
+                cfg.endpoint_url,
+                timeout_seconds=cfg.timeout_seconds,
+                auth_token=cfg.auth_token,
+                custom_headers=cfg.custom_headers,
+                query_templates=cfg.query_templates,
+            )
+        self._cached_adapters[key] = adapter
+        return adapter
+
+
 class CanaryTelemetryCollector:
     """
     Collector service coordinating baseline and canary telemetry queries.
 
+    Supports cluster-aware telemetry resolution, ensuring every participating
+    cluster queries its own configured telemetry endpoint.
     Validates observation window consistency, sample counts, and freshness.
     """
 
-    def __init__(self, source_adapter: TelemetrySourceAdapter | None = None):
+    def __init__(
+        self,
+        source_adapter: TelemetrySourceAdapter | None = None,
+        telemetry_resolver: ClusterTelemetryResolver | None = None,
+    ):
         self._source_adapter = source_adapter
+        self._telemetry_resolver = telemetry_resolver
+
+    @property
+    def telemetry_resolver(self) -> ClusterTelemetryResolver | None:
+        return self._telemetry_resolver
+
+    @telemetry_resolver.setter
+    def telemetry_resolver(self, resolver: ClusterTelemetryResolver | None) -> None:
+        self._telemetry_resolver = resolver
 
     def collect_comparative_evidence(
         self,
@@ -453,8 +749,15 @@ class CanaryTelemetryCollector:
         window_start = now.fromtimestamp(now.timestamp() - window_duration_seconds, tz=timezone.utc)
         window_end = now
 
-        # Fail closed if no source adapter configured
-        if self._source_adapter is None:
+        # Resolve cluster-specific adapter
+        adapter: TelemetrySourceAdapter | None = None
+        if self._telemetry_resolver is not None:
+            adapter = self._telemetry_resolver.get_adapter(tenant_id, cluster)
+        if adapter is None:
+            adapter = self._source_adapter
+
+        # Fail closed if no source adapter configured for this cluster
+        if adapter is None:
             return ComparativeTelemetryEvidence(
                 tenant_id=tenant_id,
                 workload_name=workload_name,
@@ -467,13 +770,13 @@ class CanaryTelemetryCollector:
                 collection_timestamp=now,
                 is_missing_data=True,
                 is_comparable=False,
-                error_message="No telemetry source adapter configured. Fails closed.",
+                error_message=f"No telemetry source adapter configured for cluster '{cluster}'. Fails closed.",
                 provenance_ref="none",
                 collection_status="FAILED",
-                failure_reason="No telemetry source adapter configured. Fails closed.",
+                failure_reason=f"No telemetry source adapter configured for cluster '{cluster}'. Fails closed.",
             )
 
-        baseline_point = self._source_adapter.collect_workload_metrics(
+        baseline_point = adapter.collect_workload_metrics(
             workload_name=workload_name,
             namespace=namespace,
             cluster=cluster,
@@ -482,7 +785,7 @@ class CanaryTelemetryCollector:
             window_end=window_end,
         )
 
-        canary_point = self._source_adapter.collect_workload_metrics(
+        canary_point = adapter.collect_workload_metrics(
             workload_name=canary_workload_name,
             namespace=namespace,
             cluster=cluster,
@@ -491,13 +794,26 @@ class CanaryTelemetryCollector:
             window_end=window_end,
         )
 
-        # Check missing data
+        # Check missing data or query failure
         if baseline_point is None or canary_point is None:
             missing_parts = []
             if baseline_point is None:
                 missing_parts.append(f"baseline '{workload_name}'")
             if canary_point is None:
                 missing_parts.append(f"canary '{canary_workload_name}'")
+
+            last_err = getattr(adapter, "_last_error", None)
+            has_query_failure = last_err is not None or (
+                (baseline_point is not None and baseline_point.collection_status in ("FAILED", "ERROR"))
+                or (canary_point is not None and canary_point.collection_status in ("FAILED", "ERROR"))
+            )
+
+            col_status = "FAILED" if has_query_failure else "MISSING_DATA"
+            err_msg = (
+                f"Telemetry query failed: {last_err}"
+                if has_query_failure
+                else "Telemetry query returned None for required workload."
+            )
 
             return ComparativeTelemetryEvidence(
                 tenant_id=tenant_id,
@@ -514,9 +830,9 @@ class CanaryTelemetryCollector:
                 is_missing_data=True,
                 is_comparable=False,
                 incomparability_reason=f"Missing metrics for: {', '.join(missing_parts)}",
-                error_message="Telemetry query returned None for required workload.",
-                provenance_ref=self._source_adapter.source_name,
-                collection_status="MISSING_DATA",
+                error_message=err_msg,
+                provenance_ref=adapter.source_name,
+                collection_status=col_status,
                 failure_reason=f"Missing metrics for: {', '.join(missing_parts)}",
             )
 
@@ -551,6 +867,6 @@ class CanaryTelemetryCollector:
             sample_count=sample_count,
             is_missing_data=False,
             incomparability_reason=incomp_reason,
-            provenance_ref=f"{self._source_adapter.source_name}:{cluster}/{namespace}",
+            provenance_ref=f"{adapter.source_name}:{cluster}/{namespace}",
             collection_status="SUCCESS",
         )
